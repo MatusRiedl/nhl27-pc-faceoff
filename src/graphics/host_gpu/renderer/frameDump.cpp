@@ -35,7 +35,7 @@ std::atomic<bool> g_active {false};
 namespace {
 
 constexpr uint32_t   kMaxImages       = 400;
-constexpr uint32_t   kMinSize         = 8;
+constexpr uint32_t   kMinSize         = 1;
 constexpr uint64_t   kMaxPendingBytes = 3ull << 30u;
 
 struct Target {
@@ -940,18 +940,22 @@ void BarrierImage(const CommandRecorder& cmd, const Target& t, vk::ImageLayout f
 	cmd.pipelineBarrier2(dep);
 }
 
+// KYTY_DBG_FRAME_DUMP_FROM=<seq>: images and buffers of the draws and dispatches from that one on only (the
+// last passes of a frame, which the readback cap otherwise skips).
+uint32_t DumpFrom() {
+	static const uint32_t from = [] {
+		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_FROM");
+		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
+	}();
+	return from;
+}
+
 // Must be called with g_mutex held. Records the copy into cmd.
 void RecordReadback(GraphicContext& gfx, const CommandRecorder& cmd, const Target& t, const char* label,
                     uint32_t seq) {
 	char line[256];
 	if (t.w < kMinSize || (t.h < kMinSize && !t.img3d)) return;
-	// KYTY_DBG_FRAME_DUMP_FROM=<seq>: images of the draws and dispatches from that one on only (the
-	// last passes of a frame, which the readback cap otherwise skips).
-	static const uint32_t from = [] {
-		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_FROM");
-		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
-	}();
-	if (seq < from) return;
+	if (seq < DumpFrom()) return;
 	if (t.samples > 1) {
 		std::snprintf(line, sizeof(line), "IMG seq=%u %s addr=0x%s %ux%u SKIPPED (multisampled)\n", seq,
 		              label, Hex(t.addr).c_str(), t.w, t.h);
@@ -1195,7 +1199,7 @@ void OnDraw(RenderContext& context, const DrawLog& draw) {
 	std::string s = b;
 	s += draw.state_text;
 	s += std::string("    emitted=") + (draw.skipped ? "0 (shader skip)\n" : "1\n");
-	if (draw.indirect_snapshot != nullptr && WantBuffers(draw.ps_hash)) {
+	if (draw.indirect_snapshot != nullptr && seq >= DumpFrom() && WantBuffers(draw.ps_hash)) {
 		// Copy the frozen bytes actually consumed by vkCmdDraw*Indirect, not a CPU view
 		// of the guest argument page. Every draw is captured even when guest addresses repeat.
 		BufReq req;
@@ -1239,7 +1243,7 @@ void OnDraw(RenderContext& context, const DrawLog& draw) {
 	for (int i = 0; i < 3; i++) AppendImages(s, ("vs_img" + std::to_string(i)).c_str(), draw.vs_images[i]);
 	AppendImages(s, "ps_img", draw.ps_images);
 	g_log += s;
-	if (draw.ps_bindings != nullptr && draw.ps_active && WantBuffers(draw.ps_hash)) {
+	if (draw.ps_bindings != nullptr && draw.ps_active && seq >= DumpFrom() && WantBuffers(draw.ps_hash)) {
 		CaptureBindings(*draw.ps_bindings, seq, draw.ps_hash);
 		if (draw.ps_images != nullptr) {
 			for (size_t si = 0; si < draw.ps_images->size(); si++) {
@@ -1305,7 +1309,7 @@ void OnDispatch(RenderContext& context, CommandBuffer& buffer, uint64_t cs_hash,
 		return value != nullptr && std::strcmp(value, "1") == 0;
 	}();
 	const bool trace_cs = TraceCsEnabled(cs_hash);
-	if (bindings != nullptr && (trace_cs || capture_constants)) {
+	if (bindings != nullptr && (trace_cs || (capture_constants && seq >= DumpFrom()))) {
 		g_buflog += "# compute bindings captured AFTER dispatch\n";
 		CaptureBindings(*bindings, seq, cs_hash, capture_constants && !trace_cs);
 	}

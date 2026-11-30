@@ -20,6 +20,8 @@ Newest first. Download: [the release page](../../releases/latest).
   - **Cards with 8 GB or less:** the emulator takes video memory in smaller pieces and keeps less of it in reserve, and
     there are fewer slow frames. Tested with an imitation of an 8 GB card on an RTX 5080, not on a real 8 GB card.
 - 🎞️ **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
+- ☀️ **NHL Ones is not white any more.** The outdoor rinks were far too bright: the game measures the brightness of the
+  picture on the card, and the emulator never gave the result back to the game. Now it does.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
   the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
 - 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when only one
@@ -32,7 +34,6 @@ Newest first. Download: [the release page](../../releases/latest).
 - **Known:**
   - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
-  - **NHL Ones** can be far too bright on some PCs. It is not fixed yet: please send a report zip.
   - Now and then a broken intro picture, and a dark second at some scene cuts (old).
   - Faceoff can open to a blank dark window while RivaTuner Statistics Server runs (old).
 - **Updating:** Faceoff 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. The shader cache stays.

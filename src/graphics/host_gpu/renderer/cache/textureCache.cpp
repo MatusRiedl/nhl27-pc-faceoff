@@ -104,6 +104,12 @@ constexpr uint64_t NumFramesBeforeRemoval = 32;
 // Largest GPU-written tiled image (in texels) that is written back to guest memory on submit.
 constexpr uint64_t SmallTiledReadbackTexels = 64 * 64;
 
+// KYTY_READBACK_TINY=0: compute-written images of a few texels are not written back to guest memory.
+bool ReadbackTinyEnabled() {
+	const char* value = std::getenv("KYTY_READBACK_TINY");
+	return value == nullptr || value[0] != '0';
+}
+
 // KYTY_READBACK_STILLS=0 leaves large linear images to --readback-linear-images.
 bool ReadbackStillsEnabled() {
 	const char* value = std::getenv("KYTY_READBACK_STILLS");
@@ -223,7 +229,8 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
       m_buffer_cache(buffer_cache),
       m_readback_linear_images(Config::ReadbackLinearImagesEnabled()),
       m_readback_tiled_images(Config::ReadbackTiledImagesEnabled()),
-      m_readback_stills(ReadbackStillsEnabled()) {
+      m_readback_stills(ReadbackStillsEnabled()),
+      m_readback_tiny(ReadbackTinyEnabled()) {
 	if (m_graphics.CanReportMemoryUsage()) {
 		constexpr int64_t GiB = 1024ll * 1024 * 1024;
 		const auto        budget =
@@ -593,6 +600,11 @@ uint64_t ImageTexels(const ImageInfo& info) {
 	       info.resources.layers;
 }
 
+// One mip, one layer, at most 2x2 texels.
+[[nodiscard]] bool IsTinySingle(const ImageInfo& info) {
+	return info.resources.levels == 1 && info.resources.layers == 1 && info.samples == 1 && ImageTexels(info) <= 4;
+}
+
 bool IsLargeLinear(const ImageInfo& info) {
 	return !info.IsTiled() && ImageTexels(info) >= LargeLinearReadbackTexels;
 }
@@ -846,7 +858,32 @@ void TextureCache::UntrackImageTail(ImageId id) {
 	}
 }
 
+// NHL 27 copies the average brightness of the picture to a linear 1x1 image each frame, and its CPU sets the
+// exposure from it: without the write-back the outdoor rinks (NHL Ones) were almost white.
+// A function of its own (not inlined, no unwinding) so that TrackImageDownload keeps its PGO profile.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void TextureCache::TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept {
+	const auto& info = image.info;
+	if (!storage || !m_readback_tiny || info.data.address == 0 || info.IsTiled() || !IsTinySingle(info) ||
+	    !image.IsGpuModified()) {
+		return;
+	}
+	static std::unordered_set<uint64_t> seen;
+	if (seen.size() < 16 && seen.insert(info.data.address).second) {
+		std::printf("NHL27READBACKTINY: addr=0x%llx fmt=%s %ux%u%c",
+		            static_cast<unsigned long long>(info.data.address), vk::to_string(info.pixel_format).c_str(),
+		            info.extent.width, info.extent.height, 10);
+		std::fflush(stdout);
+	}
+	m_download_images.insert(id);
+}
+
 void TextureCache::TrackImageDownload(ImageId id, Image& image, bool storage) {
+	TrackTinyDownload(id, image, storage);
 	// Small tiled targets are written back too: games read GPU results such as reductions and
 	// simulation state from them on the CPU (PPSA04263 keeps the origin of its ocean wave grid
 	// in a 1x1 R32G32 target, and its water physics read it to sample the wave heights).

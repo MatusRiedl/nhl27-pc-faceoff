@@ -240,6 +240,7 @@ private:
 	void                      UntrackImageTail(ImageId id);
 	void                      MarkAsMaybeDirty(ImageId id, Image& image);
 	void                      TrackImageDownload(ImageId id, Image& image, bool storage);
+	void TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept;
 	[[nodiscard]] static bool SameBacking(const ImageInfo& cached, const ImageInfo& requested,
 	                                      bool exact_format);
 	[[nodiscard]] static BindingType UploadBinding(const Image& image);
@@ -388,6 +389,7 @@ private:
 	[[nodiscard]] uint64_t      ImageEpochInRegionUnlocked(uint64_t address, uint64_t size) const;
 	bool             m_readback_tiled_images  = false;
 	bool             m_readback_stills        = false;
+	bool             m_readback_tiny          = false;
 
 
 	friend struct TextureCacheTestAccess;
