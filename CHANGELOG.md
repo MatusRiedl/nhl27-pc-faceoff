@@ -36,7 +36,8 @@ Newest first. Download: [the release page](../../releases/latest).
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
   - Now and then a broken intro picture, and a dark second at some scene cuts (old).
   - Faceoff can open to a blank dark window while RivaTuner Statistics Server runs (old).
-- **Updating:** Faceoff 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. The shader cache stays.
+- **Updating:** Faceoff 0.20.2, 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. Saves stay. The first start of
+  v0.50.0 builds the shaders again: the first arena load stutters for 30 s or longer, once.
 
 ## v0.40.0
 
