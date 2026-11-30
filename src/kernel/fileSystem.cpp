@@ -317,7 +317,9 @@ static std::filesystem::path ResolvePathIgnoringCase(const std::filesystem::path
 			if (ec) {
 				break;
 			}
-			if (Common::EqualNoCase(entry->path().filename().string(), component.string())) {
+			// UTF-8: string() throws for a name that the Windows code page cannot express.
+			if (Common::EqualNoCase(Common::PathToString(entry->path().filename()),
+			                        Common::PathToString(component))) {
 				resolved = entry->path();
 				found    = true;
 				break;

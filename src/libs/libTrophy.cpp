@@ -1,3 +1,4 @@
+#include "common/stringUtils.h"
 #include "common/emulatorConfig.h"
 #include "common/trophies.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -276,7 +277,7 @@ static void RecordTrophyUnlock(TrophyState& state, int trophy_id, bool from_stat
 		earned.push_back(platinum_id);
 	}
 	if (!Trophies::SaveUnlockData(state.path, state.unlocks)) {
-		LOGF("[Trophy] could not save unlocks to %s\n", state.path.string().c_str());
+		LOGF("[Trophy] could not save unlocks to %s\n", Common::PathToString(state.path).c_str());
 	} else {
 		LOGF("[Trophy] recorded unlock %d: %s\n", trophy_id, found->second.name.c_str());
 	}

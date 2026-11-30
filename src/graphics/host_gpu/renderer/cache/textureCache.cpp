@@ -223,6 +223,32 @@ TextureCache::~TextureCache() {
 	});
 }
 
+// The levels both layouts store start at the same places.
+static bool EqualMipLayouts(const ImageInfo& a, const ImageInfo& b) {
+	const auto shared_levels = std::min(a.resources.levels, b.resources.levels);
+	return std::equal(a.mip_layout.begin(), a.mip_layout.begin() + shared_levels,
+	                  b.mip_layout.begin(),
+	                  [](const ImageMipInfo& left, const ImageMipInfo& right) {
+		                  return left.offset == right.offset && left.size == right.size &&
+		                         left.pitch == right.pitch && left.height == right.height &&
+		                         left.tail_x == right.tail_x && left.tail_y == right.tail_y &&
+		                         left.surface_z == right.surface_z;
+	                  });
+}
+
+// Equal-sized allocations can place different mip chains within one tail tile: a texture whose
+// level count differs from the cached guest texture's may not read its levels (upstream 410d3879).
+static bool SameMipPlacement(const Image& cached, const ImageInfo& requested,
+                             TextureCache::BindingType binding) {
+	if (cached.info.resources.levels == requested.resources.levels ||
+	    binding != TextureCache::BindingType::Texture) {
+		return true;
+	}
+	const bool guest_texture =
+	    !cached.IsGpuModified() || cached.IsDefinitelyCpuDirty() || cached.IsBufferModified();
+	return !guest_texture || EqualMipLayouts(requested, cached.info);
+}
+
 bool TextureCache::SameBacking(const ImageInfo& cached, const ImageInfo& requested,
                                bool exact_format) {
 	if (cached.data.address != requested.data.address) {
@@ -1377,18 +1403,12 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		if (const auto depth_id = ResolveDepthOverlap(requested, binding, cached_id)) {
 			return {depth_id};
 		}
-		// Equal pitch does not imply equal mip placement: a changed extent can move
-		// a level into or out of the mip tail. These are separate guest layouts.
+		// Compare the levels both layouts store. A new texture at a recycled address can have the
+		// same extent and pitch but place mip zero after a different mip tail (upstream 410d3879).
 		if (requested.tile_mode != cached.info.tile_mode ||
 		    (requested.resources == cached.info.resources &&
-		     !std::equal(requested.mip_layout.begin(), requested.mip_layout.end(),
-		                 cached.info.mip_layout.begin(),
-		                 [](const ImageMipInfo& left, const ImageMipInfo& right) {
-			                 return left.offset == right.offset && left.size == right.size &&
-			                        left.pitch == right.pitch && left.height == right.height &&
-			                        left.tail_x == right.tail_x && left.tail_y == right.tail_y &&
-			                        left.surface_z == right.surface_z;
-		                 }))) {
+		     !EqualMipLayouts(requested, cached.info)) ||
+		    !SameMipPlacement(cached, requested, binding)) {
 			if (safe_to_delete) {
 				FreeImage(cached_id);
 			}
@@ -2105,7 +2125,8 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 			for (const auto id: by_address->second) {
 				if (skip_candidate(id)) continue;
 				const auto& image = m_slot_images[id];
-				if (SameBacking(image.info, desc.info, exact_format)) {
+				if (SameBacking(image.info, desc.info, exact_format) &&
+				    SameMipPlacement(image, desc.info, desc.type)) {
 					match = id;
 					++matches;
 				} else if (image.SafeToDownload() && BcAlias::Matches(desc.info, image.info)) {
@@ -2127,7 +2148,8 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 					result = id;
 					break;
 				}
-				if (SameBacking(image.info, desc.info, exact_format)) {
+				if (SameBacking(image.info, desc.info, exact_format) &&
+				    SameMipPlacement(image, desc.info, desc.type)) {
 					result = id;
 				} else if (image.SafeToDownload() && BcAlias::Matches(desc.info, image.info)) {
 					block_alias = true;
@@ -2243,6 +2265,7 @@ ImageId TextureCache::FindImageHinted(ImageDesc& desc, bool exact_format, ImageI
 	const auto matches             = [&](const Image& image) {
 		return image.registered && !(desc.type == BindingType::RenderTarget && image.depth_id) &&
 		       SameBacking(image.info, desc.info, exact_format) &&
+		       SameMipPlacement(image, desc.info, desc.type) &&
 		       !(image.info.resources < desc.info.resources) &&
 		       (!exact_format || image.info.pixel_format == desc.info.pixel_format);
 	};

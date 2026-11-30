@@ -1410,7 +1410,7 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
 			if (auto* rf = std::get_if<CommandBufferState::ReadFileCommand>(&c.data)) {
 				std::filesystem::path host_path;
 				const std::string     hp = AprShared::TryGetHostPath(rf->file_id, &host_path)
-				                               ? host_path.string()
+				                               ? Common::PathToString(host_path)
 				                               : std::string("<unknown-id>");
 				rf->io_token = GameTrace::Io::Begin(amm ? "amm" : "apr", hp, rf->file_offset, rf->size);
 			}

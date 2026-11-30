@@ -350,7 +350,7 @@ void DumpDeviceFault(vk::Device device) {
 constexpr uint32_t GPU_TIMING_PAIRS      = 16384;
 constexpr uint32_t GPU_TIMING_READ_CHUNK = 256;
 constexpr double   GPU_TIMING_WINDOW_SEC = 5.0;
-constexpr size_t   GPU_TIMING_TOP        = 20;
+constexpr size_t   GPU_TIMING_TOP        = 80;
 
 struct GpuTimingSlot {
 	const char* kind   = nullptr;
@@ -593,7 +593,7 @@ uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, c
 			                         id);
 		}
 	}
-	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, info);
+	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, aux != 0 ? aux : info);
 	const uint32_t trace = GpuTraceCmdBegin(graphics, cmd, kind, hash_a, hash_b, info, aux);
 	return (static_cast<uint64_t>(trace) << 47u) | (static_cast<uint64_t>(timing & 0x7fffu) << 32u) | id;
 }
