@@ -841,6 +841,12 @@ add_executable(hitch_cpu_tests EXCLUDE_FROM_ALL
 target_link_libraries(hitch_cpu_tests common)
 target_include_directories(hitch_cpu_tests PRIVATE ${inc_headers})
 
+add_executable(failed_files_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FailedFilesTests.cpp"
+)
+target_link_libraries(failed_files_tests common)
+target_include_directories(failed_files_tests PRIVATE ${inc_headers})
+
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
 )
@@ -948,6 +954,7 @@ if(BUILD_TESTING)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME hitch_cpu COMMAND $<TARGET_FILE:hitch_cpu_tests>)
+	add_test(NAME failed_files COMMAND $<TARGET_FILE:failed_files_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
@@ -1053,6 +1060,7 @@ if(BUILD_TESTING)
 		sync_on_address_tests
 		event_flag_tests
 		hitch_cpu_tests
+		failed_files_tests
 		shader_recompiler_compute_tests
 		virtual_memory_allocation_tests
 		audio_out2_port_tests

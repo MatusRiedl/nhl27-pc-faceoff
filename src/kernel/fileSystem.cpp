@@ -13,6 +13,7 @@
 #include "common/threads.h"
 #include "kernel/memory.h"
 #include "libs/errno.h"
+#include "common/failedFiles.h"
 #include "libs/gameTrace.h"
 #include "libs/libs.h"
 #include "libs/network.h"
@@ -570,6 +571,9 @@ static int KernelOpenImpl(const char* path, int flags, uint16_t mode) {
 
 int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 	const int r = KernelOpenImpl(path, flags, mode);
+	if (r < 0) {
+		Common::FailedFiles::Record("open", path, r);
+	}
 	if (GameTrace::Enabled() && path != nullptr) {
 		GameTrace::Line("open %s flags=%x -> %d", path, static_cast<unsigned>(flags), r);
 	}
@@ -1233,6 +1237,9 @@ static int KernelStatImpl(const char* path, FileStat* sb) {
 
 int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 	const int r = KernelStatImpl(path, sb);
+	if (r < 0) {
+		Common::FailedFiles::Record("stat", path, r);
+	}
 	if (GameTrace::Enabled() && path != nullptr) {
 		GameTrace::Line("stat %s -> %d", path, r);
 	}
@@ -1631,6 +1638,7 @@ int KYTY_SYSV_ABI KernelCheckReachability(const char* path) {
 		return OK;
 	}
 
+	Common::FailedFiles::Record("reach", path, KERNEL_ERROR_ENOENT);
 	return KERNEL_ERROR_ENOENT;
 }
 

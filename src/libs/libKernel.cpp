@@ -2,6 +2,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/emulatorConfig.h"
+#include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/processExit.h"
@@ -1219,6 +1220,7 @@ KernelModule KYTY_SYSV_ABI KernelLoadStartModule(const char* module_file_name, s
 	auto module_path = FileSystem::GetRealFilename(std::string(module_file_name));
 	if (!Common::File::IsFileExisting(module_path)) {
 		LOGF("\tmodule real path missing = %s\n", Common::PathToString(module_path).c_str());
+		Common::FailedFiles::Record("module", module_file_name, KERNEL_ERROR_ENOENT);
 		if (res != nullptr) {
 			*res = KERNEL_ERROR_ENOENT;
 		}

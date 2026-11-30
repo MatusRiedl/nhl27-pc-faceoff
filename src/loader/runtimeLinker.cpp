@@ -4,6 +4,7 @@
 #include "common/common.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
+#include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/freezeDump.h"
 #include "common/hostException.h"
@@ -22,6 +23,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/errno.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/guestInstructionPatcher.h"
@@ -2097,6 +2099,9 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// The runtime automatically loads libc; other PRXs are requested by the application.
 	const auto libc_path = Libs::LibKernel::FileSystem::GetRealFilename("/app0/sce_module/libc.prx");
 	auto* libc = Common::File::IsFileExisting(libc_path) ? LoadProgram(libc_path) : nullptr;
+	if (libc == nullptr) {
+		Common::FailedFiles::Record("module", "/app0/sce_module/libc.prx", Libs::LibKernel::KERNEL_ERROR_ENOENT);
+	}
 	RelocateAll();
 
 	if (!game_patch.empty()) {

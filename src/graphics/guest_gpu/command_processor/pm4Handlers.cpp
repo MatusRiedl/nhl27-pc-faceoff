@@ -2063,6 +2063,25 @@ KYTY_CP_OP_PARSER(CpOpIndirectCxRegs) {
 	return KYTY_PM4_LEN(cmd_id) - 1u;
 }
 
+// A player's game stopped here on register 0x0 after an hour of play (loading free skate). An entry of two zero words
+// is memory that was not filled yet, or was already cleared: skip it and say so, with enough of the table to see whether
+// the whole table is empty.
+static void NoteEmptyIndirectShEntry(const uint32_t* table, uint32_t index, uint32_t count, uint64_t address) {
+	static std::atomic<uint64_t> total {0};
+	const auto                   number = total.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (number > 8 && number % 1000 != 0) {
+		return;
+	}
+	uint32_t empty = 0;
+	for (uint32_t j = 0; j < count; j++) {
+		empty += Pm4::IsEmptyIndirectShEntry(table[j * 2u], table[j * 2u + 1u]) ? 1u : 0u;
+	}
+	std::printf("NHL27SHEMPTY: n=%llu entry=%u/%u empty=%u table=0x%llx first=%08x:%08x %08x:%08x\n",
+	            static_cast<unsigned long long>(number), index, count, empty, static_cast<unsigned long long>(address),
+	            table[0], table[1], count > 1 ? table[2] : 0u, count > 1 ? table[3] : 0u);
+	std::fflush(stdout);
+}
+
 KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2134,6 +2153,11 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 		auto pfunc = g_hw_sh_indirect_func[cmd_offset];
 
 		if (pfunc == nullptr) {
+			const auto* table = indirect_buffer - static_cast<size_t>(i) * 2u;
+			if (Pm4::IsEmptyIndirectShEntry(raw_cmd_offset, value)) {
+				NoteEmptyIndirectShEntry(table, i, indirect_num_dw, indirect_address);
+				continue;
+			}
 			LOGF("unknown indirect SH register: index=%" PRIu32 "/%" PRIu32 ", regs=0x%016" PRIx64
 			     ", offset=0x%08" PRIx32 ", value=0x%08" PRIx32 "\n",
 			     i, indirect_num_dw, indirect_address, cmd_offset, value);
@@ -2142,7 +2166,9 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 				LOGF("\t sh_indirect[%" PRIu32 "] offset=0x%08" PRIx32 ", value=0x%08" PRIx32 "\n",
 				     j, dump_regs[j * 2], dump_regs[j * 2 + 1]);
 			}
-			EXIT("unknown sh reg at %05" PRIx32 ": 0x%" PRIx32 "\n", num_dw - dw, cmd_offset);
+			EXIT("unknown sh reg 0x%" PRIx32 " (raw 0x%08" PRIx32 ") = 0x%08" PRIx32 ", entry %" PRIu32 " of %" PRIu32
+			     ", packet position 0x%05" PRIx32 "\n",
+			     cmd_offset, raw_cmd_offset, value, i, indirect_num_dw, num_dw - dw);
 		}
 
 		pfunc(cp, cmd_offset, value);

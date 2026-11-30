@@ -12,6 +12,7 @@
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
+#include "graphics/host_gpu/renderer/cache/uploadTrace.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/depthAliasLog.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
@@ -1547,6 +1548,19 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;
 	const auto  binding     = image.depth_id ? BindingType::DepthTarget : UploadBinding(image);
+	if (UploadTrace::Enabled()) [[unlikely]] {
+		UploadTrace::Note({.image           = reinterpret_cast<uint64_t>(static_cast<VkImage>(destination.backing.image)),
+		                   .address         = info.data.address,
+		                   .bytes           = info.data.size,
+		                   .width           = info.extent.width,
+		                   .height          = info.extent.height,
+		                   .levels          = info.resources.levels,
+		                   .layers          = info.resources.layers,
+		                   .format          = static_cast<uint32_t>(info.guest_format),
+		                   .binding         = static_cast<uint32_t>(binding),
+		                   .buffer_modified = image.IsBufferModified(),
+		                   .cpu_dirty       = image.IsCpuDirty()});
+	}
 	if (binding != BindingType::DepthTarget) {
 		if ((binding == BindingType::RenderTarget || binding == BindingType::VideoOut) &&
 		    (info.resources.layers == 0 || info.data.size % info.resources.layers != 0 ||

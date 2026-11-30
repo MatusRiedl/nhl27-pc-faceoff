@@ -1,6 +1,7 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/failedFiles.h"
 #include "common/logging/log.h"
 #include "common/processExit.h"
 #include "common/singleton.h"
@@ -472,6 +473,18 @@ static KYTY_SYSV_ABI void catchReturnFromMain(int status) {
 	}
 
 	::printf("return from main = %d\n", status);
+
+	// The game ended by itself. Without this, the start-up code runs on into a host crash that hides it. The lines
+	// before the quit are the only trace, so say it plainly, list the files that failed and end cleanly with an exit
+	// code of its own. KYTY_MAIN_RETURN_EXIT=0 keeps the old way.
+	::printf("--- Game ended by itself ---\nNHL27MAINRET status=%d\n", status);
+	::fflush(stdout);
+	Common::FailedFiles::Print();
+	const char* keep_old = std::getenv("KYTY_MAIN_RETURN_EXIT");
+	if (keep_old == nullptr || keep_old[0] != '0') {
+		constexpr int EXIT_CODE_MAIN_RETURNED = 90;
+		Common::DbgExit(EXIT_CODE_MAIN_RETURNED);
+	}
 }
 
 using execute_once_func_t = KYTY_SYSV_ABI int (*)(void*, void*, void**);

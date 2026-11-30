@@ -1,6 +1,7 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/dateTime.h"
+#include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
@@ -242,6 +243,7 @@ static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) 
 			     Common::PathToString(info.host_path).c_str(), info.file_size);
 		}
 		if (log_missing) {
+			Common::FailedFiles::Record("apr", guest_path, LibKernel::KERNEL_ERROR_ENOENT);
 			LOGF("\tAPR resolve missing path: %s -> %s\n", guest_path, Common::PathToString(info.host_path).c_str());
 		}
 	}
@@ -1338,6 +1340,12 @@ private:
 				result              = ExecuteCommand(command);
 				if (result != OK) {
 					error_offset = static_cast<uint32_t>(command.record_offset);
+					if (const auto* rf = std::get_if<CommandBufferState::ReadFileCommand>(&command.data)) {
+						std::filesystem::path host_path;
+						const bool            known = AprShared::TryGetHostPath(rf->file_id, &host_path);
+						Common::FailedFiles::Record(
+						    "apr-read", known ? Common::PathToString(host_path.filename()).c_str() : "<unknown id>", result);
+					}
 				}
 			}
 			const bool complete = result != OK || submission.cursor == submission.commands.size();
