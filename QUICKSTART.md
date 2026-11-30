@@ -2,7 +2,7 @@
 
 ## 1. Install
 
-1. Download `Faceoff-v0.40.0.zip` from the [release page](../../releases/latest).
+1. Download `Faceoff-v0.50.0.zip` from the [release page](../../releases/latest).
 2. Extract it anywhere you can write to, with at least 2 GB free. Not inside `Program Files`.
 3. Start `Faceoff.exe`. If Windows SmartScreen warns, choose **More info**, then **Run anyway**. If Faceoff asks for
    Microsoft's WebView2 Runtime, install it and start Faceoff again.
@@ -14,11 +14,13 @@ Kyty install, copy `_SaveData`, `_DownloadData` and `_Trophies` into the Faceoff
 ## 2. Point it at the game
 
 Press **Browse** on the Play tab and pick your NHL 27 folder, the one that holds `eboot.bin` (PPSA34063, game version
-01.003.001). Faceoff shows the title and version with a check mark when it's right.
+01.003.001). Faceoff shows the title and version with a check mark when it's right. If files are missing or have the
+wrong size, Faceoff names them. Copy or unpack the game again: an incomplete folder closes the game after 15 seconds or
+stops it while it loads.
 
 ## 3. Pick a build and settings
 
-- **Emulator build:** v0.40.0 is the default, and every update selects the new build. The dropdown also lists the
+- **Emulator build:** v0.50.0 is the default, and every update selects the new build. The dropdown also lists the
   builds already on your PC, so you can switch back.
 - **Graphics tab:** 1440p windowed is the default. The upscaler is the game's own FSR 2 at Quality (it renders 67%
   of your resolution). DLSS (GeForce RTX cards) and XeSS (most cards) are the other choices. A lower resolution or a
@@ -29,6 +31,8 @@ Press **Browse** on the Play tab and pick your NHL 27 folder, the one that holds
   2x, 3x or 4x (3x and 4x need an RTX 50 series card).
 - **DLSS 5 (experimental):** on any GeForce RTX card, turn on **DLSS 5**. Faceoff downloads NVIDIA's DLSS 5 file
   (276 MB) the first time. It costs about 3 ms a frame and about 1.3 GB more RAM.
+- **A card with 8 GB or less:** press **Use recommended settings** on the Graphics tab (1080p, DLSS or FSR Performance,
+  1080p game output, frame generation off). Faceoff shows the changes first.
 - **Ultrawide or 4:3 screen:** the picture keeps 16:9 with black bars. **Aspect ratio → Stretch** fills the screen
   instead.
 
@@ -50,6 +54,8 @@ the key or button you want.
 - **Nothing happens on a CPU without AVX2:** the build needs AVX2 (Intel Haswell / AMD Zen or newer).
 - **`could not reserve 13824 MB for guest direct memory`:** you started again too soon after closing. Wait a few
   seconds.
-- **A crash:** Faceoff shows the play log. Press **Copy log**, or **Logs** to open its folder, and send it with your
-  GPU and driver version on [Discord](https://gg.puckpeak.com). For a silent exit also send the Windows Event Viewer
-  entry (Windows Logs > Application, `kyty_emulator.exe`).
+- **The game closes after about 15 seconds:** the game folder is likely incomplete. Look at the game card on the Play
+  tab and at the end of the play log: it lists the last files that the game could not open.
+- **A crash or any other problem:** press **Make a report** in the Log window and send the zip on
+  [Discord](https://gg.puckpeak.com). It holds the logs, the settings, the PC data and the last Windows errors, without
+  names and paths. Faceoff uploads nothing.

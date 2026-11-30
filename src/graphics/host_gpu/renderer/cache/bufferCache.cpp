@@ -749,7 +749,10 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 		dependency.pBufferMemoryBarriers    = &before;
 		command.pipelineBarrier2(dependency);
 		const vk::BufferCopy copy {offset, destination_offset, chunk};
-		command.copyBuffer(m_staging_buffer.Handle(), buffer.Handle(), 1, &copy);
+		{
+			const HostTiming timing(command, "h-write", &buffer == &m_bda_pagetable_buffer ? 1 : 0, chunk);
+			command.copyBuffer(m_staging_buffer.Handle(), buffer.Handle(), 1, &copy);
+		}
 		auto after          = before;
 		after.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
 		after.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
@@ -1336,8 +1339,11 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 	                       vk::PipelineStageFlagBits::eTransfer, {}, 0, nullptr, 1, &before, 0,
 	                       nullptr);
-	native.copyBuffer(buffer.Handle(), download.Handle(),
-	                  static_cast<uint32_t>(copies.size()), copies.data());
+	{
+		const HostTiming timing(native, "h-down", buffer.CpuAddress(), 0);
+		native.copyBuffer(buffer.Handle(), download.Handle(),
+		                  static_cast<uint32_t>(copies.size()), copies.data());
+	}
 
 	auto after          = before;
 	after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
@@ -1585,6 +1591,70 @@ void NoteLabel(LabelOutcome outcome, uint64_t vaddr) {
 }
 } // namespace
 
+// NHL27LABELUSE (KYTY_PERF_STATS=1): where the label writes that record a GPU copy go, and what each one costs: a
+// render pass ended, GPU work recorded since the one before it. Render execution thread only.
+static void NoteLabelUse(uint64_t vaddr, uint64_t size, const void* data, const Buffer& buffer, bool page_dirty, bool range_dirty,
+                         bool rendering, bool cpu_dirty) {
+	struct Page {
+		uint64_t count = 0, dirty = 0, range = 0, cpu = 0, rendering = 0, alone = 0, bytes = 0, first = 0, base = 0, buffer_bytes = 0, value = 0;
+	};
+	static std::mutex                         mutex;
+	static std::unordered_map<uint64_t, Page> pages;
+	static uint64_t                           last_work = 0;
+	static auto                               last      = std::chrono::steady_clock::now();
+	const std::lock_guard                     lock(mutex);
+	const uint64_t                            work = CpuCrumbCount();
+	auto&                                     page = pages[vaddr >> 12u];
+	page.count++;
+	page.dirty += page_dirty ? 1 : 0;
+	page.range += range_dirty ? 1 : 0;
+	page.cpu += cpu_dirty ? 1 : 0;
+	page.rendering += rendering ? 1 : 0;
+	page.alone += work != last_work ? 1 : 0;
+	page.bytes += size;
+	page.first        = vaddr;
+	page.base         = buffer.CpuAddress();
+	page.buffer_bytes = buffer.Size();
+	std::memcpy(&page.value, data, std::min<uint64_t>(size, sizeof(page.value)));
+	last_work      = work;
+	const auto now = std::chrono::steady_clock::now();
+	if (now - last < std::chrono::seconds(10)) {
+		return;
+	}
+	last = now;
+	std::vector<std::pair<uint64_t, Page>> list(pages.begin(), pages.end());
+	Page                                   sum;
+	for (const auto& [at, p]: list) {
+		sum.count += p.count;
+		sum.dirty += p.dirty;
+		sum.range += p.range;
+		sum.cpu += p.cpu;
+		sum.rendering += p.rendering;
+		sum.alone += p.alone;
+		sum.bytes += p.bytes;
+	}
+	std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
+	std::printf("NHL27LABELUSE 10s: %llu labels, %llu bytes, %zu pages; page GPU-written %llu, label bytes GPU-written %llu, page "
+	            "CPU-changed %llu, ended a render pass %llu, first after GPU work %llu\n",
+	            static_cast<unsigned long long>(sum.count), static_cast<unsigned long long>(sum.bytes), list.size(),
+	            static_cast<unsigned long long>(sum.dirty), static_cast<unsigned long long>(sum.range),
+	            static_cast<unsigned long long>(sum.cpu), static_cast<unsigned long long>(sum.rendering), static_cast<unsigned long long>(sum.alone));
+	for (size_t i = 0; i < std::min<size_t>(list.size(), 12); i++) {
+		const auto& p = list[i].second;
+		std::printf("NHL27LABELUSE page=%llx n=%llu bytes=%llu dirty=%llu range=%llu cpu=%llu rendering=%llu alone=%llu last=%llx value=%llx "
+		            "buffer=%llx+%llx\n",
+		            static_cast<unsigned long long>(list[i].first << 12u), static_cast<unsigned long long>(p.count),
+		            static_cast<unsigned long long>(p.bytes), static_cast<unsigned long long>(p.dirty),
+		            static_cast<unsigned long long>(p.range), static_cast<unsigned long long>(p.cpu),
+		            static_cast<unsigned long long>(p.rendering),
+		            static_cast<unsigned long long>(p.alone), static_cast<unsigned long long>(p.first),
+		            static_cast<unsigned long long>(p.value), static_cast<unsigned long long>(p.base),
+		            static_cast<unsigned long long>(p.buffer_bytes));
+	}
+	std::fflush(stdout);
+	pages.clear();
+}
+
 bool BufferCache::TryWriteLabel(uint64_t vaddr, const void* data, uint64_t size) {
 	if (size == 0 || size > 256 || (size & 3u) != 0 || (vaddr & 3u) != 0 || data == nullptr ||
 	    !GuestRange {vaddr, size}.Valid()) {
@@ -1634,7 +1704,25 @@ bool BufferCache::TryWriteLabel(uint64_t vaddr, const void* data, uint64_t size)
 		return false;
 	}
 	NoteLabel(LabelOk, vaddr);
+	if (PerfStatsEnabled()) {
+		NoteLabelUse(vaddr, size, data, buffer, m_memory_tracker.IsRegionGpuModified(vaddr, size),
+		             HasGpuDirtyBytes(vaddr, size), m_scheduler.Current().IsRendering(),
+		             m_memory_tracker.IsRegionCpuModified(vaddr, size));
+	}
 	DropGpuFills(vaddr, size);
+	// A label on a page without GPU-written bytes counts as a CPU write: the next use of the page uploads it. NHL 27
+	// writes about 200 labels a frame into GPU buffers, none of them on a GPU-written page. A copy for each of
+	// them ended the render pass (12 a frame) and stopped the GPU twice (two full barriers): GPU time in play 7.8 ->
+	// 6.7 ms, execution thread 8.8 -> 8.1 ms without them. KYTY_LABEL_LAZY=0: always a copy.
+	static const bool lazy = [] {
+		const char* value = std::getenv("KYTY_LABEL_LAZY");
+		return value == nullptr || value[0] != '0';
+	}();
+	if (lazy && (vaddr >> 12u) == ((vaddr + size - 1) >> 12u) && !HasGpuDirtyBytes(vaddr, size) &&
+	    m_memory_tracker.TryTakeOrderedWrite(vaddr, size)) {
+		TouchBuffer(buffer);
+		return true;
+	}
 	// Keep the GPU copy coherent so a later download cannot restore an old label.
 	// Other GPU-owned bytes on the page are untouched and remain tracked as dirty.
 	WriteDataBuffer(buffer, vaddr, data, size);
@@ -2632,8 +2720,11 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 		                       vk::PipelineStageFlagBits::eTransfer,
 		                       vk::DependencyFlagBits::eByRegion, 0, nullptr, 1, &before, 0, nullptr);
-		native.copyBuffer(source, buffer.Handle(), static_cast<uint32_t>(copies.size()),
-		                  copies.data());
+		{
+			const HostTiming timing(native, "h-sync", buffer.CpuAddress(), total_size);
+			native.copyBuffer(source, buffer.Handle(), static_cast<uint32_t>(copies.size()),
+			                  copies.data());
+		}
 		auto after          = before;
 		after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
 		after.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
@@ -2663,7 +2754,7 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 		for (auto& copy: copies) {
 			const auto address = buffer.CpuAddress() + copy.dstOffset;
 			if (async) {
-				StreamGuestData(mapped + copy.srcOffset, address, copy.size);
+				StreamGuestData(mapped + copy.srcOffset, address, copy.size, PageHeat::Enabled());
 			} else {
 				std::memcpy(mapped + copy.srcOffset, reinterpret_cast<const void*>(address), copy.size);
 			}
@@ -2690,7 +2781,7 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 	return handle;
 }
 
-void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size) {
+void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size, bool learn) {
 	// The execution thread hands larger copies to the host copy thread. It reads the backing
 	// store, which holds the same bytes as the guest range and is never protected, so a copy that
 	// runs after a later draw protected the range for GPU writes does not fault.
@@ -2702,7 +2793,7 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 	const bool deferring = PageManager::DeferringProtection();
 	if (copies != nullptr && (size >= MinHostCopy || deferring) && GuestGpu::IsGpuThread()) {
 		if (const void* source = Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
-			copies->Copy(destination, source, size);
+			copies->Copy(destination, source, size, learn ? vaddr : 0);
 			return;
 		}
 		// A range no single mapping holds: a page at a time (mappings hold whole pages), so the
@@ -2720,7 +2811,7 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 				for (uint64_t at = vaddr; at < vaddr + size;) {
 					const auto chunk = std::min((at & ~(Page - 1)) + Page, vaddr + size) - at;
 					copies->Copy(destination + (at - vaddr), Libs::LibKernel::Memory::FindBackingPointer(at, chunk),
-					             chunk);
+					             chunk, learn ? at : 0);
 					at += chunk;
 				}
 				return;
@@ -3466,8 +3557,45 @@ void BufferCache::RunGarbageCollector() {
 	const auto tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
+		(void)m_graphics.SmallCardGcLimits(m_trigger_gc_memory, m_critical_gc_memory);
 	}
 	PerfSetMemoryUsage(m_total_used_memory, 0, m_trigger_gc_memory);
+	// KYTY_MEM_REPORT=1 (diagnostic): the game buffers on the card and how long they were not used.
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	if (report && (tick & 8191u) == 0) {
+		uint64_t count = 0, bytes = 0, big = 0, big_bytes = 0, idle_n[3] {}, idle_bytes[3] {}, dirty = 0;
+		for (const auto& [vaddr, id]: m_buffers) {
+			(void)vaddr;
+			const auto size = m_slot_buffers[id].Size();
+			count++;
+			bytes += size;
+			if (size >= 4 * MiB) {
+				big++;
+				big_bytes += size;
+			}
+			if (m_memory_tracker.IsRegionGpuModified(m_slot_buffers[id].CpuAddress(), size)) {
+				dirty += size;
+			}
+		}
+		const uint64_t ages[3] = {256, 1600, 8000};
+		for (int i = 0; i < 3; i++) {
+			m_lru_cache.ForEachItemBelow(tick - std::min<uint64_t>(ages[i], tick), [&](BufferId id) {
+				idle_n[i]++;
+				idle_bytes[i] += m_slot_buffers[id].Size();
+				return false;
+			});
+		}
+		std::printf("NHL27BUFREP: buffers %llu = %llu MB (4 MB and more: %llu = %llu MB), written by the card %llu MB; not used for 256 "
+		            "ticks %llu = %llu MB, 1600 ticks %llu = %llu MB, 8000 ticks %llu = %llu MB; limits %llu / %llu MB, used %llu MB\n",
+		            static_cast<unsigned long long>(count), static_cast<unsigned long long>(bytes >> 20u),
+		            static_cast<unsigned long long>(big), static_cast<unsigned long long>(big_bytes >> 20u),
+		            static_cast<unsigned long long>(dirty >> 20u), static_cast<unsigned long long>(idle_n[0]),
+		            static_cast<unsigned long long>(idle_bytes[0] >> 20u), static_cast<unsigned long long>(idle_n[1]),
+		            static_cast<unsigned long long>(idle_bytes[1] >> 20u), static_cast<unsigned long long>(idle_n[2]),
+		            static_cast<unsigned long long>(idle_bytes[2] >> 20u), static_cast<unsigned long long>(m_trigger_gc_memory >> 20u),
+		            static_cast<unsigned long long>(m_critical_gc_memory >> 20u),
+		            static_cast<unsigned long long>(m_total_used_memory >> 20u));
+	}
 	if (m_total_used_memory < m_trigger_gc_memory) {
 		return;
 	}

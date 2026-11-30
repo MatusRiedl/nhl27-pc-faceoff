@@ -44,6 +44,10 @@ public:
 		return false;
 	}
 	void               MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size);
+	// Marks the pages of a write that the GPU command stream made into guest memory as CPU modified (the next use
+	// uploads them), in one critical section with the check that no page is GPU dirty. Returns false, and changes
+	// nothing, when one is. The range must not cross a tracking region.
+	[[nodiscard]] bool TryTakeOrderedWrite(uint64_t vaddr, uint64_t size);
 	void               MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	void               UnmarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	// Releases the GPU's claim on the range's pages and gives them to the CPU in one critical

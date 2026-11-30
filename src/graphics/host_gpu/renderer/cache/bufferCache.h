@@ -263,7 +263,7 @@ public:
 	}
 	// Copies guest memory into coherent mapped memory (the stream buffer, staging), possibly on the
 	// host copy thread (see CommandScheduler::HostCopies()).
-	void StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size);
+	void StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size, bool learn = false);
 	void FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool is_gds);
 	// FillBuffer's metadata clear: TextureCache::ClearMetaCovered(vaddr, size). It is defined in textureCache.cpp, not
 	// in bufferCache.cpp, so that FillBuffer keeps its PGO profile: LLVM's call-site splitting copies FillBuffer's

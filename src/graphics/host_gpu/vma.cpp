@@ -23,10 +23,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -42,15 +47,87 @@ struct RecycledImage {
 	VkImage             image      = VK_NULL_HANDLE;
 	VmaAllocation       allocation = nullptr;
 	uint64_t            size       = 0;
+	std::chrono::steady_clock::time_point time {};
 };
 
-constexpr size_t   RecycledImagesMax     = 32;
+// A list of 32 was always full of small streamed textures: the large targets dropped out before the next frame needed
+// them, and the draw thread gave their memory back to the driver (0.45 ms a frame). KYTY_RECYCLE_IMAGES overrides.
+// What nobody asked for in two seconds goes, at most four a call: the list holds the images that really come back.
+size_t                              g_recycled_images_max = 256;
+constexpr std::chrono::milliseconds RecycledImageAge {2000};
+constexpr int                       RecycledImagesPerCall = 4;
 // NHL 27 frees and recreates about seven aliased full-screen targets (some 125 MiB) every frame.
-constexpr uint64_t RecycledImageBytesMax = 768ull * 1024 * 1024;
+// Cards with little video memory keep less (SmallVideoMemory, CreateAllocator).
+uint64_t g_recycled_bytes_max = 768ull * 1024 * 1024;
 
 std::mutex                 g_recycled_mutex;
 std::vector<RecycledImage> g_recycled;
 uint64_t                   g_recycled_bytes = 0;
+uint64_t                   g_recycled_hits    = 0; // images that got their memory from the list
+uint64_t                   g_recycled_misses  = 0; // images with new memory
+uint64_t                   g_recycled_evicted = 0; // images that left the list unused
+
+// KYTY_MEM_REPORT=1 (diagnostic): which images hold the video memory. Off: one branch per image.
+struct ReportedImage {
+	vk::ImageCreateInfo create;
+	uint64_t            size = 0;
+};
+std::mutex                                 g_report_mutex;
+std::unordered_map<VkImage, ReportedImage> g_report_images;
+
+bool MemoryReportEnabled() {
+	static const bool enabled = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	return enabled;
+}
+
+void ReportImageCreated(VmaAllocator allocator, VkImage image, VmaAllocation allocation, const vk::ImageCreateInfo& create) {
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(allocator, allocation, &info);
+	std::lock_guard lock(g_report_mutex);
+	g_report_images[image] = {create, info.size};
+}
+
+void ReportImageDeleted(VkImage image) {
+	std::lock_guard lock(g_report_mutex);
+	g_report_images.erase(image);
+}
+
+void PrintMemoryReport() {
+	struct Group {
+		uint64_t bytes = 0;
+		uint32_t count = 0;
+	};
+	std::map<std::string, Group> groups;
+	Group                        targets;
+	Group                        sampled;
+	{
+		std::lock_guard lock(g_report_mutex);
+		for (const auto& [image, entry]: g_report_images) {
+			const auto& c      = entry.create;
+			const bool  target = static_cast<bool>(c.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+			                                                 vk::ImageUsageFlagBits::eDepthStencilAttachment));
+			char key[160];
+			std::snprintf(key, sizeof(key), "%s %s %ux%ux%u layers=%u mips=%u%s", target ? "target" : "texture",
+			              vk::to_string(c.format).c_str(), c.extent.width, c.extent.height, c.extent.depth, c.arrayLayers,
+			              c.mipLevels, (c.usage & vk::ImageUsageFlagBits::eStorage) ? " storage" : "");
+			auto& group = groups[key];
+			group.bytes += entry.size;
+			group.count++;
+			auto& sum = target ? targets : sampled;
+			sum.bytes += entry.size;
+			sum.count++;
+		}
+	}
+	std::vector<std::pair<std::string, Group>> sorted(groups.begin(), groups.end());
+	std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+	printf("NHL27MEMREP: images %u (targets %u = %" PRIu64 " MB, textures %u = %" PRIu64 " MB), %zu groups\n",
+	       targets.count + sampled.count, targets.count, targets.bytes >> 20u, sampled.count, sampled.bytes >> 20u,
+	       sorted.size());
+	for (size_t i = 0; i < std::min<size_t>(sorted.size(), 60); i++) {
+		printf("NHL27MEMREP: %8.1f MB n=%-4u %s\n", static_cast<double>(sorted[i].second.bytes) / 1048576.0,
+		       sorted[i].second.count, sorted[i].first.c_str());
+	}
+}
 
 bool Recyclable(const vk::ImageCreateInfo& create) {
 	return create.pNext == nullptr && create.tiling == vk::ImageTiling::eOptimal &&
@@ -194,6 +271,24 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	std::fflush(stdout);
 }
 
+// Megabytes from an environment variable, or the default.
+uint64_t MegabytesFromEnv(const char* name, uint64_t fallback) {
+	const char*     env = std::getenv(name);
+	const long long mb  = env != nullptr ? std::atoll(env) : 0;
+	return mb > 0 ? static_cast<uint64_t>(mb) * 1024 * 1024 : fallback;
+}
+
+// The largest video memory heap.
+uint64_t VideoMemorySize(const vk::PhysicalDeviceMemoryProperties& properties) {
+	uint64_t size = 0;
+	for (uint32_t heap = 0; heap < properties.memoryHeapCount; heap++) {
+		if (properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+			size = std::max<uint64_t>(size, properties.memoryHeaps[heap].size);
+		}
+	}
+	return size;
+}
+
 } // namespace
 
 namespace Vram {
@@ -235,6 +330,22 @@ bool GraphicContext::CreateAllocator() {
 	if (memory_budget_ext_enabled) {
 		info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 	}
+
+	// Cards with up to 9 GiB: smaller blocks (less unused space in half-filled ones) and fewer kept images.
+	// KYTY_VMA_BLOCK_MB and KYTY_RECYCLE_MB override.
+	constexpr uint64_t MiB   = 1024 * 1024;
+	const uint64_t     video = VideoMemorySize(physical_device_memory_properties);
+	const bool         small = video != 0 && video <= 9ull * 1024 * MiB;
+	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", small ? 64 * MiB : 0);
+	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", small ? 256 * MiB : g_recycled_bytes_max);
+	if (const char* images = std::getenv("KYTY_RECYCLE_IMAGES"); images != nullptr && std::atoi(images) > 0) {
+		g_recycled_images_max = static_cast<size_t>(std::atoi(images));
+	}
+	std::printf("NHL27VRAM: video memory %llu MB, blocks %llu MB%s, kept images %llu MB\n",
+	            static_cast<unsigned long long>(video / MiB),
+	            static_cast<unsigned long long>(info.preferredLargeHeapBlockSize != 0 ? info.preferredLargeHeapBlockSize / MiB : 256),
+	            small ? " (small card)" : "", static_cast<unsigned long long>(g_recycled_bytes_max / MiB));
+	std::fflush(stdout);
 
 	const auto result = static_cast<vk::Result>(vmaCreateAllocator(&info, &allocator));
 	if (result != vk::Result::eSuccess) {
@@ -280,13 +391,21 @@ void GraphicContext::LogMemoryBudget() const {
 	// Deleted images kept for reuse still hold video memory (counted in heap 0's usage above).
 	size_t   recycled_count = 0;
 	uint64_t recycled_bytes = 0;
+	uint64_t recycled_stats[3] {};
 	{
 		std::lock_guard lock(g_recycled_mutex);
 		recycled_count = g_recycled.size();
 		recycled_bytes = g_recycled_bytes;
+		recycled_stats[0] = g_recycled_hits;
+		recycled_stats[1] = g_recycled_misses;
+		recycled_stats[2] = g_recycled_evicted;
 	}
-	printf("VMA recycled images: %zu kept, %" PRIu64 " MB; images placed in system memory so far: %" PRIu64 "\n",
-	       recycled_count, recycled_bytes >> 20u, g_image_spills.load(std::memory_order_relaxed));
+	printf("VMA recycled images: %zu kept, %" PRIu64 " MB; images placed in system memory so far: %" PRIu64 "; reused %" PRIu64 ", new %" PRIu64 ", dropped %" PRIu64 "\n",
+	       recycled_count, recycled_bytes >> 20u, g_image_spills.load(std::memory_order_relaxed), recycled_stats[0],
+	       recycled_stats[1], recycled_stats[2]);
+	if (MemoryReportEnabled()) {
+		PrintMemoryReport();
+	}
 }
 
 void GraphicContext::ReleaseRecycledImages() {
@@ -313,6 +432,33 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 		}
 	}
 	return usage;
+}
+
+// KYTY_GC_SMALL_CARD=1 (test, off by default): the cleaners' limits follow the budget of the operating system in each
+// run. The start-up limits leave 2.2 GB of an 8 GB card unused, but the higher limits were worse in the imitation of
+// an 8 GB card (2026-11-30: 28 fps against 59.8): the game's pictures grew from 2.0 to 2.7-3 GB and the process went
+// over its budget, so Windows moved memory out.
+bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const {
+	static const int mode = [] {
+		const char* value = std::getenv("KYTY_GC_SMALL_CARD");
+		return value != nullptr ? std::atoi(value) : 0;
+	}();
+	if (mode != 1 || allocator == nullptr || !CanReportMemoryUsage() ||
+	    physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
+		return false;
+	}
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint64_t budget = 0;
+	for (uint32_t heap = 0; heap < physical_device_memory_properties.memoryHeapCount; heap++) {
+		if (physical_device_memory_properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+			budget += budgets[heap].budget;
+		}
+	}
+	constexpr uint64_t MiB = 1024ull * 1024;
+	critical               = std::max(budget, 2688 * MiB) - 640 * MiB;
+	pressure               = std::max(budget, 2688 * MiB) - 1280 * MiB;
+	return true;
 }
 
 uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS> heaps) const {
@@ -383,6 +529,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 			image.allocation = found->allocation;
 			g_recycled_bytes -= found->size;
 			g_recycled.erase(found);
+			g_recycled_hits++;
+		} else {
+			g_recycled_misses++;
 		}
 	}
 	if (native_image == VK_NULL_HANDLE) {
@@ -404,6 +553,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 	image.image = native_image;
+	if (MemoryReportEnabled()) {
+		ReportImageCreated(allocator, native_image, image.allocation, image_info);
+	}
 
 	image.format     = image_info.format;
 	image.image_type = image_info.imageType;
@@ -441,15 +593,26 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		VmaAllocationInfo allocation_info {};
 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
 		std::lock_guard lock(g_recycled_mutex);
-		g_recycled.push_back({create, image.image, image.allocation, allocation_info.size});
+		const auto now = std::chrono::steady_clock::now();
+		g_recycled.push_back({create, image.image, image.allocation, allocation_info.size, now});
 		g_recycled_bytes += allocation_info.size;
-		while (g_recycled.size() > RecycledImagesMax || g_recycled_bytes > RecycledImageBytesMax) {
+		int aged = 0;
+		while (!g_recycled.empty() &&
+		       (g_recycled.size() > g_recycled_images_max || g_recycled_bytes > g_recycled_bytes_max ||
+		        (now - g_recycled.front().time > RecycledImageAge && aged++ < RecycledImagesPerCall))) {
 			const auto& oldest = g_recycled.front();
+			if (MemoryReportEnabled()) {
+				ReportImageDeleted(oldest.image);
+			}
 			vmaDestroyImage(allocator, oldest.image, oldest.allocation);
 			g_recycled_bytes -= oldest.size;
+			g_recycled_evicted++;
 			g_recycled.erase(g_recycled.begin());
 		}
 	} else {
+		if (MemoryReportEnabled()) {
+			ReportImageDeleted(image.image);
+		}
 		vmaDestroyImage(allocator, image.image, image.allocation);
 	}
 	image.image      = nullptr;

@@ -38,12 +38,13 @@ void Print(double seconds) {
 	std::sort(rows.begin(), rows.end(), [](const Total* a, const Total* b) { return a->bytes > b->bytes; });
 	std::printf("NHL27UPLOAD win=%.2f images=%zu uploads=%llu mb=%.1f\n", seconds, rows.size(),
 	            static_cast<unsigned long long>(count), static_cast<double>(bytes) / 1048576.0);
-	for (size_t i = 0; i < rows.size() && i < 12; i++) {
+	for (size_t i = 0; i < rows.size() && i < 30; i++) {
 		const auto& t = *rows[i];
-		std::printf("NHL27UPLOAD   addr=0x%llx %ux%u lv=%u la=%u fmt=%u bind=%u n=%u mb=%.1f buffer=%u cpu=%u remade=%u\n",
+		std::printf("NHL27UPLOAD   addr=0x%llx %ux%u lv=%u la=%u fmt=%u bind=%u n=%u mb=%.1f buffer=%u cpu=%u remade=%u by=%c size=%llu writer=%llu\n",
 		            static_cast<unsigned long long>(t.last.address), t.last.width, t.last.height, t.last.levels,
 		            t.last.layers, t.last.format, t.last.binding, t.count, static_cast<double>(t.bytes) / 1048576.0,
-		            t.buffer, t.cpu, t.remade);
+		            t.buffer, t.cpu, t.remade, t.last.by, static_cast<unsigned long long>(t.last.bytes),
+		            static_cast<unsigned long long>(t.last.writer_size));
 	}
 	std::fflush(stdout);
 }
@@ -66,7 +67,7 @@ void Note(const Upload& upload) {
 	}
 	// Two images can share an address with another size or format.
 	const auto key = upload.address ^ (static_cast<uint64_t>(upload.width) << 40u) ^
-	                 (static_cast<uint64_t>(upload.height) << 52u) ^ (static_cast<uint64_t>(upload.format) << 32u);
+	                 (static_cast<uint64_t>(upload.height) << 52u) ^ (static_cast<uint64_t>(upload.format) << 32u) ^ (static_cast<uint64_t>(upload.by) << 24u);
 	auto&      total = g_totals[key];
 	total.last       = upload;
 	total.bytes += upload.bytes;

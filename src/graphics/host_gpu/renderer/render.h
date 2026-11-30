@@ -549,6 +549,9 @@ private:
 		std::vector<SamplerSlotMemo> samplers;
 	};
 	std::unordered_map<const void*, StageBindingMemo> m_binding_memos;
+	// Argument buffers of native indirect draws, kept for reuse (execution thread, AcquireIndirectSnapshot).
+	std::shared_ptr<Buffer> AcquireIndirectSnapshot(bool device_address, uint64_t size);
+	std::vector<std::shared_ptr<Buffer>> m_indirect_snapshots;
 	// CommitBindings scratch: ranges written by bound images / shader buffers.
 	std::vector<std::pair<uint64_t, uint64_t>> m_written_image_ranges;
 	std::vector<std::pair<uint64_t, uint64_t>> m_written_buffer_ranges;

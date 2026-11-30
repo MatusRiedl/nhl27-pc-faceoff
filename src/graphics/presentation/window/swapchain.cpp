@@ -1388,6 +1388,10 @@ static void TrackPresentInterval(const GraphicContext& graphics) {
 		            static_cast<unsigned long long>(stats.largest >> 20u),
 		            static_cast<unsigned long long>(stats.retries));
 		PrintGuestMemoryLine();
+		static const bool memory_report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+		if (memory_report) {
+			graphics.LogMemoryBudget();
+		}
 	}
 	std::fflush(stdout);
 	window_ms.clear();

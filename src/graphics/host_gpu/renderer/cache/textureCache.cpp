@@ -193,6 +193,28 @@ bool ReadbackStillsEnabled() {
 
 } // namespace
 
+// KYTY_PERF_GPU_TIMING: card time of the emulator's own transfers.
+class HostCrumb {
+public:
+	HostCrumb(GraphicContext& graphics, CommandScheduler& scheduler, const char* kind, uint64_t address, uint64_t info)
+	    : m_graphics(graphics), m_scheduler(scheduler) {
+		static const bool enabled = std::getenv("KYTY_PERF_GPU_TIMING") != nullptr;
+		if (enabled && !scheduler.Current().IsInvalid()) {
+			m_id = BreadcrumbBegin(graphics, scheduler.Current().Handle(), kind, address, 0, info, 0);
+		}
+	}
+	~HostCrumb() {
+		if (m_id != 0 && !m_scheduler.Current().IsInvalid()) {
+			BreadcrumbEnd(m_graphics, m_scheduler.Current().Handle(), m_id);
+		}
+	}
+
+private:
+	GraphicContext&   m_graphics;
+	CommandScheduler& m_scheduler;
+	uint64_t          m_id = 0;
+};
+
 TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler,
                            PageManager& page_manager, BufferCache& buffer_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_page_manager(page_manager),
@@ -1579,8 +1601,14 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 		                   .format          = static_cast<uint32_t>(info.guest_format),
 		                   .binding         = static_cast<uint32_t>(binding),
 		                   .buffer_modified = image.IsBufferModified(),
-		                   .cpu_dirty       = image.IsCpuDirty()});
+		                   .cpu_dirty       = image.IsCpuDirty(),
+		                   .by              = m_upload_by,
+		                   .writer_size     = image.buffer_writer_size});
 	}
+	// KYTY_PERF_GPU_TIMING: the upload is listed like a draw (a = guest address).
+	const HostCrumb crumb(m_graphics, m_scheduler, "upload", info.data.address,
+	                      (static_cast<uint64_t>(info.guest_format) << 32u) |
+	                          (static_cast<uint64_t>(info.extent.width) << 16u) | info.extent.height);
 	if (binding != BindingType::DepthTarget) {
 		if ((binding == BindingType::RenderTarget || binding == BindingType::VideoOut) &&
 		    (info.resources.layers == 0 || info.data.size % info.resources.layers != 0 ||
@@ -2371,9 +2399,12 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	}
 	if (desc.type == BindingType::Storage) {
 		image.MarkGpuModified();
+		DropAliasedContents(image);
 	}
 	if (!image.info.data.Empty()) {
+		m_upload_by = desc.type == BindingType::Storage ? 'S' : 'T';
 		RefreshImage(id);
+		m_upload_by = 'O';
 		if (image.info.HasStencil() &&
 		    desc.info.data.address >= image.info.stencil.address &&
 		    desc.info.data.End() <= image.info.stencil.End()) {
@@ -2420,6 +2451,30 @@ void TextureCache::FlushStorageShadows() {
 	m_storage_shadows_pending.store(false, std::memory_order_release);
 }
 
+// NHL 27's frame graph gives the same memory to several resources in one frame. A buffer that another pass wrote over a
+// target's memory marks the target, and its next use as a target sent the buffer's bytes to the card as a picture (up to
+// 17 MB a frame). The contents of such a target are undefined on the console too: the game draws all of it.
+// KYTY_ALIAS_DISCARD=1: not sent when the buffer's size is not the target's size; 2: never sent.
+void TextureCache::DropAliasedContents(Image& image) {
+	static const int mode = [] {
+		const char* value = std::getenv("KYTY_ALIAS_DISCARD");
+		return value != nullptr ? std::atoi(value) : 0;
+	}();
+	if (mode == 0 || !image.IsBufferModified() || image.IsCpuDirty() || image.buffer_writer_size == 0 ||
+	    image.info.samples != 1 || image.info.resources.levels != 1 || image.info.resources.layers != 1 ||
+	    image.info.metadata.compression != VideoOutCompression::Uncompressed ||
+	    (mode == 1 && image.buffer_writer_size == image.info.data.size)) {
+		return;
+	}
+	image.ClearBufferModified();
+	static std::atomic<uint64_t> dropped {0};
+	const auto count = dropped.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (count == 1 || count == 1000 || count % 100000 == 0) {
+		std::printf("NHL27ALIASDROP: %" PRIu64 " uploads of reused memory left out (last %ux%u at 0x%" PRIx64 ")\n",
+		            count, image.info.extent.width, image.info.extent.height, image.info.data.address);
+	}
+}
+
 vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) {
 	if (desc.type != BindingType::RenderTarget) {
 		EXIT("TextureCache: invalid color-target binding\n");
@@ -2432,13 +2487,26 @@ vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) 
 	TouchImage(image);
 	image.MarkGpuModified();
 	image.usage.render_target = true;
+	DropAliasedContents(image);
+	m_upload_by = 'R';
 	RefreshImage(id);
+	m_upload_by = 'O';
 	CommitGpuWrite(image);
 	TrackImageDownload(id, image, false);
 	return image.FindView(desc.view_info);
 }
 
-vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc, ImageId* stencil) {
+// The whole depth plane is cleared when the pass starts, so the guest bytes are never seen. NHL 27 reuses the memory
+// of its 3840x2160 depth target in each frame (a buffer write marks it), and one upload is 33 MB.
+static bool SkipClearedDepthUpload() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_SKIP_CLEARED_DEPTH_UPLOAD");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc, ImageId* stencil, bool depth_clear) {
 	if (desc.type != BindingType::DepthTarget) {
 		EXIT("TextureCache: invalid depth-target binding\n");
 	}
@@ -2470,7 +2538,20 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc, I
 		}
 		metadata->second.owner = id;
 	}
+	if (depth_clear && image.IsBufferModified() && !image.IsCpuDirty() && image.info.samples == 1 &&
+	    image.info.resources.levels == 1 && image.info.resources.layers == 1 && SkipClearedDepthUpload()) {
+		image.ClearBufferModified();
+		static std::atomic<uint64_t> skipped {0};
+		const auto count = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (count == 1 || count == 1000 || count % 10000 == 0) {
+			std::printf("NHL27DEPTHSKIP: %" PRIu64 " uploads left out before a depth clear (last %ux%u at 0x%" PRIx64 ")\n",
+			            count, image.info.extent.width, image.info.extent.height, image.info.data.address);
+		}
+	}
+	DropAliasedContents(image);
+	m_upload_by = 'D';
 	RefreshImage(id);
+	m_upload_by = 'O';
 	CommitGpuWrite(image);
 	if (desc.info.HasStencil()) {
 		const auto association = AssociateStencil(id, desc.info.stencil);
@@ -2929,7 +3010,10 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 			}
 			image.ClearGpuModified();
 		}
+		// A copy or fill before this bind may still be the picture's contents: then it stays 0.
+		const bool other = image.IsBufferModified() && image.buffer_writer_size == 0;
 		image.MarkBufferModified();
+		image.buffer_writer_size = other ? 0 : size;
 	}
 }
 
@@ -3114,6 +3198,7 @@ void TextureCache::RunGarbageCollector() {
 	const uint64_t   tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
+		(void)m_graphics.SmallCardGcLimits(m_pressure_gc_memory, m_critical_gc_memory);
 	}
 	BufferCache::PerfSetMemoryUsage(m_total_used_memory, m_trigger_gc_memory, 0);
 	if (m_total_used_memory < m_trigger_gc_memory) {

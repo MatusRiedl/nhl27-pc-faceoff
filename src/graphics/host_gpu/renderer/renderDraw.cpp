@@ -1142,9 +1142,16 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			EXIT("depth target changed after render-state discovery\n");
 		}
 		// A reused acquisition had no depth clear and no HTile clear to consume.
+		const auto depth_cleared = [&] {
+			const auto& metadata = depth.desc.info.metadata;
+			return depth.depth_clear_enable ||
+			       (metadata.kind == ImageMetadataKind::Htile &&
+			        cache.IsMetaCleared(metadata.range.address, depth.desc.view_info.base_layer));
+		};
 		const auto image_view =
-		    memo != nullptr ? memo->depth_view
-		                    : cache.FindDepthTarget(depth.image_id, depth.desc, &stencil_id);
+		    memo != nullptr
+		        ? memo->depth_view
+		        : cache.FindDepthTarget(depth.image_id, depth.desc, &stencil_id, depth_cleared());
 		depth_view = image_view;
 		if (memo == nullptr) {
 			const auto& metadata = depth.desc.info.metadata;
@@ -2034,6 +2041,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		vk_copy.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 		                        vk::PipelineStageFlagBits::eTransfer, {}, 1, &ready, 0, nullptr, 0, nullptr);
 		vk::BufferCopy copy {args_offset, 0, source.ArgsSize()};
+		const HostTiming timing(vk_copy, "h-args", source.count_addr != 0 ? 1 : 0, source.ArgsSize());
 		vk_copy.copyBuffer(args->Handle(), source.snapshot->Handle(), 1, &copy);
 		if (count != nullptr) {
 			copy = vk::BufferCopy {count_offset, source.ArgsSize(), sizeof(uint32_t)};
@@ -2736,6 +2744,34 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 	return emit.has_value();
 }
 
+// A native indirect draw needs a small host-readable buffer for its arguments. A new one for each draw was a driver
+// allocation and a driver free (0.45 ms a frame on the execution thread). A kept buffer is free again when only the list
+// holds it: the scheduler and the pending draws hold theirs until the GPU and the CP are done. KYTY_INDIRECT_REUSE=0: off.
+[[gnu::noinline]] std::shared_ptr<Buffer> RenderExecutor::AcquireIndirectSnapshot(bool device_address, uint64_t size) {
+	static const bool reuse = [] {
+		const char* value = std::getenv("KYTY_INDIRECT_REUSE");
+		return value == nullptr || *value != '0';
+	}();
+	constexpr size_t KeptMax = 256;
+	size             = Common::AlignUp(size, uint64_t {256});
+	const auto found = std::ranges::find_if(m_indirect_snapshots, [&](const auto& kept) {
+		return kept.use_count() == 1 && kept->Size() == size && kept->HasDeviceAddress() == device_address;
+	});
+	if (found != m_indirect_snapshots.end()) {
+		// Pairs with the release of the last other owner.
+		std::atomic_thread_fence(std::memory_order_acquire);
+		return *found;
+	}
+	auto buffer = std::make_shared<Buffer>(m_context.GetGraphics(), m_context.GetCommandScheduler(), MemoryUsage::Download, 0,
+	                                       AllFlags | (device_address ? vk::BufferUsageFlagBits::eShaderDeviceAddress
+	                                                                  : vk::BufferUsageFlags {}),
+	                                       size);
+	if (reuse && m_indirect_snapshots.size() < KeptMax) {
+		m_indirect_snapshots.push_back(buffer);
+	}
+	return buffer;
+}
+
 bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
                                       NativeIndirectDraw& source) {
 	const auto& graphics = m_context.GetGraphics();
@@ -2805,10 +2841,7 @@ bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	const bool snapshot_bda = source.prep || state.vertex_info[0].native_draw.Enabled() ||
 	                          (state.vertex_info[0].stage.program != nullptr &&
 	                           state.vertex_info[0].stage.program->info.native_draw);
-	source.snapshot = std::make_shared<Buffer>(m_context.GetGraphics(), scheduler,
-	    MemoryUsage::Download, 0, AllFlags | (snapshot_bda
-	        ? vk::BufferUsageFlagBits::eShaderDeviceAddress : vk::BufferUsageFlags {}),
-	    source.ArgsSize() + sizeof(uint32_t));
+	source.snapshot = AcquireIndirectSnapshot(snapshot_bda, source.ArgsSize() + sizeof(uint32_t));
 	// The scheduler retains ownership even if SET_NUM_INSTANCES discards the CPU snapshot early.
 
 	DrawEmitInfo emit {};

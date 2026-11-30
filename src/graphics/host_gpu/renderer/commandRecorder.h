@@ -6,6 +6,7 @@
 #include "common/spscQueue.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -595,6 +596,33 @@ public:
 private:
 	vk::CommandBuffer m_direct = nullptr;
 	CommandStream*    m_stream = nullptr;
+};
+
+// KYTY_PERF_GPU_TIMING: card time of one of the emulator's own commands (copy, clear, detile), listed as `kind`
+// ("h-..."): tag = the caller's number, bytes = its size. The command scheduler sets the hooks when timing starts.
+struct HostTimingHooks {
+	std::atomic<uint32_t (*)(const CommandRecorder&, const char*, uint64_t, uint64_t)> begin {nullptr};
+	std::atomic<void (*)(const CommandRecorder&, uint32_t)>                            end {nullptr};
+};
+inline HostTimingHooks g_host_timing_hooks;
+
+class HostTiming {
+public:
+	HostTiming(const CommandRecorder& cmd, const char* kind, uint64_t tag, uint64_t bytes): m_cmd(cmd) {
+		if (auto* begin = g_host_timing_hooks.begin.load(std::memory_order_acquire); begin != nullptr) {
+			m_slot = begin(cmd, kind, tag, bytes);
+		}
+	}
+	~HostTiming() {
+		if (m_slot != 0) {
+			g_host_timing_hooks.end.load(std::memory_order_relaxed)(m_cmd, m_slot);
+		}
+	}
+	KYTY_CLASS_NO_COPY(HostTiming);
+
+private:
+	const CommandRecorder& m_cmd;
+	uint32_t               m_slot = 0;
 };
 
 } // namespace Libs::Graphics

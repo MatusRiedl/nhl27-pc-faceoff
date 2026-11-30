@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <cstdio>
@@ -357,12 +358,16 @@ struct GpuTimingSlot {
 	uint64_t    hash_a = 0;
 	uint64_t    hash_b = 0;
 	uint64_t    info   = 0;
+	uint64_t    elements = 0; // draws: vertices or indices x instances
+	uint32_t    buffer   = 0; // command buffer number, for the time between two operations
 };
 
 struct GpuTimingAccum {
 	double   total_ms = 0.0;
+	double   own_ms   = 0.0; // the part that no earlier operation of the command buffer covers
 	uint64_t count    = 0;
 	uint64_t info     = 0;
+	uint64_t elements = 0;
 };
 
 using GpuTimingKey = std::tuple<std::string, uint64_t, uint64_t>;
@@ -377,6 +382,10 @@ struct GpuTimingState {
 	uint64_t                              valid_mask  = ~0ull;
 	uint64_t                              head        = 0;
 	uint64_t                              tail        = 0;
+	std::atomic<uint32_t>                 buffer {0}; // counts vkBeginCommandBuffer
+	uint32_t                              prev_buffer = ~0u;
+	uint64_t                              prev_end    = 0;
+	uint64_t                              prev_hash   = 0;
 	uint64_t                              dropped     = 0;
 	uint64_t                              samples     = 0;
 	double                                total_ms    = 0.0;
@@ -447,12 +456,13 @@ void GpuTimingReport() {
 	            static_cast<unsigned long long>(g_timing.dropped), sorted.size());
 	{
 		// Every key by kind (draw, dispatch...): operations, time, and those under 10 us each.
-		std::map<std::string, std::array<double, 4>> kinds;
+		std::map<std::string, std::array<double, 5>> kinds;
 		for (const auto& [key, acc]: sorted) {
 			auto&      sums = kinds[std::get<0>(*key)];
 			const auto avg  = acc->count != 0 ? acc->total_ms * 1000.0 / static_cast<double>(acc->count) : 0.0;
 			sums[0] += static_cast<double>(acc->count);
 			sums[1] += acc->total_ms;
+			sums[4] += acc->own_ms;
 			if (avg < 10.0) {
 				sums[2] += static_cast<double>(acc->count);
 				sums[3] += acc->total_ms;
@@ -460,22 +470,23 @@ void GpuTimingReport() {
 		}
 		std::string line = "NHL27GPUKINDS:";
 		for (const auto& [kind, sums]: kinds) {
-			line += fmt::format(" {}: n={:.0f} {:.1f} ms (under 10 us: n={:.0f} {:.1f} ms)", kind, sums[0], sums[1],
-			                    sums[2], sums[3]);
+			line += fmt::format(" {}: n={:.0f} {:.1f} ms own {:.1f} (under 10 us: n={:.0f} {:.1f} ms)", kind, sums[0],
+			                    sums[1], sums[4], sums[2], sums[3]);
 		}
 		std::printf("%s\n", line.c_str());
 	}
 	for (size_t i = 0; i < sorted.size() && i < GPU_TIMING_TOP; i++) {
 		const GpuTimingKey&   key = *sorted[i].first;
 		const GpuTimingAccum& acc = *sorted[i].second;
-		std::printf("NHL27GPU: %.2f ms %.1f%% n=%llu avg=%.1f us %s a=0x%llx b=0x%llx info=0x%llx\n",
+		std::printf("NHL27GPU: %.2f ms %.1f%% n=%llu avg=%.1f us %s a=0x%llx b=0x%llx info=0x%llx elems=%llu own=%.2f\n",
 		            acc.total_ms,
 		            g_timing.total_ms > 0.0 ? 100.0 * acc.total_ms / g_timing.total_ms : 0.0,
 		            static_cast<unsigned long long>(acc.count),
 		            acc.count != 0 ? acc.total_ms * 1000.0 / static_cast<double>(acc.count) : 0.0,
 		            std::get<0>(key).c_str(), static_cast<unsigned long long>(std::get<1>(key)),
 		            static_cast<unsigned long long>(std::get<2>(key)),
-		            static_cast<unsigned long long>(acc.info));
+		            static_cast<unsigned long long>(acc.info), static_cast<unsigned long long>(acc.elements),
+		            acc.own_ms);
 	}
 	std::fflush(stdout);
 	g_timing.accum.clear();
@@ -511,6 +522,27 @@ void GpuTimingPollLocked() {
 			acc.total_ms += ms;
 			acc.count++;
 			acc.info = slot.info;
+			acc.elements += slot.elements;
+			// Time between this operation and the one before it in the same command buffer: barriers,
+			// uploads, clears, copies. Not part of the total. Overlapping operations have no gap.
+			if (slot.buffer != g_timing.prev_buffer) {
+				g_timing.prev_end = r[0];
+			}
+			if (r[0] > g_timing.prev_end) {
+				const double gap     = static_cast<double>(r[0] - g_timing.prev_end) * g_timing.period_ns * 1e-6;
+				auto&        gap_acc = g_timing.accum[GpuTimingKey {"gap", slot.hash_a, g_timing.prev_hash}];
+				gap_acc.total_ms += gap;
+				gap_acc.own_ms += gap;
+				gap_acc.count++;
+				gap_acc.info = slot.info;
+			}
+			const uint64_t own_from = std::max(r[0], g_timing.prev_end);
+			if (r[2] > own_from) {
+				acc.own_ms += static_cast<double>(r[2] - own_from) * g_timing.period_ns * 1e-6;
+			}
+			g_timing.prev_buffer = slot.buffer;
+			g_timing.prev_hash   = slot.hash_a;
+			g_timing.prev_end    = std::max(g_timing.prev_end, r[2]);
 			g_timing.total_ms += ms;
 			g_timing.samples++;
 		}
@@ -526,9 +558,13 @@ void GpuTimingPollLocked() {
 	}
 }
 
+void GpuTimingEnd(const CommandRecorder& cmd, uint32_t slot_plus_one);
+uint32_t GpuTimingBeginLocked(const CommandRecorder& cmd, const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t info,
+                              uint64_t elements);
+
 // Returns the slot index + 1, or 0 when timing is off or the sample is dropped.
 uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, const char* kind,
-                        uint64_t hash_a, uint64_t hash_b, uint64_t info) {
+                        uint64_t hash_a, uint64_t hash_b, uint64_t info, uint64_t elements) {
 	if (g_timing.initialized && !g_timing.available) {
 		return 0;
 	}
@@ -536,6 +572,20 @@ uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, co
 	if (!GpuTimingInit(graphics)) {
 		return 0;
 	}
+	if (g_host_timing_hooks.begin.load(std::memory_order_relaxed) == nullptr) {
+		g_host_timing_hooks.end = [](const CommandRecorder& c, uint32_t slot) { GpuTimingEnd(c, slot); };
+		g_host_timing_hooks.begin.store(
+		    [](const CommandRecorder& c, const char* name, uint64_t tag, uint64_t bytes) -> uint32_t {
+			    std::lock_guard inner(g_timing.mutex);
+			    return GpuTimingBeginLocked(c, name, tag, 0, bytes, bytes);
+		    },
+		    std::memory_order_release);
+	}
+	return GpuTimingBeginLocked(cmd, kind, hash_a, hash_b, info, elements);
+}
+
+uint32_t GpuTimingBeginLocked(const CommandRecorder& cmd, const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t info,
+                              uint64_t elements) {
 	if (g_timing.head - g_timing.tail >= GPU_TIMING_PAIRS) {
 		GpuTimingPollLocked();
 		if (g_timing.head - g_timing.tail >= GPU_TIMING_PAIRS) {
@@ -545,7 +595,8 @@ uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, co
 	}
 	const uint32_t slot = static_cast<uint32_t>(g_timing.head % GPU_TIMING_PAIRS);
 	g_timing.head++;
-	g_timing.slots[slot] = {kind, hash_a, hash_b, info};
+	g_timing.slots[slot] = {kind, hash_a, hash_b, info, elements,
+	                        g_timing.buffer.load(std::memory_order_relaxed)};
 	// The previous use of this pair has been read back (tail passed it), so the host reset is safe.
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkResetQueryPool(static_cast<VkDevice>(g_timing.device),
 	                                               static_cast<VkQueryPool>(g_timing.pool), slot * 2u,
@@ -577,6 +628,8 @@ void     GpuTraceCmdEnd(const CommandRecorder& cmd, uint32_t slot_plus_one);
 
 } // namespace
 
+uint64_t CpuCrumbCount() noexcept { return g_cpu_crumb_next.load(std::memory_order_relaxed); }
+
 uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, const char* kind,
                          uint64_t hash_a, uint64_t hash_b, uint64_t info, uint64_t aux) {
 	// Bits 0-31: breadcrumb id (0 = none). Bits 32-46: KYTY_PERF_GPU_TIMING slot + 1 (0 = none).
@@ -593,7 +646,10 @@ uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, c
 			                         id);
 		}
 	}
-	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, aux != 0 ? aux : info);
+	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, aux != 0 ? aux : info,
+	                                       kind[0] == 'd' && kind[1] == 'r'
+	                                           ? (info >> 32u) * std::max<uint64_t>(info & 0xffffffffu, 1)
+	                                           : 0);
 	const uint32_t trace = GpuTraceCmdBegin(graphics, cmd, kind, hash_a, hash_b, info, aux);
 	return (static_cast<uint64_t>(trace) << 47u) | (static_cast<uint64_t>(timing & 0x7fffu) << 32u) | id;
 }
@@ -1725,6 +1781,7 @@ CommandBuffer& CommandScheduler::BeginCommand() {
 		m_command.Begin();
 	}
 	m_dynamic_state.Invalidate();
+	g_timing.buffer.fetch_add(1, std::memory_order_relaxed);
 	m_trace_slot = GpuTraceBegin(m_graphics, m_command.Handle());
 	return m_command;
 }

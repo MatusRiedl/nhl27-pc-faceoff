@@ -122,6 +122,9 @@ struct GraphicContext {
 	[[nodiscard]] bool CanReportMemoryUsage() const noexcept { return memory_budget_ext_enabled; }
 	[[nodiscard]] uint64_t GetDeviceMemoryUsage() const;
 	[[nodiscard]] uint64_t GetTotalMemoryBudget() const;
+	// Cards with at most 9 GiB of video memory: limits for the cache cleaners, taken from the memory that Windows
+	// allows the process now. False on larger cards (they keep the limits from start-up).
+	[[nodiscard]] bool SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const;
 
 	struct HeapUsage {
 		uint64_t usage        = 0; // Whole process, as reported by VK_EXT_memory_budget.

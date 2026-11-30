@@ -3,7 +3,9 @@
 
 #include "common/common.h"
 #include "common/spscQueue.h"
+#include "graphics/host_gpu/renderer/cache/pageHeat.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -47,9 +49,10 @@ public:
 	KYTY_CLASS_NO_COPY(HostCopyQueue);
 
 	// Producer: queues a copy of `size` bytes; `source` must stay readable and `destination`
-	// writable until the copy completed.
-	void Copy(void* destination, const void* source, size_t size) {
-		m_pending.jobs[m_pending.count++] = {destination, source, size};
+	// writable until the copy completed. learn_vaddr: the guest address of an uploaded range
+	// (PageHeat learns whether its pages changed), 0 for other copies.
+	void Copy(void* destination, const void* source, size_t size, uint64_t learn_vaddr = 0) {
+		m_pending.jobs[m_pending.count++] = {destination, source, size, nullptr, learn_vaddr};
 		if (m_pending.count == BatchSize) {
 			(void)Flush();
 		}
@@ -108,7 +111,24 @@ private:
 		size_t      size        = 0;
 		// A call instead of a copy (destination is its argument).
 		void (*function)(void*) = nullptr;
+		uint64_t learn_vaddr    = 0;
 	};
+
+	// Copies a page at a time, so that the hash reads bytes that are still in the first-level cache.
+	static void CopyAndLearn(const Job& job) {
+		constexpr size_t Step = PageHeat::PageBytes;
+		auto*            to   = static_cast<uint8_t*>(job.destination);
+		const auto*      from = static_cast<const uint8_t*>(job.source);
+		for (size_t done = 0; done < job.size;) {
+			const uint64_t at    = job.learn_vaddr + done;
+			const size_t   chunk = std::min<size_t>(Step - (at & (Step - 1)), job.size - done);
+			std::memcpy(to + done, from + done, chunk);
+			if (chunk == Step) {
+				PageHeat::Learn(at, from + done, chunk);
+			}
+			done += chunk;
+		}
+	}
 	struct Batch {
 		std::array<Job, BatchSize> jobs {};
 		size_t                     count = 0;
@@ -130,6 +150,8 @@ private:
 				const auto& job = batch->jobs[i];
 				if (job.function != nullptr) {
 					job.function(job.destination);
+				} else if (job.learn_vaddr != 0) {
+					CopyAndLearn(job);
 				} else {
 					std::memcpy(job.destination, job.source, job.size);
 				}

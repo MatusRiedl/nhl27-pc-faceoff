@@ -39,6 +39,8 @@ struct GraphicContext;
 uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, const char* kind,
                          uint64_t hash_a, uint64_t hash_b, uint64_t info = 0, uint64_t aux = 0);
 void     BreadcrumbEnd(GraphicContext& graphics, const CommandRecorder& cmd, uint64_t id);
+// The draws and dispatches recorded so far (the CPU breadcrumbs).
+uint64_t CpuCrumbCount() noexcept;
 // With breadcrumbs on, copies up to 16 bytes the GPU is about to consume for breadcrumb `id`
 // (an indirect dispatch's group counts) into a host-visible ring that the device-loss dump prints.
 void     BreadcrumbCaptureArgs(const CommandRecorder& cmd, uint64_t id, vk::Buffer source,

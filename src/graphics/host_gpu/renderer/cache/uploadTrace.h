@@ -20,6 +20,8 @@ struct Upload {
 	uint32_t binding;
 	bool     buffer_modified; // a GPU write into a buffer over the same memory
 	bool     cpu_dirty;       // a CPU write (or a page that may have one)
+	char     by;              // R color target, D depth target, S storage write, T sampled, O other
+	uint64_t writer_size;     // bytes of the buffer bind that marked the image (0: not a buffer bind)
 };
 
 [[nodiscard]] bool Enabled();

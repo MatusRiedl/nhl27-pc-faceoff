@@ -2,6 +2,41 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.50.0
+
+- 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files
+  gives the same end as the reports from players. Faceoff checks the folder before you play and names each missing or
+  wrong-size file. Play stays possible. When the game ends itself, the log says so and lists the last files that it
+  could not open.
+- ⚡ **Weaker PCs.**
+  - **Graphics tab → Use recommended settings:** settings for your card and its video memory, for example 1080p,
+    DLSS or FSR Performance and frame generation off on an 8 GB card. Nothing changes until you press it.
+  - **Output for 1080p screens:** the game draws its HUD and its last steps at 1080p, not at 4K. About 300 MB less
+    video memory.
+  - **Less data to the card:** memory pages that did not change are not sent again. In the test match 6 MB a frame go
+    to the card for this, before 15 MB.
+  - **Fewer full stops of the card:** about 200 small status values a frame no longer stop it. In the test match the
+    card works about 10 % less for the same picture and the draw thread about 8 % less.
+  - **Cards with 8 GB or less:** the emulator takes video memory in smaller pieces and keeps less of it in reserve, and
+    there are fewer slow frames. Tested with an imitation of an 8 GB card on an RTX 5080, not on a real 8 GB card.
+- 🎞️ **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
+- 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
+  the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
+- 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when only one
+  memory stick is in use, or when DLSS 5 is on with 8 GB or less.
+- 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
+  EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
+- **Other fixes:** file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
+  longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; one wrong mip level in some textures is fixed
+  (from upstream KytyPS5); a new speed profile (PGO).
+- **Known:**
+  - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
+  - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
+  - **NHL Ones** can be far too bright on some PCs. It is not fixed yet: please send a report zip.
+  - Now and then a broken intro picture, and a dark second at some scene cuts (old).
+  - Faceoff can open to a blank dark window while RivaTuner Statistics Server runs (old).
+- **Updating:** Faceoff 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. The shader cache stays.
+
 ## v0.40.0
 
 - 🛠️ **The full-match GPU hang is fixed.** The emulator dropped some GPU work as a "depth metadata clear" when the
