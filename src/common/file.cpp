@@ -3,10 +3,12 @@
 #include "common/archive.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/pakOverlay.h"
 #include "common/platform/sysFileIO.h"
 #include "common/platform/sysTimer.h"
 #include "common/stringUtils.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <utility>
@@ -64,6 +66,7 @@ SysFileTimeStruct DateTimeToFileTimeUtc(const DateTime& date_time) {
 struct File::FilePrivate {
 	sys_file_t*                  f;
 	std::unique_ptr<ArchiveFile> archive;
+	std::unique_ptr<PakFile>     pak; // a file served from the game's pak overlay (read only)
 };
 
 File::File(): m_p(std::make_unique<FilePrivate>()) {
@@ -87,7 +90,7 @@ File::File(const std::filesystem::path& name, Mode mode): m_p(std::make_unique<F
 }
 
 bool File::IsInvalid() const {
-	return m_p->f == nullptr && m_p->archive == nullptr;
+	return m_p->f == nullptr && m_p->archive == nullptr && m_p->pak == nullptr;
 }
 
 bool File::Create(const std::filesystem::path& name) {
@@ -130,6 +133,11 @@ bool File::Open(const std::filesystem::path& name, Mode mode) {
 
 	if (SysFileIsError(*m_p->f)) {
 		Close();
+		// Not on disk: the game's pak overlay may hold it.
+		if (mode == Mode::Read) {
+			m_p->pak = PakOverlay::Open(name);
+			return m_p->pak != nullptr;
+		}
 		return false;
 	}
 
@@ -164,6 +172,7 @@ bool File::CreateInMem() {
 
 void File::Close() {
 	m_p->archive.reset();
+	m_p->pak.reset();
 	if (m_p->f != nullptr) {
 		SysFileClose(m_p->f);
 		m_p->f = nullptr;
@@ -175,6 +184,10 @@ uint64_t File::Size() const {
 
 	if (m_p->archive != nullptr) {
 		return m_p->archive->Size();
+	}
+
+	if (m_p->pak != nullptr) {
+		return m_p->pak->Size();
 	}
 
 	if (m_p->f == nullptr) {
@@ -197,7 +210,11 @@ uint64_t File::Size(const std::filesystem::path& name) {
 		const auto info = GetArchiveInfo(name);
 		return info ? info->size : 0;
 	}
-	return SysFileSize(name);
+	if (const auto size = SysFileSize(name); size != 0 || !PakOverlay::Active()) {
+		return size;
+	}
+	const auto pak_info = PakOverlay::GetInfo(name);
+	return pak_info && pak_info->is_file ? pak_info->size : 0;
 }
 
 std::optional<File::Info> File::GetInfo(const std::filesystem::path& name) {
@@ -205,7 +222,10 @@ std::optional<File::Info> File::GetInfo(const std::filesystem::path& name) {
 		return GetArchiveInfo(name);
 	}
 	Info info {};
-	return SysFileGetInfo(name, &info.is_file, &info.size) ? std::optional(info) : std::nullopt;
+	if (SysFileGetInfo(name, &info.is_file, &info.size)) {
+		return info;
+	}
+	return PakOverlay::GetInfo(name);
 }
 
 bool File::Seek(uint64_t offset) {
@@ -215,13 +235,17 @@ bool File::Seek(uint64_t offset) {
 		return m_p->archive->Seek(offset);
 	}
 
+	if (m_p->pak != nullptr) {
+		return m_p->pak->Seek(offset);
+	}
+
 	return SysFileSeek(*m_p->f, offset);
 }
 
 bool File::Truncate(uint64_t size) {
 	EXIT_IF(IsInvalid());
 
-	if (m_p->archive != nullptr) {
+	if (m_p->archive != nullptr || m_p->pak != nullptr) {
 		return false;
 	}
 
@@ -231,7 +255,7 @@ bool File::Truncate(uint64_t size) {
 bool File::Unlink() {
 	EXIT_IF(IsInvalid());
 
-	if (m_p->archive != nullptr) {
+	if (m_p->archive != nullptr || m_p->pak != nullptr) {
 		return false;
 	}
 
@@ -245,6 +269,10 @@ uint64_t File::Tell() const {
 		return m_p->archive->Tell();
 	}
 
+	if (m_p->pak != nullptr) {
+		return m_p->pak->Tell();
+	}
+
 	return SysFileTell(*m_p->f);
 }
 
@@ -256,6 +284,11 @@ void File::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 		return;
 	}
 
+	if (m_p->pak != nullptr) {
+		m_p->pak->Read(data, size, bytes_read);
+		return;
+	}
+
 	if (m_p->f != nullptr) {
 		SysFileRead(data, size, *m_p->f, bytes_read);
 	}
@@ -264,7 +297,7 @@ void File::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 void File::Write(const void* data, uint32_t size, uint32_t* bytes_written) {
 	EXIT_IF(IsInvalid());
 
-	if (m_p->archive != nullptr) {
+	if (m_p->archive != nullptr || m_p->pak != nullptr) {
 		if (bytes_written != nullptr) {
 			*bytes_written = 0;
 		}
@@ -321,7 +354,11 @@ bool File::IsDirectoryExisting(const std::filesystem::path& path) {
 		const auto info = GetArchiveInfo(path);
 		return info && !info->is_file;
 	}
-	return SysFileIsDirectoryExisting(WithoutTrailingSeparator(path));
+	if (SysFileIsDirectoryExisting(WithoutTrailingSeparator(path))) {
+		return true;
+	}
+	const auto pak_info = PakOverlay::GetInfo(WithoutTrailingSeparator(path));
+	return pak_info && !pak_info->is_file;
 }
 
 bool File::IsFileExisting(const std::filesystem::path& name) {
@@ -329,7 +366,11 @@ bool File::IsFileExisting(const std::filesystem::path& name) {
 		const auto info = GetArchiveInfo(name);
 		return info && info->is_file;
 	}
-	return SysFileIsFileExisting(name);
+	if (SysFileIsFileExisting(name)) {
+		return true;
+	}
+	const auto pak_info = PakOverlay::GetInfo(name);
+	return pak_info && pak_info->is_file;
 }
 
 bool File::CreateDirectory(const std::filesystem::path& path) {
@@ -411,7 +452,7 @@ bool File::DeleteFile(
 bool File::Flush() {
 	EXIT_IF(IsInvalid());
 
-	if (m_p->archive != nullptr) {
+	if (m_p->archive != nullptr || m_p->pak != nullptr) {
 		return true;
 	}
 
@@ -470,6 +511,13 @@ void File::GetLastAccessAndWriteTimeUTC(const std::filesystem::path& name, DateT
 		GetLastAccessAndWriteTimeUTC(GetArchiveHostPath(name), access, write);
 		return;
 	}
+	// A file that only exists in the pak overlay takes the time of its index.
+	if (!SysFileIsFileExisting(name) && !SysFileIsDirectoryExisting(WithoutTrailingSeparator(name))) {
+		if (const auto source = PakOverlay::TimestampSource(name)) {
+			GetLastAccessAndWriteTimeUTC(*source, access, write);
+			return;
+		}
+	}
 
 	SysTimeStruct     at {};
 	SysTimeStruct     wt {};
@@ -498,7 +546,7 @@ void File::GetLastAccessAndWriteTimeUTC(DateTime* access, DateTime* write) {
 
 	EXIT_IF(IsInvalid());
 
-	if (m_p->archive != nullptr) {
+	if (m_p->archive != nullptr || m_p->pak != nullptr) {
 		GetLastAccessAndWriteTimeUTC(m_file_name, access, write);
 		return;
 	}
@@ -569,6 +617,18 @@ std::vector<File::DirEntry> File::GetDirEntries(const std::filesystem::path& pat
 
 	for (auto& f: files) {
 		ret.emplace_back(std::move(f.name), f.is_file);
+	}
+
+	// Add what only the pak overlay holds (the folder on disk keeps just the empty directories).
+	if (PakOverlay::Active()) {
+		for (auto& entry: PakOverlay::GetDirEntries(path)) {
+			const bool listed = std::any_of(ret.begin(), ret.end(), [&entry](const DirEntry& e) {
+				return e.name == entry.name;
+			});
+			if (!listed) {
+				ret.push_back(std::move(entry));
+			}
+		}
 	}
 
 	return ret;

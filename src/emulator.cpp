@@ -6,6 +6,7 @@
 #include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/logging/log.h"
+#include "common/pakOverlay.h"
 #include "common/processExit.h"
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
@@ -204,6 +205,8 @@ void Run(const RunOptions& options) {
 	ok = at_quick_exit(Common::Subsystems::EmergencyShutdownActive);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
+	// A game folder stored as an AMPRZPK1 pak set (ampr_zstd.index + .pak files): serve its files from the paks.
+	Common::PakOverlay::Init(options.app0_dir);
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0");
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
 
