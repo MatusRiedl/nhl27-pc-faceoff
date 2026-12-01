@@ -33,6 +33,9 @@ Newest first. Download: [the release page](../../releases/latest).
   picture on the card, and the emulator never gave the result back to the game. Now it does.
 - 🏒 **The full-screen player card after a goal** was black with colour blocks in some matches: an old clear value hid the
   picture. Fixed (thanks to the player who found the value).
+- 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro) when you go through the items fast: the game let go
+  of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
+  the game's own code outside the game; a test in the menus is still open.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
   the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
 - 📦 **Set up from archive:** pick a zip, 7z or rar of your own game folder (split parts too). Faceoff unpacks it, checks the

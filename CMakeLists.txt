@@ -848,6 +848,13 @@ add_executable(failed_files_tests EXCLUDE_FROM_ALL
 target_link_libraries(failed_files_tests common)
 target_include_directories(failed_files_tests PRIVATE ${inc_headers})
 
+add_executable(stream_guard_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StreamGuardTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/nhlStreamGuard.cpp"
+)
+target_link_libraries(stream_guard_tests common)
+target_include_directories(stream_guard_tests PRIVATE ${inc_headers})
+
 add_executable(crosscrease_online_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/CrossCreaseOnlineTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"
@@ -965,6 +972,7 @@ if(BUILD_TESTING)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME hitch_cpu COMMAND $<TARGET_FILE:hitch_cpu_tests>)
+	add_test(NAME stream_guard COMMAND $<TARGET_FILE:stream_guard_tests>)
 	add_test(NAME failed_files COMMAND $<TARGET_FILE:failed_files_tests>)
 	add_test(NAME crosscrease_online COMMAND $<TARGET_FILE:crosscrease_online_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
@@ -1073,6 +1081,7 @@ if(BUILD_TESTING)
 		event_flag_tests
 		hitch_cpu_tests
 		failed_files_tests
+		stream_guard_tests
 		crosscrease_online_tests
 		shader_recompiler_compute_tests
 		virtual_memory_allocation_tests
