@@ -188,7 +188,7 @@ void NoteCpuCrumb(const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t i
 // holds about a frame, so a long GPU hang outlives it: B30 (2026-11-22) had the GPU at tick 280234
 // and the ring starting at 280256, so the ticks the GPU hung in were gone. One copy per submitted
 // tick (QueueSubmit), not per command; at most kHeadCrumbs commands per tick.
-constexpr size_t kHeadTicks  = 128;
+constexpr size_t kHeadTicks  = 256;
 constexpr size_t kHeadCrumbs = 256;
 struct TickHead {
 	std::atomic<uint64_t>             tick {0};
@@ -227,8 +227,8 @@ uint64_t                         g_head_scan = 0;
 	head.tick.store(tick, std::memory_order_release);
 }
 
-// NHL27HANGHEAD: every saved command of the oldest unfinished ticks, then one line per later one.
-constexpr size_t kHeadTicksInFull = 3;
+// NHL27HANGHEAD: every saved command of the oldest unfinished ticks that have any, then one line per later one.
+constexpr size_t kHeadTicksInFull = 6;
 void PrintTickHeads(uint64_t known, bool known_valid) {
 	std::array<uint64_t, kHeadTicks> ticks {};
 	size_t                           count = 0;
@@ -241,13 +241,20 @@ void PrintTickHeads(uint64_t known, bool known_valid) {
 	std::sort(ticks.begin(), ticks.begin() + static_cast<std::ptrdiff_t>(count));
 	std::printf("NHL27HANGHEAD: %zu unfinished ticks saved%s\n", count,
 	            known_valid ? "" : " (finished tick unknown: all saved ticks)");
+	// The work the GPU is in = the tick after the last finished one. Say so when it is not here.
+	if (known_valid && (count == 0 || ticks[0] != known + 1)) {
+		std::printf("NHL27HANGHEAD: tick %llu (the next one for the GPU) is not saved\n",
+		            static_cast<unsigned long long>(known + 1));
+	}
+	size_t in_full = 0;
 	for (size_t i = 0; i < count; i++) {
 		const auto& head = g_tick_heads[ticks[i] % kHeadTicks];
 		std::printf("NHL27HANGHEAD: tick %llu commands=%u saved=%u\n", static_cast<unsigned long long>(ticks[i]),
 		            head.total, head.saved);
-		if (i >= kHeadTicksInFull) {
+		if (head.saved == 0 || in_full >= kHeadTicksInFull) {
 			continue;
 		}
+		in_full++;
 		for (uint32_t k = 0; k < head.saved && k < kHeadCrumbs; k++) {
 			const auto& c = head.crumbs[k];
 			std::printf("NHL27HANGHEAD:   #%u %s a=0x%016llx b=0x%016llx info=0x%llx\n", k,
@@ -292,6 +299,10 @@ void DumpCpuCrumbs() {
 		unfinished += (c.kind != nullptr && (!known_valid || c.tick > known)) ? 1u : 0u;
 	}
 	std::printf("NHL27HANG: %llu unfinished commands\n", static_cast<unsigned long long>(unfinished));
+	if (known_valid && next > first && g_cpu_crumbs[first % g_cpu_crumbs.size()].tick > known + 1) {
+		std::printf("NHL27HANG: these start at tick %llu; the earlier unfinished ones are in NHL27HANGHEAD\n",
+		            static_cast<unsigned long long>(g_cpu_crumbs[first % g_cpu_crumbs.size()].tick));
+	}
 	uint64_t index = 0;
 	for (auto n = first; n < next; n++) {
 		const auto& c = g_cpu_crumbs[n % g_cpu_crumbs.size()];
