@@ -259,19 +259,34 @@ void ConfigureGpuStageThread(GpuStageThread stage) {
 	if (high_priority) {
 		Common::Thread::RaiseCurrentPriority();
 	}
-	// The CPU is a wish only: a stage moves when another program's thread holds it. With a fixed CPU (KYTY_GPU_THREAD_PIN=hard,
-	// every build before v0.50) a thread of a higher priority on that CPU stopped the whole pipeline (frames of 50 ms).
-	static const bool ideal = [] {
+	// Where a stage may run (KYTY_GPU_THREAD_PIN):
+	// hard:  one CPU, as every build before v0.50. A thread of a higher priority on that CPU (another program) stopped the whole
+	//        pipeline: frames of 50 ms.
+	// core:  the CPUs of one physical core. No stage comes to the core of another one.
+	// ideal: any CPU, its own is a wish. On 6 cores the stages then share cores with other threads (51 fps, not 60), and on a
+	//        hybrid CPU they can come to the slow cores.
+	// The stages must never share CPUs: with the same few CPUs for all of them they blocked each other (13 fps).
+	static const std::string_view pin = [] {
 		const char* value = std::getenv("KYTY_GPU_THREAD_PIN");
-		return value == nullptr || std::string_view(value) != "hard";
+		if (value != nullptr) {
+			return std::string_view(value);
+		}
+		const auto& topology = Common::Thread::GetCpuTopology();
+		const bool  many     = topology.valid && !topology.hybrid && topology.fast_cores >= 8 && topology.logical >= 2 * topology.cores;
+		return std::string_view(many ? "ideal" : "core");
 	}();
-	Common::Thread::PinCurrent(cpus[static_cast<uint32_t>(stage)], ideal);
+	const auto cpu     = cpus[static_cast<uint32_t>(stage)];
+	uint64_t   allowed = 0;
+	if (cpu >= 0 && cpu < 64 && pin != "ideal") {
+		allowed = (uint64_t {1} << static_cast<uint32_t>(cpu)) | (pin == "core" ? Common::Thread::GetCpuTopology().core_mask[cpu] : 0);
+	}
+	Common::Thread::PinCurrent(cpu, allowed);
 	// For profilers that sample one thread (KytyPS5-tools/prof-stage.sh): which OS thread runs
 	// which stage.
 	static constexpr const char* Names[] = {"command-processor", "execution", "recording", "resolve",
 	                                        "host-copy", "dispatch-resolve", "draw-resolve"};
-	std::printf("NHL27STAGE: %s tid=%s cpu=%d\n", Names[static_cast<uint32_t>(stage)],
-	            Common::Thread::GetThreadId().c_str(), cpus[static_cast<uint32_t>(stage)]);
+	std::printf("NHL27STAGE: %s tid=%s cpu=%d pin=%.*s\n", Names[static_cast<uint32_t>(stage)],
+	            Common::Thread::GetThreadId().c_str(), cpu, static_cast<int>(pin.size()), pin.data());
 	std::fflush(stdout);
 }
 
