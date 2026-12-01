@@ -18,7 +18,7 @@ Newest first. Download: [the release page](../../releases/latest).
     to the card for this, before 15 MB.
   - **Fewer full stops of the card:** about 200 small status values a frame no longer stop it. In the test match the
     card works about 10 % less for the same picture and the draw thread about 8 % less.
-  - **About 640 MB less video memory on every card:** a fixed table of 768 MB starts at 64 MB now and grows when needed.
+  - **Less video memory on every card:** a fixed table takes 64 MB now, before 768 MB. It grows when needed.
   - **Cards with 8 GB or less:** the emulator takes video memory in smaller pieces and keeps less of it in reserve, and
     there are fewer slow frames. Tested with an imitation of an 8 GB card on an RTX 5080, not on a real 8 GB card.
 - 🎞️ **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
