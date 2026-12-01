@@ -35,6 +35,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when only one
   memory stick is in use, or when DLSS 5 is on with 8 GB or less.
 - 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
+  Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
   EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
 - **Other fixes:** file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
   longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer in some
