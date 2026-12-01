@@ -36,6 +36,10 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro) when you go through the items fast: the game let go
   of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
   the game's own code outside the game; a test in the menus is still open.
+- 🎛️ **Frame generation turns on again** (after a menu or a cutscene): the swapchain (the pictures that go to the screen) is
+  not rebuilt any more. The rebuilds that stay (the first turn-on, a new window size) now wait for frame generation's
+  own work too; before, they did not. One player lost the graphics card at such a moment (the cause is not proven). Tested
+  with a small test program on an RTX 5080, not run in the game.
 - 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now lists the last work of the card. Before, this part of
   the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
@@ -63,7 +67,9 @@ Newest first. Download: [the release page](../../releases/latest).
   in some textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds);
   a new speed profile (PGO).
 - **Known:**
-  - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
+  - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first. It makes no extra
+    frames while another window is in front of the game.
+  - A new window size, minimizing or an HDR change still rebuilds the swapchain while frame generation is on.
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
   - With 8 GB of video memory or less, single stops of up to about half a second can remain.
   - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds

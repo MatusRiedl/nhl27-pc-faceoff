@@ -668,7 +668,8 @@ void Swapchain::Destroy() {
 
 	{
 		Common::LockGuard queue_lock(graphics.queue_mutex);
-		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
+		RequireVulkanSuccess(FrameGen::WaitBeforeSwapchainDestroy(graphics.device, graphics.queue),
+		                     "wait for swapchain queue");
 	}
 	if (m_acquire_pending && m_frame_index < m_acquire_fences.size()) {
 		// The window may still signal the semaphore and the fence: wait, at most one second.

@@ -60,9 +60,9 @@ struct LoaderDecision {
 	return std::clamp(requested == 0 ? 1u : requested, 1u, std::min(max, 3u));
 }
 
-// Frame generation turns on and off with a swapchain recreate, so never per frame: it turns on after
-// on_after eligible game frames in a row and off after off_after ineligible ones. A failure reported
-// by Streamline turns it off for the rest of the session.
+// Frame generation allocates and frees its resources when it turns on and off, so never per frame: it
+// turns on after on_after eligible game frames in a row and off after off_after ineligible ones. A
+// failure reported by Streamline turns it off for the rest of the session.
 class ModeGate {
 public:
 	struct Config {
@@ -111,8 +111,8 @@ public:
 		}
 		return {m_on, false, why};
 	}
-	// Returns true when this turned the mode off (the caller recreates the swapchain). The first
-	// reason is kept. reason must outlive the gate (a literal).
+	// Returns true when this turned the mode off. The first reason is kept. reason must outlive the
+	// gate (a literal).
 	bool Fail(std::string_view reason) {
 		const bool was_on = m_on;
 		if (!m_failed) {
@@ -205,11 +205,28 @@ private:
 	std::deque<std::pair<uint64_t, uint64_t>>    m_bound; // (request, index) in request order
 };
 
-// Turning frame generation on and off around swapchain recreates (present thread). On: recreate in
-// a frame-generation present mode first, then switch Streamline's mode on. Off: switch the mode off
-// (it takes effect at the next present), present once, then recreate in the requested mode. A
-// recreate for any other reason (resize, out of date, minimize) turns it off first and waits
-// `cooldown` presents before turning on again (DLSS-G guide: off before window changes).
+// KYTY_DLSSG_DBG_TOGGLE=n (n > 0): blocks of n presents that count as eligible and not, in turn, so one
+// run switches frame generation many times through the real gate. Above on_after + off_after.
+[[nodiscard]] constexpr bool ToggleAllows(uint64_t present, uint32_t block) {
+	return block == 0 || (present / block) % 2 == 0;
+}
+
+// When the swapchain is recreated for a switch (KYTY_DLSSG_RECREATE). Streamline's proxy swapchain is
+// there from the first create and DLSS-G is never unloaded, so a recreate changes only the present
+// mode; a pause or a menu is a plain options call (DLSS-G guide 6.4). One recreate beside a working
+// render thread ended in a lost device (RTX 5060 Ti, second switch-on), so as few as possible.
+enum class SwitchRecreate : uint8_t {
+	Never,   // 0: the swapchain has a frame-generation present mode from the start
+	FirstOn, // the default: at the first switch-on; the present mode stays after it
+	Always,  // 1: at each switch on and off (before v0.50)
+};
+
+// Turning frame generation on and off (present thread). Always: on = recreate in a frame-generation
+// present mode, then switch Streamline's mode on; off = switch the mode off (it takes effect at the
+// next present), present once, recreate in the requested mode. The others: the options call alone,
+// when the live swapchain has the present mode. A recreate for any other reason (resize, out of date,
+// minimize) turns it off first and waits `cooldown` presents before turning on again (DLSS-G guide:
+// off before window changes).
 class ModeSequencer {
 public:
 	enum class State : uint8_t { Off, WaitRecreateOn, On, WaitPresentOff, WaitRecreateOff };
@@ -219,7 +236,11 @@ public:
 		bool request_recreate = false; // recreate the swapchain before presenting
 	};
 
-	explicit ModeSequencer(uint32_t cooldown = 30): m_cooldown(cooldown) {}
+	explicit ModeSequencer(uint32_t cooldown = 30, SwitchRecreate recreate = SwitchRecreate::Always)
+	    : m_cooldown(cooldown), m_recreate(recreate) {}
+
+	// Each swapchain creation: the live present mode is one frame generation runs with.
+	void SwapchainCreated(bool frame_gen_mode) { m_live_mode = frame_gen_mode; }
 
 	// Before each present.
 	Output BeforePresent(bool gate_on) {
@@ -229,6 +250,10 @@ public:
 		switch (m_state) {
 			case State::Off:
 				if (gate_on && m_wait == 0) {
+					if (OptionsOnly()) {
+						m_state = State::On;
+						return {true, true, false};
+					}
 					m_state = State::WaitRecreateOn;
 					return {false, false, true};
 				}
@@ -236,7 +261,7 @@ public:
 			case State::WaitRecreateOn: return {}; // the recreate is pending
 			case State::On:
 				if (!gate_on) {
-					m_state = State::WaitPresentOff;
+					m_state = m_recreate == SwitchRecreate::Always ? State::WaitPresentOff : State::Off;
 					return {true, false, false};
 				}
 				return {};
@@ -248,9 +273,14 @@ public:
 	// After a swapchain recreate this sequencer asked for. Returns the options call to make.
 	Output Recreated(bool gate_on) {
 		if (m_state == State::WaitRecreateOn) {
+			m_was_on = true;
 			if (gate_on) {
 				m_state = State::On;
 				return {true, true, false};
+			}
+			if (m_recreate != SwitchRecreate::Always) {
+				m_state = State::Off; // the present mode stays
+				return {};
 			}
 			m_state = State::WaitRecreateOff; // the gate went off while waiting: back to the plain mode
 			return {false, false, true};
@@ -268,16 +298,28 @@ public:
 		return was_on ? Output {true, false, false} : Output {};
 	}
 	// The present mode the next swapchain is created with: a frame-generation mode from the moment
-	// turning on is decided until turning off is complete.
+	// turning on is decided until turning off is complete (Always), for good after the first switch-on
+	// (FirstOn), or from the start (Never).
 	[[nodiscard]] bool FrameGenPresentMode() const {
+		if (m_recreate == SwitchRecreate::Never || (m_recreate == SwitchRecreate::FirstOn && m_was_on)) {
+			return true;
+		}
 		return m_state == State::WaitRecreateOn || m_state == State::On || m_state == State::WaitPresentOff;
 	}
 	[[nodiscard]] State Current() const { return m_state; }
 
 private:
-	State    m_state = State::Off;
-	uint32_t m_cooldown;
-	uint32_t m_wait = 0;
+	[[nodiscard]] bool OptionsOnly() const {
+		return m_live_mode && (m_recreate == SwitchRecreate::Never ||
+		                       (m_recreate == SwitchRecreate::FirstOn && m_was_on));
+	}
+
+	State          m_state = State::Off;
+	uint32_t       m_cooldown;
+	SwitchRecreate m_recreate;
+	uint32_t       m_wait      = 0;
+	bool           m_was_on    = false; // the recreate of the first switch-on is done
+	bool           m_live_mode = false;
 };
 
 // Frame generation on Vulkan does not run with FIFO (VSync): mailbox when the surface has it,

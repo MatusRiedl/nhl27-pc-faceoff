@@ -541,6 +541,91 @@ void TestModeSequencer() {
 	CHECK(!idle.OutsideRecreate().set_options);
 }
 
+void TestSwitchWithoutRecreate() {
+	using State = ModeSequencer::State;
+	// The default: the first switch-on recreates as before ...
+	ModeSequencer seq(3, SwitchRecreate::FirstOn);
+	seq.SwapchainCreated(false); // created with VSync
+	CHECK(!seq.FrameGenPresentMode());
+	auto out = seq.BeforePresent(true);
+	CHECK(out.request_recreate && !out.set_options && seq.FrameGenPresentMode());
+	seq.SwapchainCreated(true);
+	out = seq.Recreated(true);
+	CHECK(out.set_options && out.options_on && seq.Current() == State::On);
+	// ... and every later switch is the options call alone.
+	for (int i = 0; i < 5; i++) {
+		out = seq.BeforePresent(false);
+		CHECK(out.set_options && !out.options_on && !out.request_recreate && seq.Current() == State::Off);
+		CHECK(seq.FrameGenPresentMode());
+		out = seq.BeforePresent(false);
+		CHECK(!out.set_options && !out.request_recreate);
+		out = seq.BeforePresent(true);
+		CHECK(out.set_options && out.options_on && !out.request_recreate && seq.Current() == State::On);
+		out = seq.BeforePresent(true);
+		CHECK(!out.set_options && !out.request_recreate);
+	}
+	// A resize while on: options off, a create that keeps the present mode, the cooldown, options on.
+	out = seq.OutsideRecreate();
+	CHECK(out.set_options && !out.options_on && seq.Current() == State::Off && seq.FrameGenPresentMode());
+	seq.SwapchainCreated(true);
+	CHECK(!seq.BeforePresent(true).set_options);
+	CHECK(!seq.BeforePresent(true).set_options);
+	out = seq.BeforePresent(true);
+	CHECK(out.set_options && out.options_on && !out.request_recreate);
+	// A resize between off and on: the same.
+	seq.BeforePresent(false);
+	CHECK(!seq.OutsideRecreate().set_options);
+	CHECK(seq.FrameGenPresentMode());
+	seq.SwapchainCreated(true);
+	seq.BeforePresent(true);
+	seq.BeforePresent(true);
+	out = seq.BeforePresent(true);
+	CHECK(out.set_options && out.options_on && !out.request_recreate);
+	// The live swapchain has another present mode (not expected): recreate.
+	seq.BeforePresent(false);
+	seq.SwapchainCreated(false);
+	CHECK(seq.BeforePresent(true).request_recreate);
+	seq.SwapchainCreated(true);
+	CHECK(seq.Recreated(true).options_on);
+
+	// The gate goes off while the first recreate is pending: no second recreate, the mode stays.
+	ModeSequencer pending(3, SwitchRecreate::FirstOn);
+	pending.SwapchainCreated(true);
+	CHECK(pending.BeforePresent(true).request_recreate); // also when the mode would be the same
+	out = pending.Recreated(false);
+	CHECK(!out.set_options && !out.request_recreate && pending.Current() == State::Off);
+	out = pending.BeforePresent(true);
+	CHECK(out.set_options && out.options_on && !out.request_recreate);
+
+	// A resize before the first switch-on changes nothing about it.
+	ModeSequencer early(0, SwitchRecreate::FirstOn);
+	early.SwapchainCreated(true);
+	CHECK(!early.OutsideRecreate().set_options);
+	CHECK(!early.FrameGenPresentMode());
+	CHECK(early.BeforePresent(true).request_recreate);
+
+	// Never: the present mode from the start, no recreate at all.
+	ModeSequencer never(3, SwitchRecreate::Never);
+	CHECK(never.FrameGenPresentMode());
+	never.SwapchainCreated(true);
+	out = never.BeforePresent(true);
+	CHECK(out.set_options && out.options_on && !out.request_recreate);
+	out = never.BeforePresent(false);
+	CHECK(out.set_options && !out.options_on && !out.request_recreate);
+	// A swapchain from before Streamline was ready: one recreate.
+	ModeSequencer late(3, SwitchRecreate::Never);
+	CHECK(late.BeforePresent(true).request_recreate);
+
+	// The forced toggle of a test run, through the real gate.
+	CHECK(ToggleAllows(0, 0) && ToggleAllows(12345, 0));
+	ModeGate gate;
+	uint32_t changes = 0;
+	for (uint64_t present = 1; present <= 1500; present++) {
+		changes += gate.Update({ToggleAllows(present, 150), true}).changed ? 1 : 0;
+	}
+	CHECK(changes == 10);
+}
+
 void TestPresentPlan() {
 	CHECK(!PlanPresent(false, true, true, false, false).tag);
 	CHECK(!PlanPresent(true, false, true, false, false).tag); // a repeat present: null tags
@@ -572,6 +657,7 @@ int main() {
 	TestHold();
 	TestFrameLedger();
 	TestModeSequencer();
+	TestSwitchWithoutRecreate();
 	TestPresentPlan();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "frame_gen_tests: %d check(s) failed\n", g_failures);

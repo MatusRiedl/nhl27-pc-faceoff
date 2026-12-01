@@ -1128,6 +1128,15 @@ add_executable(fsr_upscaler_tests EXCLUDE_FROM_ALL
 	${gpu_blit_shader_headers})
 target_include_directories(fsr_upscaler_tests PRIVATE ${inc_headers})
 target_link_libraries(fsr_upscaler_tests PRIVATE common Vulkan::Headers fmt::fmt ${kyty_fsr3_libraries})
+# The production frame generation code against Streamline on a real card, no game. Run by hand, with the
+# Streamline DLLs next to the exe.
+if(KYTY_ENABLE_DLSSG)
+	add_executable(frame_gen_device_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/FrameGenDeviceTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/fsr/frameGen.cpp")
+	target_include_directories(frame_gen_device_tests PRIVATE ${inc_headers})
+	target_link_libraries(frame_gen_device_tests PRIVATE common Vulkan::Headers fmt::fmt SDL3::SDL3-static xxhash)
+endif()
 if(KYTY_ENABLE_FSR3)
 	foreach(target kyty_emulator fsr_upscaler_tests)
 		foreach(dll IN LISTS kyty_fsr3_dlls)
