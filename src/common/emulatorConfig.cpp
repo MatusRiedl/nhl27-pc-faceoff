@@ -260,20 +260,16 @@ void ConfigureGpuStageThread(GpuStageThread stage) {
 		Common::Thread::RaiseCurrentPriority();
 	}
 	// Where a stage may run (KYTY_GPU_THREAD_PIN):
-	// hard:  one CPU, as every build before v0.50. A thread of a higher priority on that CPU (another program) stopped the whole
-	//        pipeline: frames of 50 ms.
-	// core:  the CPUs of one physical core. No stage comes to the core of another one.
-	// ideal: any CPU, its own is a wish. On 6 cores the stages then share cores with other threads (51 fps, not 60), and on a
-	//        hybrid CPU they can come to the slow cores.
+	// core:  (default) the CPUs of one physical core. A stage leaves a CPU that another program holds, and no stage comes to the
+	//        core of another one.
+	// hard:  one CPU, as every build before v0.50. A thread of a higher priority on that CPU stopped the whole pipeline: frames
+	//        of 50 ms.
+	// ideal: any CPU, its own is a wish. On 6 cores the stages then share cores with other threads (51 fps, not 60), and they can
+	//        come to the slow cores of a hybrid CPU or to a core with another L3.
 	// The stages must never share CPUs: with the same few CPUs for all of them they blocked each other (13 fps).
 	static const std::string_view pin = [] {
 		const char* value = std::getenv("KYTY_GPU_THREAD_PIN");
-		if (value != nullptr) {
-			return std::string_view(value);
-		}
-		const auto& topology = Common::Thread::GetCpuTopology();
-		const bool  many     = topology.valid && !topology.hybrid && topology.fast_cores >= 8 && topology.logical >= 2 * topology.cores;
-		return std::string_view(many ? "ideal" : "core");
+		return std::string_view(value == nullptr ? "core" : value);
 	}();
 	const auto cpu     = cpus[static_cast<uint32_t>(stage)];
 	uint64_t   allowed = 0;
