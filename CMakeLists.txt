@@ -848,6 +848,16 @@ add_executable(failed_files_tests EXCLUDE_FROM_ALL
 target_link_libraries(failed_files_tests common)
 target_include_directories(failed_files_tests PRIVATE ${inc_headers})
 
+add_executable(crosscrease_online_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/CrossCreaseOnlineTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"
+)
+target_link_libraries(crosscrease_online_tests PRIVATE nlohmann_json::nlohmann_json)
+target_include_directories(crosscrease_online_tests PRIVATE ${inc_headers})
+if (WIN32)
+	target_link_libraries(crosscrease_online_tests PRIVATE ws2_32)
+endif()
+
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
 )
@@ -956,6 +966,7 @@ if(BUILD_TESTING)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME hitch_cpu COMMAND $<TARGET_FILE:hitch_cpu_tests>)
 	add_test(NAME failed_files COMMAND $<TARGET_FILE:failed_files_tests>)
+	add_test(NAME crosscrease_online COMMAND $<TARGET_FILE:crosscrease_online_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
@@ -1062,6 +1073,7 @@ if(BUILD_TESTING)
 		event_flag_tests
 		hitch_cpu_tests
 		failed_files_tests
+		crosscrease_online_tests
 		shader_recompiler_compute_tests
 		virtual_memory_allocation_tests
 		audio_out2_port_tests
