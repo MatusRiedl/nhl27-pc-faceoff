@@ -81,6 +81,11 @@ void HttpPerform(HttpExchange* exchange);
 // Research trace (crosscrease-online.log): DNS names, connections and auth requests.
 void Trace(const char* format, ...);
 void TraceSockaddr(const char* what, int guest_socket, const void* host_sockaddr);
+// The first reads and writes of each stream socket: sizes, TLS record types and plain TLS alert codes, never
+// content. They show whether the server or the game ends a TLS connection. result < 0: error is the guest error.
+void TraceConnected(int guest_socket);
+void TraceIo(bool send, int guest_socket, const void* data, int64_t result, int error, bool peek);
+void TraceClosed(int guest_socket);
 // Records the first calls of each HLE function (library::module::function) in the trace.
 void TraceCall(const char* library, const char* module, const char* function);
 

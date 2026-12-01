@@ -703,4 +703,94 @@ void TraceSockaddr(const char* what, int guest_socket, const void* host_sockaddr
 	Trace("%s s=%d %s:%u", what, guest_socket, text, static_cast<unsigned>(ntohs(in->sin_port)));
 }
 
+namespace {
+
+struct IoState {
+	uint32_t lines       = 0;
+	uint64_t bytes[2]    = {}; // received, sent
+	uint32_t calls[2]    = {};
+	bool     alert_next  = false; // a lone header of a two-byte alert record was read
+	int      last_error  = 0;
+};
+
+constexpr uint32_t IO_LINES = 24; // per socket
+
+std::mutex                       g_io_mutex;
+std::unordered_map<int, IoState> g_io;
+
+} // namespace
+
+void TraceConnected(int guest_socket) {
+	if (!Enabled()) {
+		return;
+	}
+	std::lock_guard lock(g_io_mutex);
+	g_io[guest_socket] = {};
+}
+
+void TraceIo(bool send, int guest_socket, const void* data, int64_t result, int error, bool peek) {
+	if (!Enabled() || peek) {
+		return;
+	}
+	std::lock_guard lock(g_io_mutex);
+	const auto      found = g_io.find(guest_socket);
+	if (found == g_io.end()) {
+		return; // no stream connect was seen
+	}
+	auto&       state = found->second;
+	const char* what  = send ? "send" : "recv";
+	if (result < 0) {
+		if (error != state.last_error) {
+			state.last_error = error;
+			Trace("io s=%d %s error=%d", guest_socket, what, error);
+		}
+		return;
+	}
+	state.bytes[send ? 1 : 0] += static_cast<uint64_t>(result);
+	state.calls[send ? 1 : 0]++;
+	if (result == 0 && !send) {
+		Trace("io s=%d recv: the server closed (received %llu bytes, sent %llu bytes)", guest_socket,
+		      static_cast<unsigned long long>(state.bytes[0]), static_cast<unsigned long long>(state.bytes[1]));
+		return;
+	}
+	const auto* bytes  = static_cast<const uint8_t*>(data);
+	const bool  record = result >= 5 && bytes[0] >= 20 && bytes[0] <= 23 && bytes[1] == 3 && bytes[2] <= 4;
+	const auto  length = record ? (static_cast<uint32_t>(bytes[3]) << 8u) | bytes[4] : 0u;
+	const bool  alert  = record && bytes[0] == 21 && length == 2;
+	if (alert && result >= 7) {
+		Trace("io s=%d %s TLS alert level=%u code=%u", guest_socket, what, bytes[5], bytes[6]);
+	} else if (state.alert_next && !send && result >= 2) {
+		Trace("io s=%d recv TLS alert level=%u code=%u", guest_socket, bytes[0], bytes[1]);
+	}
+	if (!send) {
+		state.alert_next = alert && result == 5;
+	}
+	if (state.lines >= IO_LINES) {
+		return;
+	}
+	state.lines++;
+	if (record) {
+		Trace("io s=%d %s n=%lld tls=%u/%u%s", guest_socket, what, static_cast<long long>(result), bytes[0], length,
+		      state.lines == IO_LINES ? " (further calls not traced)" : "");
+	} else {
+		Trace("io s=%d %s n=%lld%s", guest_socket, what, static_cast<long long>(result),
+		      state.lines == IO_LINES ? " (further calls not traced)" : "");
+	}
+}
+
+void TraceClosed(int guest_socket) {
+	if (!Enabled()) {
+		return;
+	}
+	std::lock_guard lock(g_io_mutex);
+	const auto      found = g_io.find(guest_socket);
+	if (found == g_io.end()) {
+		return;
+	}
+	Trace("io s=%d closed by the game: received %llu bytes in %u calls, sent %llu bytes in %u calls", guest_socket,
+	      static_cast<unsigned long long>(found->second.bytes[0]), found->second.calls[0],
+	      static_cast<unsigned long long>(found->second.bytes[1]), found->second.calls[1]);
+	g_io.erase(found);
+}
+
 } // namespace Libs::CrossCreaseOnline

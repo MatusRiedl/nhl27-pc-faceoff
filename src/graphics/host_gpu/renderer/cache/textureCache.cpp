@@ -2230,8 +2230,6 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 				if (skip_candidate(candidate)) {
 					continue;
 				}
-				view_mip                = -1;
-				view_layer              = -1;
 				const auto& merged_info = result ? m_slot_images[result].info : desc.info;
 				const auto  overlap =
 				    ResolveOverlap(merged_info, desc.type, candidate, result, speculative);
@@ -2239,9 +2237,12 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 					return {};
 				}
 				if (overlap.image) {
-					result     = overlap.image;
-					view_mip   = overlap.mip;
-					view_layer = overlap.layer;
+					// Later candidates resolve against a view's container and keep its layout: only a new
+					// view replaces the mip and the layer (upstream 4cfdc862). No branch: keeps the PGO profile.
+					const bool new_view = overlap.mip >= 0;
+					result              = overlap.image;
+					view_mip            = new_view ? overlap.mip : view_mip;
+					view_layer          = new_view ? overlap.layer : view_layer;
 				}
 			}
 		} else if (block_alias) {

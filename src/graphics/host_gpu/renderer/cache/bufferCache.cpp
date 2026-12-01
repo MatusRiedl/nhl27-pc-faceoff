@@ -19,6 +19,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/shader/shader.h"
 #include "kernel/eventFlag.h"
 #include "kernel/memory.h"
 
@@ -750,7 +751,7 @@ void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* 
 		command.pipelineBarrier2(dependency);
 		const vk::BufferCopy copy {offset, destination_offset, chunk};
 		{
-			const HostTiming timing(command, "h-write", &buffer == &m_bda_pagetable_buffer ? 1 : 0, chunk);
+			const HostTiming timing(command, "h-write", &buffer == m_bda_pagetable_buffer.get() ? 1 : 0, chunk);
 			command.copyBuffer(m_staging_buffer.Handle(), buffer.Handle(), 1, &copy);
 		}
 		auto after          = before;
@@ -772,6 +773,27 @@ void BufferCache::Register(BufferId id) {
 
 void BufferCache::Unregister(BufferId id) {
 	ChangeRegister<false>(id);
+}
+
+// Rare: the first buffer above the covered guest addresses. The table doubles until it holds `end` bytes; work
+// recorded earlier keeps the old table.
+void BufferCache::GrowBdaTable(uint64_t end) {
+	EXIT_IF(end > BDA_PAGETABLE_SIZE);
+	const uint64_t old_size = m_bda_pagetable_buffer->Size();
+	uint64_t       size     = old_size;
+	while (size < end) {
+		size = std::min<uint64_t>(size * 2, BDA_PAGETABLE_SIZE);
+	}
+	auto grown = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, 0, AllFlags, size);
+	SetVulkanObjectNameF(m_graphics.device, grown->Handle(), "BDA Page Table Buffer");
+	grown->Fill(0, size, 0);
+	const auto any = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	grown->CopyFrom(m_scheduler.Current(), *m_bda_pagetable_buffer, 0, 0, old_size, any, any, any, any);
+	m_scheduler.DeferHostOperation([old = std::move(m_bda_pagetable_buffer)]() mutable { old.reset(); });
+	m_bda_pagetable_buffer = std::move(grown);
+	std::printf("NHL27BDATABLE: %llu -> %llu MB\n", static_cast<unsigned long long>(old_size >> 20u),
+	            static_cast<unsigned long long>(size >> 20u));
+	std::fflush(stdout);
 }
 
 template <bool insert>
@@ -805,8 +827,11 @@ void BufferCache::ChangeRegister(BufferId id) {
 		for (uint64_t i = 0; i < size_pages; ++i) {
 			addresses.push_back(buffer.BufferDeviceAddress() + (i << CACHING_PAGEBITS));
 		}
-		WriteDataBuffer(m_bda_pagetable_buffer, table_offset,
-		                addresses.data(), addresses.size() * sizeof(vk::DeviceAddress));
+		const auto table_bytes = addresses.size() * sizeof(vk::DeviceAddress);
+		if (table_offset + table_bytes > m_bda_pagetable_buffer->Size()) {
+			GrowBdaTable(table_offset + table_bytes);
+		}
+		WriteDataBuffer(*m_bda_pagetable_buffer, table_offset, addresses.data(), table_bytes);
 	} else {
 		const auto found = m_buffers.find(buffer.CpuAddress());
 		EXIT_IF(found == m_buffers.end() || found->second != id);
@@ -815,8 +840,8 @@ void BufferCache::ChangeRegister(BufferId id) {
 		EXIT_IF(buffer.Size() > m_total_used_memory);
 		m_total_used_memory -= buffer.Size();
 		m_lru_cache.Free(buffer.lru_id);
-		m_bda_pagetable_buffer.Fill(table_offset,
-		                            size_pages * sizeof(vk::DeviceAddress), 0);
+		m_bda_pagetable_buffer->Fill(table_offset,
+		                             size_pages * sizeof(vk::DeviceAddress), 0);
 		buffer.is_deleted = true;
 	}
 }
@@ -1493,12 +1518,24 @@ bool BufferCache::ReadbackOnSecondQueue(const Buffer& source, const Buffer& dest
 	return true;
 }
 
+// The table has one 8-byte entry for each 16 KiB of guest address space: 768 MiB of video memory for all of it, and a
+// game uses a few MiB. With robustBufferAccess2 a read past the end gives 0 ("not cached"), so the table starts with
+// the first 128 GiB (64 MiB) and grows with the highest registered address. KYTY_BDA_TABLE_MB: the start size (0 = all).
+static uint64_t BdaTableStartSize() {
+	const char*    value = std::getenv("KYTY_BDA_TABLE_MB");
+	const uint64_t start = (value != nullptr ? std::strtoull(value, nullptr, 10) : 64) << 20u;
+	if (start == 0 || !g_shader_robust_buffer_access2.load(std::memory_order_relaxed)) {
+		return BufferCache::BDA_PAGETABLE_SIZE;
+	}
+	return std::min<uint64_t>(start, BufferCache::BDA_PAGETABLE_SIZE);
+}
+
 BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
                          PageManager& page_manager, TextureCache& texture_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_fault_manager(graphics, scheduler, *this),
       m_gds_buffer(graphics, scheduler, MemoryUsage::Stream, 0, AllFlags, GdsBufferSize),
-      m_bda_pagetable_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 0, AllFlags,
-                             BDA_PAGETABLE_SIZE),
+      m_bda_pagetable_buffer(std::make_unique<Buffer>(graphics, scheduler, MemoryUsage::DeviceLocal, 0, AllFlags,
+                                                      BdaTableStartSize())),
       m_memory_tracker(page_manager),
       m_staging_buffer(graphics, scheduler, MemoryUsage::Upload, 512 * MiB),
       m_stream_buffer(graphics, scheduler, MemoryUsage::Stream, 64 * MiB),
@@ -1507,10 +1544,10 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
 	m_gds_buffer.Flush(0, m_gds_buffer.Size());
-	SetVulkanObjectNameF(m_graphics.device, m_bda_pagetable_buffer.Handle(),
+	SetVulkanObjectNameF(m_graphics.device, m_bda_pagetable_buffer->Handle(),
 	                     "BDA Page Table Buffer");
 	m_scheduler.BeginCommand();
-	for (auto* buffer: {&m_bda_pagetable_buffer, m_fault_manager.GetFaultBuffer()}) {
+	for (auto* buffer: {m_bda_pagetable_buffer.get(), m_fault_manager.GetFaultBuffer()}) {
 		buffer->Fill(0, buffer->Size(), 0);
 	}
 	const auto null_id =
@@ -2700,6 +2737,12 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 			bs.sb_uploads[bi].fetch_add(1, std::memory_order_relaxed);
 			bs.sb_bytes[bi].fetch_add(total_size, std::memory_order_relaxed);
 		}
+		if (m_upload_batching) {
+			if (!image && AddToUploadBatch(buffer, source, copies, total_size)) {
+				return false;
+			}
+			FlushUploadBatch();
+		}
 		auto& command = m_scheduler.Current();
 		{
 			FrameBreakdown::Timer end_timer(bs.sb_end_ns[bi], bon);
@@ -2737,6 +2780,66 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		return SynchronizeBufferFromImage(buffer, image);
 	}
 	return false;
+}
+
+bool BufferCache::AddToUploadBatch(const Buffer& buffer, vk::Buffer source,
+                                   std::span<const vk::BufferCopy> copies, uint64_t total_size) {
+	// The staging ring keeps the bytes of a batch only while the batch is small against the ring.
+	constexpr uint64_t MaxBytes = 16u * 1024u * 1024u;
+	if (total_size > MaxBytes) {
+		return false;
+	}
+	bool overlap = m_upload_batch_bytes + total_size > MaxBytes;
+	for (const auto& item: m_upload_batch) {
+		if (overlap) {
+			break;
+		}
+		if (item.target != buffer.Handle()) {
+			continue;
+		}
+		for (const auto& old: std::span(m_upload_batch_copies).subspan(item.first, item.count)) {
+			overlap = overlap || std::ranges::any_of(copies, [&](const vk::BufferCopy& copy) {
+				return copy.dstOffset < old.dstOffset + old.size && old.dstOffset < copy.dstOffset + copy.size;
+			});
+		}
+	}
+	if (overlap) {
+		FlushUploadBatch();
+	}
+	m_upload_batch.push_back({source, buffer.Handle(), static_cast<uint32_t>(m_upload_batch_copies.size()),
+	                          static_cast<uint32_t>(copies.size())});
+	m_upload_batch_copies.insert(m_upload_batch_copies.end(), copies.begin(), copies.end());
+	m_upload_batch_bytes += total_size;
+	return true;
+}
+
+void BufferCache::FlushUploadBatch() {
+	if (m_upload_batch.empty()) {
+		return;
+	}
+	auto& command = m_scheduler.Current();
+	command.EndRendering();
+	const auto          native = command.Handle();
+	vk::MemoryBarrier   before {};
+	before.srcAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite |
+	                       vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
+	before.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, 1,
+	                       &before, 0, nullptr, 0, nullptr);
+	{
+		const HostTiming timing(native, "h-sync", 0, m_upload_batch_bytes);
+		for (const auto& item: m_upload_batch) {
+			native.copyBuffer(item.source, item.target, item.count, m_upload_batch_copies.data() + item.first);
+		}
+	}
+	vk::MemoryBarrier after {};
+	after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	after.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	native.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, 1,
+	                       &after, 0, nullptr, 0, nullptr);
+	m_upload_batch.clear();
+	m_upload_batch_copies.clear();
+	m_upload_batch_bytes = 0;
 }
 
 vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> copies,
@@ -3752,6 +3855,12 @@ bool BufferCache::SynchronizeBuffersInRangesBefore(const RangeSet& ranges, const
 	auto* const host_copies = m_scheduler.HostCopies();
 	const bool  defer       = host_copies != nullptr && m_staging_buffer.IsCoherent() && GuestGpu::IsGpuThread();
 	const PageManager::DeferredProtectionScope deferred(defer ? host_copies : nullptr);
+	// KYTY_UPLOAD_BATCH: 0 = each buffer on its own, else (default) together.
+	static const bool batching = [] {
+		const char* value = std::getenv("KYTY_UPLOAD_BATCH");
+		return value == nullptr || value[0] != '0';
+	}();
+	m_upload_batching = batching;
 	bool       left = false;
 	const auto sync = [&](uint64_t vaddr, uint64_t size) {
 		left |= m_memory_tracker.ForEachCpuDirtySpanBefore(
@@ -3781,6 +3890,8 @@ bool BufferCache::SynchronizeBuffersInRangesBefore(const RangeSet& ranges, const
 	if (full_ranges != nullptr) {
 		full_ranges->ForEach([&](uint64_t begin, uint64_t end) { sync(begin, end - begin); });
 	}
+	FlushUploadBatch();
+	m_upload_batching = false;
 	return left;
 }
 
