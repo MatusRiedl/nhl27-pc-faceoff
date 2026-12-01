@@ -1,6 +1,8 @@
 #ifndef EMULATOR_SRC_GRAPHICS_GUEST_GPU_STAGESTATS_H_
 #define EMULATOR_SRC_GRAPHICS_GUEST_GPU_STAGESTATS_H_
 
+#include "common/hopTrace.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -74,21 +76,23 @@ inline void Add(Counter counter, std::chrono::steady_clock::time_point start) {
 // Sets the command processor state for a scope (stats only).
 class CpStateScope {
 public:
-	explicit CpStateScope(CpState state) {
+	explicit CpStateScope(CpState state): m_live(Common::HopTrace::SetCpState(static_cast<uint32_t>(state))) {
 		if (Enabled()) {
 			m_previous = g_cp_state.exchange(state, std::memory_order_relaxed);
 			m_active   = true;
 		}
 	}
 	~CpStateScope() {
+		Common::HopTrace::SetCpState(m_live);
 		if (m_active) g_cp_state.store(m_previous, std::memory_order_relaxed);
 	}
 	CpStateScope(const CpStateScope&)            = delete;
 	CpStateScope& operator=(const CpStateScope&) = delete;
 
 private:
-	CpState m_previous = CpState::Processing;
-	bool    m_active   = false;
+	CpState  m_previous = CpState::Processing;
+	bool     m_active   = false;
+	uint32_t m_live     = 0; // HopTrace::g_cp_state before this scope (always kept)
 };
 
 // The execution-idle counter for what the earlier stages are doing now.

@@ -1480,7 +1480,9 @@ bool BufferCache::ReadbackOnSecondQueue(const Buffer& source, const Buffer& dest
 	m_scheduler.GetMasterSemaphore().Wait(wait_tick);
 	vk::Result result;
 	{
+		const auto        asked = Common::HopTrace::NowNs();
 		Common::LockGuard lock(graphics.queue_mutex);
+		const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Readback, asked);
 		result = queue.submit(1, &submit, readback_fence);
 	}
 	if (result != vk::Result::eSuccess) {

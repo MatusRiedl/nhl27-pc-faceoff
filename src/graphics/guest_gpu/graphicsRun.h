@@ -231,6 +231,15 @@ private:
 	std::mutex                                m_urgent_mutex;
 	std::vector<Common::UniqueFunction<void>> m_urgent_commands;
 	std::atomic_uint32_t                      m_urgent_pending {0};
+	// Of those, the ones whose sender woke the draw thread itself (KYTY_URGENT_DIRECT).
+	std::atomic_uint32_t                      m_urgent_direct {0};
+	// When a command was sent, and when the draw thread began and ended it (HopTrace).
+	struct HopTimes {
+		uint64_t sent = 0, run = 0, ran = 0;
+		bool     direct = false;
+	};
+	void RouteUrgent(bool direct);
+	void WatchUrgent(std::binary_semaphore& done, const HopTimes& times) noexcept;
 	// Game and host threads bump it when they queue work, under m_queue_mutex; the command
 	// processor thread spins on it before it sleeps.
 	std::atomic_uint64_t m_work_epoch {0};

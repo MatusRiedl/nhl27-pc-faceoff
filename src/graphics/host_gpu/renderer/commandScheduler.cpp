@@ -1,4 +1,5 @@
 #include "common/eventTrace.h"
+#include "common/hopTrace.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 
 #include "common/assert.h"
@@ -1884,7 +1885,9 @@ void CommandScheduler::QueueSubmit(vk::CommandBuffer buffer, SubmitInfo& submit,
 
 	vk::Result result;
 	{
+		const auto        asked = Common::HopTrace::NowNs();
 		Common::LockGuard lock(graphics.queue_mutex);
+		const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Submit, asked);
 		FrameBreakdown::GpuBusyScope queue_scope(FrameBreakdown::GB_QUEUE_SUBMIT);
 		result = graphics.queue.submit(1, &submit_info, nullptr);
 	}

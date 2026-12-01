@@ -689,6 +689,7 @@ target_include_directories(dlss5_math_tests PRIVATE "${KYTY_SOURCE_DIR}")
 add_executable(gpu_pipeline_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/GpuPipelineTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/commandRecorder.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/cache/pageHeat.cpp"
 )
 target_link_libraries(gpu_pipeline_tests fmt::fmt common Vulkan::Headers xxhash)
 target_include_directories(gpu_pipeline_tests PRIVATE ${inc_headers})
