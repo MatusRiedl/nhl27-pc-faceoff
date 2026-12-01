@@ -6,8 +6,8 @@ Newest first. Download: [the release page](../../releases/latest).
 
 - 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files
   gives the same end as the reports from players. Faceoff checks the folder before you play and names each missing or
-  wrong-size file. Play stays possible. When the game ends itself, the log says so and lists the last files that it
-  could not open.
+  wrong-size file. A folder with packed game files (`ampr_zstd.index`) gets a clear text too. Play stays possible. When
+  the game ends itself, the log says so and lists the last files that it could not open.
 - ⚡ **Weaker PCs.**
   - **Graphics tab → Use recommended settings:** settings for your card and its video memory, for example 1080p,
     DLSS or FSR Performance and frame generation off on an 8 GB card. Cards with more memory get them too when the last
@@ -21,9 +21,17 @@ Newest first. Download: [the release page](../../releases/latest).
   - **Less video memory on every card:** a fixed table takes 64 MB now, before 768 MB. It grows when needed.
   - **Cards with 8 GB or less:** the emulator takes video memory in smaller pieces and keeps less of it in reserve, and
     there are fewer slow frames. Tested with an imitation of an 8 GB card on an RTX 5080, not on a real 8 GB card.
-- 🎞️ **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
+- 🎞️ **Smoother.**
+  - **Rows of 50 ms frames on a busy PC:** the draw thread was tied to one logical processor. When another program used it,
+    the game waited. The thread can use both logical processors of its core now. Shown on the test PC with a program that
+    holds that processor; not yet checked on the PCs of the players who reported it.
+  - **A late frame is shown at once,** not one screen step later.
+  - **Scene cuts:** old pictures and buffers are freed beside the draw thread (up to 15 ms a time).
+  - **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
 - ☀️ **NHL Ones is not white any more.** The outdoor rinks were far too bright: the game measures the brightness of the
   picture on the card, and the emulator never gave the result back to the game. Now it does.
+- 🏒 **The full-screen player card after a goal** was black with colour blocks in some matches: an old clear value hid the
+  picture. Fixed (thanks to the player who found the value).
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
   the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
 - 📦 **Set up from archive:** pick a zip, 7z or rar of your own game folder (split parts too). Faceoff unpacks it, checks the
@@ -44,7 +52,9 @@ Newest first. Download: [the release page](../../releases/latest).
 - **Known:**
   - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
-  - Now and then a broken intro picture, and a dark second at some scene cuts (old).
+  - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds
+    its shaders. The next time it is smooth.
+  - A dark second at some scene cuts (old). The broken intro picture of v0.40 was not seen in 97 test runs.
   - Faceoff can open to a blank dark window while RivaTuner Statistics Server runs (old).
 - **Updating:** Faceoff 0.20.2, 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. Saves stay. The first start of
   v0.50.0 builds the shaders again: the first arena load stutters for 30 s or longer, once.
