@@ -140,6 +140,9 @@ public:
 	[[nodiscard]] bool IsMeta(uint64_t address);
 	[[nodiscard]] bool IsMetaCleared(uint64_t address, uint32_t slice);
 	[[nodiscard]] bool ClearMeta(uint64_t address);
+	// ClearMeta by a fill with this value (an HTile word), and the value of the last such fill (1 = none seen).
+	bool                   ClearMetaFill(uint64_t address, uint32_t value);
+	[[nodiscard]] uint32_t MetaFill(uint64_t address);
 	// The metadata surface registered at this base address: the owner image's metadata size and layer count, and
 	// whether the owner image is still registered. False if no surface is registered there.
 	[[nodiscard]] bool GetMetaInfo(uint64_t address, uint64_t* size, uint32_t* layers, bool* owner_alive);
@@ -175,6 +178,8 @@ private:
 		std::bitset<8192> clear_mask;
 		// The depth image that last acquired this HTile range.
 		ImageId owner;
+		// The value of the last metadata fill; 1 = none seen.
+		uint32_t fill = 1;
 	};
 
 	struct OverlapResult {

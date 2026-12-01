@@ -37,7 +37,8 @@ public:
 	// Current thread: raises its priority to "highest", and restricts it to one logical
 	// processor (when `logical_cpu` is not negative). No-ops where unsupported.
 	static void RaiseCurrentPriority();
-	static void PinCurrent(int logical_cpu);
+	// ideal_only: the CPU is the thread's ideal CPU and not its only one.
+	static void PinCurrent(int logical_cpu, bool ideal_only = false);
 
 	// Processor group 0 as Windows reports it (GetLogicalProcessorInformationEx), read once.
 	// Fast cores are the physical cores of the highest efficiency class: the P-cores of an

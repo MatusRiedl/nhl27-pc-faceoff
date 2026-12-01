@@ -76,6 +76,10 @@ int main() {
 	Check(!Pm4::IsEmptyIndirectShEntry(0, 1), "a value is not an empty entry");
 	Check(!Pm4::IsEmptyIndirectShEntry(0x2bb, 0), "a register with the value 0 is not an empty entry");
 	Check(!Pm4::IsEmptyIndirectShEntry(0xffffffffu, 0), "the padding offset is not an empty entry");
+	Check(Pm4::DropWholeIndirectTable(10, 10), "a table of unknown registers only is dropped");
+	Check(Pm4::DropWholeIndirectTable(5, 10), "half of the entries unknown: dropped");
+	Check(!Pm4::DropWholeIndirectTable(1, 10), "one unknown entry of ten: the others are used");
+	Check(Pm4::DropWholeIndirectTable(1, 1), "a table of one unknown entry is dropped");
 
 	std::printf(g_failed == 0 ? "failed_files_tests: all passed\n" : "failed_files_tests: %d failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;

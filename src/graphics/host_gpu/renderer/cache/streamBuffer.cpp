@@ -129,7 +129,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	VmaAllocationInfo allocation_result {};
 	VkBuffer          native_buffer = VK_NULL_HANDLE;
 	const auto        create        = [&] {
-		return static_cast<vk::Result>(vmaCreateBuffer(
+		return static_cast<vk::Result>(CreateBufferOrDrain(
 		    graphics.allocator, static_cast<const VkBufferCreateInfo*>(buffer_info),
 		    &allocation_info, &native_buffer, &m_allocation, &allocation_result));
 	};
@@ -207,7 +207,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 
 Buffer::~Buffer() {
 	if (m_buffer != nullptr) {
-		vmaDestroyBuffer(m_graphics->allocator, m_buffer, m_allocation);
+		DestroyBufferLater(m_graphics->allocator, m_buffer, m_allocation);
 	}
 }
 

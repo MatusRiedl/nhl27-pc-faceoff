@@ -259,7 +259,13 @@ void ConfigureGpuStageThread(GpuStageThread stage) {
 	if (high_priority) {
 		Common::Thread::RaiseCurrentPriority();
 	}
-	Common::Thread::PinCurrent(cpus[static_cast<uint32_t>(stage)]);
+	// The CPU is a wish only: a stage moves when another program's thread holds it. With a fixed CPU (KYTY_GPU_THREAD_PIN=hard,
+	// every build before v0.50) a thread of a higher priority on that CPU stopped the whole pipeline (frames of 50 ms).
+	static const bool ideal = [] {
+		const char* value = std::getenv("KYTY_GPU_THREAD_PIN");
+		return value == nullptr || std::string_view(value) != "hard";
+	}();
+	Common::Thread::PinCurrent(cpus[static_cast<uint32_t>(stage)], ideal);
 	// For profilers that sample one thread (KytyPS5-tools/prof-stage.sh): which OS thread runs
 	// which stage.
 	static constexpr const char* Names[] = {"command-processor", "execution", "recording", "resolve",

@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -262,6 +263,128 @@ void RdSplitPrint(uint64_t flips, uint64_t tick) {
 	w.unique      = 0;
 	w.bound       = 0;
 	w.parsed      = 0;
+}
+
+// Reads of large pictures from game memory. A scene change sends hundreds of megabytes, and the draw thread alone needs
+// 100 ms for that: helper threads share the copy (the draw thread waits for them, so nothing else changes).
+// KYTY_COPY_THREADS=<0-6>: helper threads, 0 = the draw thread copies alone. KYTY_COPY_AB=1 (test only): every second
+// copy without the helpers.
+class CopyHelpers {
+public:
+	static constexpr uint64_t kMinBytes   = 2 * 1024 * 1024;
+	static constexpr uint64_t kChunkBytes = 512 * 1024;
+
+	static CopyHelpers& Instance() {
+		static auto* instance = new CopyHelpers;
+		return *instance;
+	}
+
+	bool Read(uint64_t vaddr, uint8_t* data, uint64_t size) {
+		using Clock = std::chrono::steady_clock;
+		std::lock_guard owner(m_owner);
+		const auto      begin = Clock::now();
+		const bool      share = m_count != 0 && !(m_ab && (m_alternate = !m_alternate));
+		bool            ok    = true;
+		if (share) {
+			{
+				std::unique_lock lock(m_mutex);
+				m_idle.wait(lock, [this] { return m_active == 0; });
+				m_vaddr  = vaddr;
+				m_data   = data;
+				m_size   = size;
+				m_failed = false;
+				m_next.store(0, std::memory_order_relaxed);
+				m_job++;
+			}
+			m_wake.notify_all();
+			Work();
+			std::unique_lock lock(m_mutex);
+			m_idle.wait(lock, [this] { return m_active == 0; });
+			ok = !m_failed.load(std::memory_order_relaxed);
+		} else {
+			ok = Libs::LibKernel::Memory::TryReadSparseBacking(vaddr, data, size);
+		}
+		const auto end = Clock::now();
+		auto&      sum = m_stats[share ? 1 : 0];
+		const auto ms  = std::chrono::duration<double, std::milli>(end - begin).count();
+		sum.n++;
+		sum.bytes += size;
+		sum.ms += ms;
+		if (end >= m_report) {
+			m_report = end + std::chrono::seconds(10);
+			std::printf("NHL27COPY: helpers=%u alone n=%u MiB=%.1f ms=%.1f shared n=%u MiB=%.1f ms=%.1f\n", m_count, m_stats[0].n,
+			            static_cast<double>(m_stats[0].bytes) / (1024.0 * 1024.0), m_stats[0].ms, m_stats[1].n,
+			            static_cast<double>(m_stats[1].bytes) / (1024.0 * 1024.0), m_stats[1].ms);
+			std::fflush(stdout);
+			m_stats = {};
+		}
+		return ok;
+	}
+
+private:
+	struct Stats {
+		uint32_t n     = 0;
+		uint64_t bytes = 0;
+		double   ms    = 0.0;
+	};
+
+	CopyHelpers() {
+		const char* value = std::getenv("KYTY_COPY_THREADS");
+		m_count           = value == nullptr ? 0u : static_cast<uint32_t>(std::clamp(std::atoi(value), 0, 6));
+		m_ab              = EnvFlag("KYTY_COPY_AB");
+		for (uint32_t i = 0; i < m_count; i++) {
+			std::thread([this] { Run(); }).detach();
+		}
+	}
+	void Work() {
+		while (true) {
+			const auto offset = m_next.fetch_add(kChunkBytes, std::memory_order_relaxed);
+			if (offset >= m_size) {
+				return;
+			}
+			if (!Libs::LibKernel::Memory::TryReadSparseBacking(m_vaddr + offset, m_data + offset,
+			                                                   std::min(kChunkBytes, m_size - offset))) {
+				m_failed.store(true, std::memory_order_relaxed);
+			}
+		}
+	}
+	void Run() {
+		uint64_t         seen = 0;
+		std::unique_lock lock(m_mutex);
+		while (true) {
+			m_wake.wait(lock, [&] { return m_job != seen; });
+			seen = m_job;
+			m_active++;
+			lock.unlock();
+			Work();
+			lock.lock();
+			if (--m_active == 0) {
+				m_idle.notify_all();
+			}
+		}
+	}
+
+	uint32_t                              m_count     = 0;
+	bool                                  m_ab        = false;
+	bool                                  m_alternate = false;
+	std::mutex                            m_owner;
+	std::mutex                            m_mutex;
+	std::condition_variable               m_wake;
+	std::condition_variable               m_idle;
+	uint64_t                              m_job    = 0;
+	uint32_t                              m_active = 0;
+	uint64_t                              m_vaddr  = 0;
+	uint8_t*                              m_data   = nullptr;
+	uint64_t                              m_size   = 0;
+	std::atomic<uint64_t>                 m_next {0};
+	std::atomic<bool>                     m_failed {false};
+	std::array<Stats, 2>                  m_stats {};
+	std::chrono::steady_clock::time_point m_report = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+};
+
+[[gnu::noinline]] bool ReadImageBacking(uint64_t vaddr, uint8_t* data, uint64_t size) {
+	return size >= CopyHelpers::kMinBytes ? CopyHelpers::Instance().Read(vaddr, data, size)
+	                                      : Libs::LibKernel::Memory::TryReadSparseBacking(vaddr, data, size);
 }
 
 std::pair<Buffer*, uint64_t> UploadMemory(GraphicContext& graphics, CommandScheduler& scheduler,
@@ -3255,7 +3378,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferForImage(uint64_t vaddr, u
 	return UploadMemory(m_graphics, m_scheduler, m_staging_buffer, size, 16,
 	    vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eStorageBuffer,
 	    [&](uint8_t* mapped, uint64_t) {
-		if (!Libs::LibKernel::Memory::TryReadSparseBacking(vaddr, mapped, size)) {
+		if (!ReadImageBacking(vaddr, mapped, size)) {
 			EXIT("BufferCache: failed to read mapped guest image backing\n");
 		}
 	});

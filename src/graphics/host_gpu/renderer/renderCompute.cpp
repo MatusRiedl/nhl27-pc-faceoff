@@ -211,7 +211,8 @@ static bool MetaClearCover() {
 	if (verdict == 0) {
 		for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
 			if (program.info.buffers[i].written) {
-				(void)cache.ClearMeta(DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]).Base48());
+				(void)cache.ClearMetaFill(DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]).Base48(),
+				                          fill.value);
 			}
 		}
 		if (oversize) {

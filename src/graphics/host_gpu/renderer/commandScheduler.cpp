@@ -1683,6 +1683,7 @@ void CommandScheduler::QueuePriorityOperation(Common::UniqueFunction<void>&& ope
 
 void CommandScheduler::PriorityOperationsThread(std::stop_token stop) {
 	Common::HitchWhy::SetRole(Common::HitchWhy::Role::Prio);
+	Common::Sampler::RegisterCurrentThread("prio");
 	while (!stop.stop_requested()) {
 		PendingOperation operation;
 		{

@@ -38,6 +38,10 @@ inline std::atomic<uint64_t> g_cp_taken_ns {0};
 inline std::atomic<uint64_t> g_resolve_in {0};
 inline std::atomic<uint64_t> g_resolve_out {0};
 
+// The last slow frame (NHL27HITCHWHY): when it ended and how long it was. For the sampler (KYTY_PERF_SAMPLE_HITCH).
+inline std::atomic<uint64_t> g_slow_frame_ns {0};
+inline std::atomic<uint64_t> g_slow_frame_end {0};
+
 // The Vulkan call that holds the queue lock.
 enum class QueueOp : uint32_t { None, Submit, Present, Readback };
 inline std::atomic<uint32_t> g_queue_op {0};

@@ -3151,6 +3151,23 @@ bool TextureCache::ClearMeta(uint64_t address) {
 	return true;
 }
 
+[[gnu::noinline]] bool TextureCache::ClearMetaFill(uint64_t address, uint32_t value) {
+	std::scoped_lock lock {m_lock};
+	const auto       found = m_surface_metas.find(address);
+	if (found == m_surface_metas.end()) {
+		return false;
+	}
+	found->second.clear_mask.set();
+	found->second.fill = value;
+	return true;
+}
+
+[[gnu::noinline]] uint32_t TextureCache::MetaFill(uint64_t address) {
+	std::scoped_lock lock {m_lock};
+	const auto       found = m_surface_metas.find(address);
+	return found == m_surface_metas.end() ? 1u : found->second.fill;
+}
+
 bool TextureCache::GetMetaInfo(uint64_t address, uint64_t* size, uint32_t* layers, bool* owner_alive) {
 	std::scoped_lock lock {m_lock};
 	const auto       found = m_surface_metas.find(address);

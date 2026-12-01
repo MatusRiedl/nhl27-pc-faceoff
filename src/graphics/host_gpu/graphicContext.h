@@ -17,6 +17,15 @@ namespace Libs::Graphics {
 
 struct VulkanImage;
 
+// vmaDestroyBuffer / vmaDestroyImage on a helper thread (KYTY_FREE_THREAD=0: on this thread, as before): giving a large block back to the driver
+// takes milliseconds, and the draw thread does many of them at a scene change. vmaCreateBuffer that waits for the helper
+// and tries again when the memory is not enough.
+void     DestroyBufferLater(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation);
+void     DestroyImageLater(VmaAllocator allocator, VkImage image, VmaAllocation allocation);
+VkResult CreateBufferOrDrain(VmaAllocator allocator, const VkBufferCreateInfo* buffer_info,
+                             const VmaAllocationCreateInfo* allocation_info, VkBuffer* buffer, VmaAllocation* allocation,
+                             VmaAllocationInfo* result);
+
 inline constexpr uint32_t VULKAN_TARGET_API_VERSION = VK_API_VERSION_1_3;
 
 struct GraphicContext {

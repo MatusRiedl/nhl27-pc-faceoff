@@ -1011,6 +1011,99 @@ static void LogDepthAliasBinds(uint64_t seq, std::span<PreparedBindings* const> 
 	}
 }
 
+// Depth targets whose clear to 1.0 came with a draw that does not write depth (stencil only), and whose next draw tested
+// "greater": that draw was hidden, so the target is cleared to 0.0 from then on.
+class ReversedTargets {
+public:
+	// Every draw with a depth target; one load when nothing is open.
+	void Next(const RenderDepthInfo& depth) {
+		const auto open = m_open.load(std::memory_order_relaxed);
+		if (open == 0 || open != depth.desc.info.data.address || !depth.depth_test_enable || !depth.depth_write_enable) {
+			return;
+		}
+		m_open.store(0, std::memory_order_relaxed);
+		const bool reversed = IsReversed(depth);
+		std::lock_guard lock(m_mutex);
+		const auto      known = std::ranges::find(m_known, open);
+		if (reversed == (known != m_known.end())) {
+			return;
+		}
+		if (reversed) {
+			m_known[m_next++ % m_known.size()] = open;
+		} else {
+			*known = 0;
+		}
+		if (m_lines++ < 40) {
+			std::printf("NHL27METAREV: %ux%u addr=0x%llx zfunc=%u: cleared to %s from now on\n", depth.desc.info.extent.width,
+			            depth.desc.info.extent.height, static_cast<unsigned long long>(open),
+			            static_cast<unsigned>(depth.depth_compare_op), reversed ? "0" : "the register");
+			std::fflush(stdout);
+		}
+	}
+	void Open(uint64_t address) { m_open.store(address, std::memory_order_relaxed); }
+	bool Known(uint64_t address) {
+		std::lock_guard lock(m_mutex);
+		return std::ranges::find(m_known, address) != m_known.end();
+	}
+	static bool IsReversed(const RenderDepthInfo& depth) {
+		return depth.depth_compare_op == vk::CompareOp::eGreater || depth.depth_compare_op == vk::CompareOp::eGreaterOrEqual;
+	}
+
+private:
+	std::atomic<uint64_t>   m_open {0};
+	std::mutex              m_mutex;
+	std::array<uint64_t, 8> m_known {};
+	uint32_t                m_next  = 0;
+	uint32_t                m_lines = 0;
+};
+
+// The value a depth target is cleared to. A clear that comes from its HTile memory (not from a clear draw) takes the
+// DB_DEPTH_CLEAR register, and the register can be old: 1.0 from another pass in front of draws that test "greater or
+// equal" hides all of them (the full-screen player card of NHL 27). The console reads the register at each such draw, the
+// emulator once. So: 0.0 for a draw that writes depth with "greater" or "greater or equal", for an HTile word of 0 (cleared
+// to 0.0), and for a target where that was the order of the draws before. KYTY_META_CLEAR_VALUE=0: the register, as before.
+[[gnu::noinline]] static uint32_t DepthClearBits(TextureCache& cache, const RenderDepthInfo& depth) {
+	static ReversedTargets targets;
+	const auto             value = std::bit_cast<uint32_t>(depth.depth_clear_value);
+	if (depth.depth_clear_enable || !(depth.load_clear_aspects & vk::ImageAspectFlagBits::eDepth)) {
+		targets.Next(depth);
+		return value;
+	}
+	static const bool on = [] {
+		const char* text = std::getenv("KYTY_META_CLEAR_VALUE");
+		return text == nullptr || text[0] != '0';
+	}();
+	const auto address = depth.desc.info.data.address;
+	const auto fill    = cache.MetaFill(depth.desc.info.metadata.range.address);
+	const bool one     = depth.depth_clear_value == 1.0f;
+	const bool writes  = depth.depth_test_enable && depth.depth_write_enable;
+	bool       replace = one && (fill == 0 || (writes && ReversedTargets::IsReversed(depth)));
+	if (one && !writes) {
+		replace = replace || targets.Known(address);
+		targets.Open(address);
+	}
+	replace = replace && on;
+	{
+		const auto&                              extent = depth.desc.info.extent;
+		const auto                               zfunc  = static_cast<uint32_t>(depth.depth_compare_op);
+		static std::mutex                        mutex;
+		static std::set<std::array<uint64_t, 3>> seen;
+		const std::array<uint64_t, 3>            key {
+            (static_cast<uint64_t>(extent.width) << 32) | extent.height, (static_cast<uint64_t>(value) << 32) | fill,
+            static_cast<uint64_t>(zfunc) | (depth.depth_test_enable ? 8u : 0u) | (depth.depth_write_enable ? 16u : 0u) |
+                (replace ? 32u : 0u)};
+		std::lock_guard lock(mutex);
+		if (seen.size() < 200 && seen.insert(key).second) {
+			std::printf("NHL27METAUSE: %ux%u addr=0x%llx fill=0x%x clear=%g zfunc=%u ztest=%d zwrite=%d used=%g\n", extent.width,
+			            extent.height, static_cast<unsigned long long>(address), fill,
+			            static_cast<double>(depth.depth_clear_value), zfunc, depth.depth_test_enable ? 1 : 0,
+			            depth.depth_write_enable ? 1 : 0, replace ? 0.0 : static_cast<double>(depth.depth_clear_value));
+			std::fflush(stdout);
+		}
+	}
+	return replace ? 0u : value;
+}
+
 RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderColorInfo* colors,
                                                  uint32_t color_count, RenderDepthInfo& depth,
                                                  vk::ImageAspectFlags& feedback_aspects,
@@ -1237,7 +1330,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		auto&      attachment     = state.depth_stencil_attachment;
 		attachment.image_view     = image_view;
 		attachment.image_layout   = layout;
-		attachment.clear_value[0] = std::bit_cast<uint32_t>(depth.depth_clear_value);
+		attachment.clear_value[0] = DepthClearBits(cache, depth);
 		attachment.clear_value[1] = depth.stencil_clear_value;
 		attachment.has_depth      = static_cast<bool>(aspects & vk::ImageAspectFlagBits::eDepth);
 		attachment.depth_clear =

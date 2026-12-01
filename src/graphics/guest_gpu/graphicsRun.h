@@ -117,6 +117,8 @@ public:
 	void                   WaitForExecution(uint64_t sequence) { m_executed.WaitFor(sequence); }
 	// Waits until every operation emitted so far executed.
 	void WaitForExecution() { m_executed.WaitFor(m_emitted); }
+	// Command processor thread, diagnostics: pending writes and GPU-written bytes of a range.
+	void DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length);
 	[[nodiscard]] const GpuRegisterState& NeutralState() const noexcept { return m_neutral_state; }
 
 private:

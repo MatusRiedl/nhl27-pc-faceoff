@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #define KYTY_HW_CTX_PARSER_ARGS                                                                    \
@@ -2083,6 +2084,96 @@ static void NoteEmptyIndirectShEntry(const uint32_t* table, uint32_t index, uint
 	std::fflush(stdout);
 }
 
+static uint32_t UnknownShEntries(const uint32_t* table, uint32_t count) {
+	uint32_t bad = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		const auto raw    = table[i * 2u];
+		const auto offset = NormalizeRegisterOffset(raw);
+		bad += offset != Pm4::SH_NOP && raw != 0xffffffffu &&
+		       (offset >= Pm4::SH_NUM || g_hw_sh_indirect_func[offset] == nullptr) ? 1u : 0u;
+	}
+	return bad;
+}
+
+// An entry that names no register: the command processor read the table before it was filled, or after its memory was
+// used again (a player's game and one of our laps stopped here, both right after a scene change). Waits for the
+// operations emitted so far, reads the table again and uses it; a table that stays bad is skipped, with a line for the
+// log. True when the entry is done. Called with the control flow of the old test for two zero words, so the function
+// below keeps its profile.
+[[gnu::noinline]] static bool RecoverIndirectShTable(CommandProcessor& cp, uint32_t* entry, uint32_t index,
+                                                     uint32_t count, uint64_t address, const uint32_t* packet) noexcept {
+	constexpr uint32_t           MaxRecoveries = 256;
+	constexpr uint32_t           MaxTries      = 20;
+	static std::atomic<uint32_t> recoveries {0};
+	thread_local uint64_t        skipped_table = 0;
+	thread_local uint32_t        skipped_index = 0;
+	if (skipped_table == address && index > skipped_index) {
+		skipped_index = index;
+		return true;
+	}
+	skipped_table     = 0;
+	const auto number = recoveries.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (number > MaxRecoveries) {
+		return Pm4::IsEmptyIndirectShEntry(entry[0], entry[1]);
+	}
+	auto*       table  = entry - static_cast<size_t>(index) * 2u;
+	const bool  direct = reinterpret_cast<uint64_t>(table) == address;
+	const auto* guest  = reinterpret_cast<const volatile uint32_t*>(address);
+	const auto  words  = static_cast<size_t>(count) * 2u;
+	std::vector<uint32_t> old(table, table + words);
+	std::vector<uint32_t> now(words);
+	const auto            read = [&] {
+		for (size_t i = 0; i < words; i++) {
+			now[i] = guest[i];
+		}
+		return UnknownShEntries(now.data(), count);
+	};
+	char state[256];
+	cp.DescribeGuestRange(address, words * sizeof(uint32_t), state, sizeof(state));
+	const auto start   = std::chrono::steady_clock::now();
+	const auto old_bad = UnknownShEntries(old.data(), count);
+	const auto again   = read();
+	auto       bad     = again;
+	uint32_t   tries   = 0;
+	for (; bad != 0 && tries < MaxTries; tries++) {
+		if (tries != 0) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		cp.WaitForEmitted();
+		bad = read();
+	}
+	if (number <= 16 || number % 16 == 0) {
+		std::printf("NHL27SHTABLE: n=%u entry=%u/%u table=0x%llx direct=%d bad=%u again=%u end=%u tries=%u ms=%.2f %s"
+		            " old=%08x:%08x %08x:%08x %08x:%08x now=%08x:%08x %08x:%08x %08x:%08x packet=%08x %08x %08x %08x\n",
+		            number, index, count, static_cast<unsigned long long>(address), direct ? 1 : 0, old_bad, again, bad, tries,
+		            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), state, old[0],
+		            old[1], words > 2 ? old[2] : 0u, words > 2 ? old[3] : 0u, words > 4 ? old[4] : 0u, words > 4 ? old[5] : 0u,
+		            now[0], now[1], words > 2 ? now[2] : 0u, words > 2 ? now[3] : 0u, words > 4 ? now[4] : 0u,
+		            words > 4 ? now[5] : 0u, packet[0], packet[1], packet[2], packet[3]);
+		std::fflush(stdout);
+	}
+	if (bad != 0) {
+		skipped_table = address;
+		skipped_index = index;
+		if (!direct && Pm4::DropWholeIndirectTable(bad, count)) {
+			for (size_t i = 0; i < words; i += 2u) {
+				table[i] = 0xffffffffu;
+			}
+		}
+		return true;
+	}
+	if (!direct) {
+		std::copy(now.begin(), now.end(), table);
+	}
+	for (uint32_t i = 0; i <= index; i++) {
+		const auto offset = NormalizeRegisterOffset(now[i * 2u]);
+		if (offset != Pm4::SH_NOP && now[i * 2u] != 0xffffffffu) {
+			g_hw_sh_indirect_func[offset](cp, offset, now[i * 2u + 1u]);
+		}
+	}
+	return true;
+}
+
 KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2155,7 +2246,7 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 
 		if (pfunc == nullptr) {
 			const auto* table = indirect_buffer - static_cast<size_t>(i) * 2u;
-			if (Pm4::IsEmptyIndirectShEntry(raw_cmd_offset, value)) {
+			if (RecoverIndirectShTable(cp, indirect_buffer, i, indirect_num_dw, indirect_address, buffer)) {
 				NoteEmptyIndirectShEntry(table, i, indirect_num_dw, indirect_address);
 				continue;
 			}

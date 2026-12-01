@@ -446,6 +446,8 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 		const double draw_idle = idle_ms[draw] < dt_ms ? idle_ms[draw] : dt_ms;
 		const double cp_idle   = idle_ms[cp] < dt_ms ? idle_ms[cp] : dt_ms;
 		const double rest      = dt_ms - draw_idle - slot_ms - spans_ms[draw];
+		HopTrace::g_slow_frame_ns.store(static_cast<uint64_t>(dt_ms * 1e6), std::memory_order_relaxed);
+		HopTrace::g_slow_frame_end.store(now_ns, std::memory_order_release);
 		Detail::Append(text, sizeof(text), used, "NHL27HITCHWHY t=%.2f dt=%.1fms rate=%d", t_s, dt_ms, rate);
 		if (changed != 0) {
 			const double since = ms(now_ns - changed);
