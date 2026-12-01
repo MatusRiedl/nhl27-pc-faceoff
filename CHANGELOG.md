@@ -24,7 +24,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🎞️ **Smoother.**
   - **Rows of 50 ms frames on a busy PC:** the draw thread was tied to one logical processor. When another program used it,
     the game waited. The thread can use both logical processors of its core now. Shown on the test PC with a program that
-    holds that processor; not yet checked on the PCs of the players who reported it.
+    holds that processor; not yet checked on the PCs of the players who reported it. On a CPU with one thread per core
+    (no SMT or Hyper-Threading) this changes nothing.
   - **A late frame is shown at once,** not one screen step later.
   - **Scene cuts:** old pictures and buffers are freed beside the draw thread (up to 15 ms a time).
   - **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
