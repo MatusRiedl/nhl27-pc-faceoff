@@ -49,12 +49,14 @@ void WriteFreezeState(char* text, size_t size) noexcept {
 [[gnu::noinline]] void SetFreezeStateSource(MasterSemaphore* semaphore) noexcept {
 	if (semaphore == nullptr) {
 		// Waits out a state read the watchdog is doing now, so the scheduler can go after this.
+		Common::FreezeDump::SetPollProvider(nullptr);
 		Common::FreezeDump::SetStateProvider(nullptr);
 		g_freeze_semaphore.store(nullptr, std::memory_order_release);
 		return;
 	}
 	g_freeze_semaphore.store(semaphore, std::memory_order_release);
 	Common::FreezeDump::SetStateProvider(&WriteFreezeState);
+	Common::FreezeDump::SetPollProvider(&CommandScheduler::PollGpuProgress);
 }
 
 } // namespace

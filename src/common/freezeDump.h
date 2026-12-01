@@ -44,6 +44,10 @@ void SetStateProvider(StateFn state) noexcept;
 // with waiting threads). Same rules: no blocking locks, and it must stay valid until replaced.
 void SetDetailProvider(StateFn detail) noexcept;
 
+// Called once a second with a null text while the game runs (it keeps how far the GPU is), and with
+// a buffer for the NHL27STALL line: no flip for 3 s, at most 20 lines per session. Same rules.
+void SetPollProvider(StateFn poll) noexcept;
+
 // Starts the watchdog thread; nothing when KYTY_FREEZE_DUMP=0 or off Windows.
 void Start() noexcept;
 

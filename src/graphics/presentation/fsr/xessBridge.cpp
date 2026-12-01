@@ -1,6 +1,7 @@
 #include "graphics/presentation/fsr/xessBridge.h"
 
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/submitNotes.h"
 
 #include <array>
 #include <cstdio>
@@ -282,6 +283,11 @@ struct XessBridge::Impl {
 			return Fail("vkImportSemaphoreWin32HandleKHR");
 		}
 		(void)GetTuning();
+		// Device-loss report (NHL27SUBMIT): why this D3D12 device was removed, if it was.
+		SubmitNotes::g_xess.removed_reason.store(
+		    [](uint64_t d3d) -> long { return reinterpret_cast<ID3D12Device*>(d3d)->GetDeviceRemovedReason(); },
+		    std::memory_order_release);
+		SubmitNotes::g_xess.d3d_device.store(reinterpret_cast<uint64_t>(device.Get()), std::memory_order_release);
 		status = "XeSS ready";
 		return true;
 	}
@@ -537,6 +543,7 @@ struct XessBridge::Impl {
 		allocator_value[ring] = signal_value;
 		ring                  = (ring + 1) % Ring;
 		last_signal           = signal_value;
+		SubmitNotes::NoteExternal(SubmitNotes::g_xess, reinterpret_cast<uint64_t>(semaphore), wait_value, signal_value);
 		if (result != XESS_RESULT_SUCCESS) {
 			Fail("xessD3D12Execute returned " + std::to_string(result));
 			return Result::Failed;
@@ -554,6 +561,7 @@ struct XessBridge::Impl {
 	}
 
 	void Shutdown() {
+		SubmitNotes::Forget(SubmitNotes::g_xess);
 		Release();
 		if (semaphore != VK_NULL_HANDLE) {
 			VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySemaphore(Vk(), semaphore, nullptr);

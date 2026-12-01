@@ -111,6 +111,10 @@ public:
 	static void PrintFreezeSubmits() noexcept;
 	// Freeze report: the NHL27HANG / NHL27HANGHEAD lines (the unfinished draws and dispatches).
 	static void PrintFreezeCommands() noexcept;
+	// Once a second, from the freeze watchdog: keeps how far the GPU is, so a device loss (after it
+	// every semaphore reads "done") can still name the work it hung on. `text` (may be null) gets
+	// the numbers for the NHL27STALL line.
+	static void PollGpuProgress(char* text, size_t size) noexcept;
 
 private:
 	void QueueOperation(Common::UniqueFunction<void>&& operation);

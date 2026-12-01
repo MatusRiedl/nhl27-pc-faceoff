@@ -28,6 +28,7 @@ namespace {
 
 std::atomic<StateFn>  g_state {nullptr};
 std::atomic<StateFn>  g_detail {nullptr};
+std::atomic<StateFn>  g_poll {nullptr};
 std::atomic<uint64_t> g_vblanks {0};
 std::atomic<uint64_t> g_flips {0};
 
@@ -53,6 +54,9 @@ SRWLOCK g_state_lock = SRWLOCK_INIT;
 // about 20 s into one (the first trigger).
 constexpr uint32_t kFreezePolls = 45;
 constexpr uint32_t kMaxDumps    = 2;
+// NHL27STALL: one line after this many polls with no new flip.
+constexpr uint32_t kStallPolls = 3;
+constexpr uint32_t kMaxStalls  = 20;
 // How long the watchdog waits for the dump helper (a dump takes seconds).
 constexpr DWORD kHelperWaitMs = 120000;
 constexpr size_t kExeChars    = 2048;
@@ -204,8 +208,17 @@ void WriteDump(Watch& watch, const char* reason, const char* detail) {
 	std::fflush(stdout);
 }
 
+void Poll(char* text, size_t size) {
+	AcquireSRWLockExclusive(&g_state_lock);
+	if (const auto fn = g_poll.load(std::memory_order_acquire); fn != nullptr) {
+		fn(text, size);
+	}
+	ReleaseSRWLockExclusive(&g_state_lock);
+}
+
 void WatchThread(Watch* watch_ptr) {
 	auto&    watch       = *watch_ptr;
+	uint32_t stalls      = 0;
 	uint64_t last_flips  = 0;
 	uint64_t last_vblank = 0;
 	uint32_t still       = 0;
@@ -237,6 +250,15 @@ void WatchThread(Watch* watch_ptr) {
 		}
 		last_flips  = flips;
 		last_vblank = vblank;
+		Poll(nullptr, 0);
+		if (still == kStallPolls && stalls < kMaxStalls) {
+			stalls++;
+			char text[512] = "";
+			Poll(text, sizeof(text));
+			std::printf("NHL27STALL: no flip for %u s flips=%llu vblanks=%llu%s\n", kStallPolls,
+			            static_cast<unsigned long long>(flips), static_cast<unsigned long long>(vblank), text);
+			std::fflush(stdout);
+		}
 		if (still == kFreezePolls) {
 			lock.lock();
 			const bool dump = watch.dumps < kMaxDumps;
@@ -267,6 +289,16 @@ void SetStateProvider(StateFn state) noexcept {
 	ReleaseSRWLockExclusive(&g_state_lock);
 #else
 	g_state.store(state, std::memory_order_release);
+#endif
+}
+
+void SetPollProvider(StateFn poll) noexcept {
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	AcquireSRWLockExclusive(&g_state_lock);
+	g_poll.store(poll, std::memory_order_release);
+	ReleaseSRWLockExclusive(&g_state_lock);
+#else
+	g_poll.store(poll, std::memory_order_release);
 #endif
 }
 

@@ -1,6 +1,7 @@
 #include "graphics/presentation/fsr/fsr4Bridge.h"
 
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/submitNotes.h"
 
 #include <array>
 #include <cstdio>
@@ -282,6 +283,11 @@ struct Fsr4Bridge::Impl {
 			}
 		}
 		std::fflush(stdout);
+		// Device-loss report (NHL27SUBMIT): why this D3D12 device was removed, if it was.
+		SubmitNotes::g_fsr4.removed_reason.store(
+		    [](uint64_t d3d) -> long { return reinterpret_cast<ID3D12Device*>(d3d)->GetDeviceRemovedReason(); },
+		    std::memory_order_release);
+		SubmitNotes::g_fsr4.d3d_device.store(reinterpret_cast<uint64_t>(device.Get()), std::memory_order_release);
 		status = "FSR 4 ready";
 		return true;
 	}
@@ -537,6 +543,7 @@ struct Fsr4Bridge::Impl {
 		allocator_value[ring] = signal_value;
 		ring                  = (ring + 1) % Ring;
 		last_signal           = signal_value;
+		SubmitNotes::NoteExternal(SubmitNotes::g_fsr4, reinterpret_cast<uint64_t>(semaphore), wait_value, signal_value);
 		if (result != FFX_API_RETURN_OK) {
 			Fail("ffxDispatch(upscale) returned " + std::to_string(result));
 			return Result::Failed;
@@ -555,6 +562,7 @@ struct Fsr4Bridge::Impl {
 	}
 
 	void Shutdown() {
+		SubmitNotes::Forget(SubmitNotes::g_fsr4);
 		Release();
 		if (semaphore != VK_NULL_HANDLE) {
 			VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySemaphore(Vk(), semaphore, nullptr);
