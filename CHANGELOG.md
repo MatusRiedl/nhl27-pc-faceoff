@@ -33,8 +33,8 @@ Newest first. Download: [the release page](../../releases/latest).
   picture on the card, and the emulator never gave the result back to the game. Now it does.
 - 🏒 **The full-screen player card after a goal** was black with colour blocks in some matches: an old clear value hid the
   picture. Fixed (thanks to the player who found the value).
-- 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro) when you go through the items fast: the game let go
-  of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
+- 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro, editing players) when you go through the items
+  fast: the game let go of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
   the game's own code outside the game; a test in the menus is still open.
 - 🎛️ **Frame generation turns on again** (after a menu or a cutscene): the swapchain (the pictures that go to the screen) is
   not rebuilt any more. The rebuilds that stay (the first turn-on, a new window size) now wait for frame generation's
