@@ -36,6 +36,13 @@ Online uses the same build, settings (`cfgGlobal.json`), saves and shader cache 
 | `crosscrease-online.json` | The configuration of the last online start (includes the secret). Rewritten at every start. |
 | `crosscrease-online.log` | The online trace. Send it with `play_log.txt` when something fails. |
 
+## Troubleshooting
+
+- **The game starts but online modes never connect:** your online ID was claimed before with another
+  `crosscrease-identity.json` (another folder or PC), and the server only accepts the secret from that first sign-in.
+  Copy your original file into the Faceoff folder, or delete `crosscrease-identity.json` and choose a new name.
+- **Paired but the match never starts:** see UDP 3659 under Requirements.
+
 ## How it works
 
 - `tools/nhl27/play-nhl27-online.ps1` starts the same build as `play-nhl27.ps1`, with `--network-connected`,

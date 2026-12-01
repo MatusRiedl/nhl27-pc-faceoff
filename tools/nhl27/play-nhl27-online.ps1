@@ -99,9 +99,14 @@ if (-not $identity) {
 		Add-Type -AssemblyName Microsoft.VisualBasic
 		while ($true) {
 			$OnlineId = [Microsoft.VisualBasic.Interaction]::InputBox(
-				"Choose your online ID (3-16 letters, digits, - or _).`nThe first sign-in claims this name on the CrossCrease server.",
+				"Choose your online ID (3-16 letters, digits, - or _).`nThe first sign-in claims this name on the CrossCrease server.`n`n" +
+				"Played online before? Press Cancel and copy your crosscrease-identity.json into`n$player`n" +
+				"A name you already claimed can only be used with that file.",
 				"NHL 27 online", "")
-			if (-not $OnlineId) { exit 1 }
+			if (-not $OnlineId) {
+				Write-Host "No online ID chosen. To keep a name you already use, copy your crosscrease-identity.json into $player and start again."
+				exit 1
+			}
 			if ($OnlineId -match '^[A-Za-z0-9_-]{3,16}$') { break }
 		}
 	}
