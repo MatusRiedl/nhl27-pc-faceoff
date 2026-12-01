@@ -36,7 +36,7 @@ bool IsOurs(const Fault& fault, ReadFn read);
 bool WaitForFrame(const Fault& fault, ReadFn read, uint32_t limit_ms, double* waited_ms);
 
 // Windows: adds the handler in front of the others (the general one ends the process). KYTY_NHL_STREAM_GUARD=0: off.
-bool Install();
+bool Install() noexcept; // noexcept: the caller keeps its PGO profile
 
 struct Counts {
 	uint64_t released = 0;

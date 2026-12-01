@@ -109,7 +109,7 @@ static LONG WINAPI Filter(PEXCEPTION_POINTERS info) {
 	return EXCEPTION_CONTINUE_EXECUTION;
 }
 
-bool Install() {
+bool Install() noexcept {
 	static const bool installed = [] {
 		const char* value = std::getenv("KYTY_NHL_STREAM_GUARD");
 		if (value != nullptr && value[0] == '0') {
@@ -122,7 +122,7 @@ bool Install() {
 
 #else
 
-bool Install() {
+bool Install() noexcept {
 	return false;
 }
 
