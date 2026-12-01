@@ -69,6 +69,7 @@ void GameCode() {
 
 void Decision() {
 	GameCode();
+	Check(CodeMatches(FakeRead), "the game's code is recognized");
 	const Fault ours {FAULT_PC, 0x428, true, 0, RBP};
 	Check(IsOurs(ours, FakeRead), "the fault of the reports is ours");
 	for (int i = 0; i < 4; i++) {
@@ -82,6 +83,7 @@ void Decision() {
 	for (const uint64_t at: {FAULT_PC, RETRY_PC, RETURN_PC}) {
 		GameCode();
 		g_code[at][1] ^= 1;
+		Check(!CodeMatches(FakeRead), "other game code is recognized");
 		Check(!IsOurs(ours, FakeRead), "other game code is left alone");
 		g_code.erase(at);
 		Check(!IsOurs(ours, FakeRead), "code that cannot be read is left alone");
@@ -290,6 +292,7 @@ void RealFunction(const char* file) {
 	      "real: never a frame, the function returns and the handle stays");
 	Check(Totals().kept == base.kept + 1, "real: counted as kept");
 	std::printf("the game's own function: done\n");
+	Sleep_ms(4000); // for the line of the guard about the loaded code
 }
 
 #endif

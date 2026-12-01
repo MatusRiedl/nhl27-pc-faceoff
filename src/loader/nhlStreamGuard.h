@@ -28,14 +28,18 @@ struct Fault {
 
 using ReadFn = bool (*)(uint64_t address, void* out, uint64_t size);
 
-// This fault, in this game's code (the bytes at the three places are compared).
+// The game's code at the three places, as the guard expects it.
+bool CodeMatches(ReadFn read);
+
+// This fault, in this game's code (CodeMatches).
 bool IsOurs(const Fault& fault, ReadFn read);
 
 // Waits for the open frame of the stream the code has at [rbp - 0x40]. True: run again from RETRY_PC.
 // False: no frame in time, the handle stays (a small leak) and the code goes on at RETURN_PC.
 bool WaitForFrame(const Fault& fault, ReadFn read, uint32_t limit_ms, double* waited_ms);
 
-// Windows: adds the handler in front of the others (the general one ends the process). KYTY_NHL_STREAM_GUARD=0: off.
+// Windows: adds the handler in front of the others (the general one ends the process), and prints one line when the
+// code is loaded: armed, or the code differs. KYTY_NHL_STREAM_GUARD=0: off.
 bool Install() noexcept; // noexcept: the caller keeps its PGO profile
 
 struct Counts {

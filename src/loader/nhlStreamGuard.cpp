@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <windows.h> // IWYU pragma: keep
@@ -27,16 +28,17 @@ bool SameBytes(uint64_t address, const uint8_t* bytes, uint64_t size, ReadFn rea
 
 } // namespace
 
-bool IsOurs(const Fault& fault, ReadFn read) {
-	if (fault.pc != FAULT_PC || fault.address != FRAME_FIELD || !fault.read || fault.rax != 0) {
-		return false;
-	}
+bool CodeMatches(ReadFn read) {
 	static constexpr uint8_t AT_FAULT[]  = {0x8b, 0xb8, 0x28, 0x04, 0x00, 0x00}; // mov edi, [rax + 0x428]
 	static constexpr uint8_t AT_RETRY[]  = {0x89, 0xd9, 0x89, 0xda};             // mov ecx, ebx; mov edx, ebx
 	static constexpr uint8_t AT_RETURN[] = {0x44, 0x89, 0xf0};                   // mov eax, r14d
 	return SameBytes(FAULT_PC, AT_FAULT, sizeof(AT_FAULT), read) &&
 	       SameBytes(RETRY_PC, AT_RETRY, sizeof(AT_RETRY), read) &&
 	       SameBytes(RETURN_PC, AT_RETURN, sizeof(AT_RETURN), read);
+}
+
+bool IsOurs(const Fault& fault, ReadFn read) {
+	return fault.pc == FAULT_PC && fault.address == FRAME_FIELD && fault.read && fault.rax == 0 && CodeMatches(read);
 }
 
 bool WaitForFrame(const Fault& fault, ReadFn read, uint32_t limit_ms, double* waited_ms) {
@@ -109,13 +111,32 @@ static LONG WINAPI Filter(PEXCEPTION_POINTERS info) {
 	return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// The loader writes and patches the code after Install(), so look later: a second look 5 s after the first match.
+static void SayState() {
+	bool match = false;
+	for (int i = 0; i < 60 && !match; i++) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		match = CodeMatches(ReadOwn);
+	}
+	if (match) {
+		std::this_thread::sleep_for(std::chrono::seconds(5));
+		match = CodeMatches(ReadOwn);
+	}
+	std::printf("NHL27STREAMGUARD: %s\n", match ? "armed" : "code differs, off");
+	std::fflush(stdout);
+}
+
 bool Install() noexcept {
 	static const bool installed = [] {
 		const char* value = std::getenv("KYTY_NHL_STREAM_GUARD");
 		if (value != nullptr && value[0] == '0') {
 			return false;
 		}
-		return AddVectoredExceptionHandler(1, Filter) != nullptr;
+		if (AddVectoredExceptionHandler(1, Filter) == nullptr) {
+			return false;
+		}
+		std::thread(SayState).detach();
+		return true;
 	}();
 	return installed;
 }
