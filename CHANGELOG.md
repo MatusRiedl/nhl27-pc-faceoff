@@ -46,6 +46,10 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
   Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
   EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
+- 🔄 **Updater:** a download that is cut off goes on by itself, and a first check that fails is repeated after a minute, not
+  after half an hour. When a check fails, Faceoff shows it at the lower right and writes the reason into `update_log.txt`. The
+  restart waits for "Set up from archive" and "Shrink game files". Two Faceoff windows do not disturb each other's update, a
+  readme that is open in an editor does not stop it, and when Windows or antivirus refuses the new Faceoff, the old one stays.
 - **Other fixes:** file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
   longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer in some
   textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds); a new
