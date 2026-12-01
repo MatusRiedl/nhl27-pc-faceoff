@@ -33,6 +33,11 @@ Newest first. Download: [the release page](../../releases/latest).
   picture on the card, and the emulator never gave the result back to the game. Now it does.
 - 🏒 **The full-screen player card after a goal** was black with colour blocks in some matches: an old clear value hid the
   picture. Fixed (thanks to the player who found the value).
+- 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro) when you go through the items fast: the game let go
+  of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
+  the game's own code outside the game; a test in the menus is still open.
+- 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now names the work that the card hung on. Before, this part
+  of the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
   the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
 - 📦 **Set up from archive:** pick a zip, 7z or rar of your own game folder (split parts too). Faceoff unpacks it, checks the
@@ -46,11 +51,14 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
   Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
   EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
+  Online needs NHL 27 01.003.001; with another version Play starts offline and says why. Guide: `docs/online.md` in the source.
+  Thanks to wololo-wololo (pull request 4) for the online work and the guide.
 - 🔄 **Updater:** a download that is cut off goes on by itself, and a first check that fails is repeated after a minute, not
   after half an hour. When a check fails, Faceoff shows it at the lower right and writes the reason into `update_log.txt`. The
   restart waits for "Set up from archive" and "Shrink game files". Two Faceoff windows do not disturb each other's update, a
   readme that is open in an editor does not stop it, and when Windows or antivirus refuses the new Faceoff, the old one stays.
-- **Other fixes:** file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
+- **Other fixes:** `Play-NHL27.cmd` reported a failure after every normal close (pull request 4); two open Faceoff windows no
+  longer lose each other's settings; file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
   longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer in some
   textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds); a new
   speed profile (PGO).

@@ -45,6 +45,13 @@ Keyboard: J = Cross, L = Circle, I = Triangle, K = Square, arrow keys = D-pad, W
 Q / E = L1 / R1. To change any key or controller button, open Faceoff's **Controls** tab: click a box, then press
 the key or button you want.
 
+## 5. Play online (ALPHA)
+
+Play offline once first. Then make your online ID on the **Multiplayer** tab (or use your old ID file) and press
+**Play NHL 27**. Main menu → **Online Versus** → **Play Online Versus**. Both players need the same Faceoff version and NHL 27
+01.003.001. Keep your ID file and never share it. If you are paired but the match never starts, forward UDP 3659 on your
+router. Details: `docs/online.md` in the source.
+
 ## If something goes wrong
 
 - **The game won't start and a window names `MSVCP140.dll` or `VCRUNTIME140.dll`:** install the latest Microsoft

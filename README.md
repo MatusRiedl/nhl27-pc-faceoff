@@ -38,6 +38,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   or less. Trophy pop-ups on the Play tab.
 - 📁 **Game folder check.** Faceoff names the missing or wrong-size files in your game folder before you play.
 - 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Full online matches are not tested.
+  [How to play online](docs/online.md).
 - 🔄 **Updates itself.** Faceoff checks for a new release at every start and every 30 minutes, then installs it and restarts by itself.
 - 🔒 **Your saves stay put.** Saves, trophies and the shader cache live next to `Faceoff.exe`, shared by every build.
   Updates never touch them.
@@ -93,7 +94,8 @@ Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not b
 - **Frame generation** (experimental): input lag goes up a little, the HUD can smear in fast moves, and VSync is
   off while it is on. 3x, 4x and DLSS 5 together with frame generation had little testing.
 - **A broken intro picture** now and then.
-- If your profile shows "Sign in required", press OK. Offline modes work; online play is ALPHA (Multiplayer tab).
+- If your profile shows "Sign in required", press OK. Offline modes work; online play is ALPHA (Multiplayer tab, see
+  [docs/online.md](docs/online.md)).
 - The upstream known bugs (jersey cloth, some skin tones, facial hair, bright pixels, logos) are unchanged.
 
 Hit a crash? Press **Make a report** in Faceoff's Log window and send the zip on [Discord](https://gg.puckpeak.com).
