@@ -36,8 +36,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro) when you go through the items fast: the game let go
   of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
   the game's own code outside the game; a test in the menus is still open.
-- 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now names the work that the card hung on. Before, this part
-  of the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
+- 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now lists the last work of the card. Before, this part of
+  the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
   the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
 - 📦 **Set up from archive:** pick a zip, 7z or rar of your own game folder (split parts too). Faceoff unpacks it, checks the
@@ -58,10 +58,10 @@ Newest first. Download: [the release page](../../releases/latest).
   restart waits for "Set up from archive" and "Shrink game files". Two Faceoff windows do not disturb each other's update, a
   readme that is open in an editor does not stop it, and when Windows or antivirus refuses the new Faceoff, the old one stays.
 - **Other fixes:** `Play-NHL27.cmd` reported a failure after every normal close (pull request 4); two open Faceoff windows no
-  longer lose each other's settings; file and folder names that Windows cannot show in its code page (for example Cyrillic user names) no
-  longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer in some
-  textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds); a new
-  speed profile (PGO).
+  longer lose each other's settings; file and folder names that Windows cannot show in its code page (for example Cyrillic
+  user names) no longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer
+  in some textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds);
+  a new speed profile (PGO).
 - **Known:**
   - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
