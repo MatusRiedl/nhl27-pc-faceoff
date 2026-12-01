@@ -52,6 +52,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - **Known:**
   - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first.
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
+  - With 8 GB of video memory or less, single stops of up to about half a second can remain.
   - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds
     its shaders. The next time it is smooth.
   - A dark second at some scene cuts (old). The broken intro picture of v0.40 was not seen in 97 test runs.
