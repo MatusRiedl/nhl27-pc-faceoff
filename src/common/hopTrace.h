@@ -31,10 +31,10 @@ inline std::atomic<uint64_t> g_exec_idle_since {0};
 // The command processor: its state (StageStats::CpState) and since when. It writes both.
 inline std::atomic<uint32_t> g_cp_state {0};
 inline std::atomic<uint64_t> g_cp_state_since {0};
-// The last host command the command processor passed on, as an operation sequence, and when.
+// The last host command the command processor is about to pass on (its operation number), and when.
 inline std::atomic<uint64_t> g_cp_taken_seq {0};
 inline std::atomic<uint64_t> g_cp_taken_ns {0};
-// The operation the resolve thread took last, and the one it passed on last.
+// The operation the resolve thread took last, and the one it resolved last (before the push).
 inline std::atomic<uint64_t> g_resolve_in {0};
 inline std::atomic<uint64_t> g_resolve_out {0};
 
@@ -56,7 +56,7 @@ inline std::atomic<uint64_t> g_submit_max {0};
 	}
 }
 
-// The command processor passed a command on as this operation.
+// The command processor is about to pass a command on as this operation.
 [[gnu::noinline]] inline void NoteTaken(uint64_t sequence) noexcept {
 	g_cp_taken_seq.store(sequence, std::memory_order_relaxed);
 	g_cp_taken_ns.store(NowNs(), std::memory_order_relaxed);

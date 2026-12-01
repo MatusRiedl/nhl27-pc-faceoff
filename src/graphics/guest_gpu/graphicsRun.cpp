@@ -333,8 +333,8 @@ void GuestGpu::RouteUrgent(bool direct) {
 //   run = send until the draw thread began the command, back = end of the command until this thread
 //   went on. "at 20" is the state when the limit passed: cp = the command processor's state (0 works,
 //   1 no work, 2 every queue waits, 3 waits for a write it decides on, 4 waits for the draw thread) and
-//   for how long; seq = the operations the command processor passed on last for a command / the resolve
-//   thread took / passed on / the draw thread finished; idle = the draw thread waits for that long; op =
+//   for how long; seq = the operation the command processor last made of a command / the resolve
+//   thread took / resolved / the draw thread finished; idle = the draw thread waits for that long; op =
 //   the call that holds the Vulkan queue lock (1 submit, 2 present, 3 readback) and for how long; acq =
 //   an acquire of a window image runs for that long; pending = commands the command processor has not
 //   taken; subs = game submissions queued (-1 = the queue lock was taken).
