@@ -41,6 +41,12 @@ Keyboard: J = Cross, L = Circle, I = Triangle, K = Square, arrow keys = D-pad, W
 Q / E = L1 / R1. To change any key or controller button, open Faceoff's **Controls** tab: click a box, then press
 the key or button you want.
 
+## 5. Play online (test)
+
+Play offline once first. Then double-click `Play-NHL27-Online.cmd` in the Faceoff folder. The first start asks for
+your online ID and keeps it in `crosscrease-identity.json`: keep that file and never share it. Main menu →
+**Online Versus** → **Play Online Versus**. Details and troubleshooting: [docs/online.md](docs/online.md).
+
 ## If something goes wrong
 
 - **The game won't start and a window names `MSVCP140.dll` or `VCRUNTIME140.dll`:** install the latest Microsoft
