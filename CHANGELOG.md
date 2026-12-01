@@ -69,7 +69,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - **Known:**
   - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first. It makes no extra
     frames while another window is in front of the game.
-  - A new window size, minimizing or an HDR change still rebuilds the swapchain while frame generation is on.
+  - A new window size, minimizing or an HDR change still rebuilds the swapchain while frame generation is on. VSync is off from
+    the first turn-on of frame generation until you close the game (before: only while it was on).
   - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
   - With 8 GB of video memory or less, single stops of up to about half a second can remain.
   - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds

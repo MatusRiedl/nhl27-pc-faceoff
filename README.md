@@ -92,7 +92,7 @@ Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not b
 - **Starting again right after closing** can fail with `could not reserve 13824 MB for guest direct memory`. Wait a
   few seconds and try again.
 - **Frame generation** (experimental): input lag goes up a little, the HUD can smear in fast moves, and VSync is
-  off while it is on. 3x, 4x and DLSS 5 together with frame generation had little testing.
+  off from its first turn-on until you close the game. 3x, 4x and DLSS 5 together with frame generation had little testing.
 - **A broken intro picture** now and then.
 - If your profile shows "Sign in required", press OK. Offline modes work; online play is ALPHA (Multiplayer tab, see
   [docs/online.md](docs/online.md)).
