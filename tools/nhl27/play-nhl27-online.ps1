@@ -184,6 +184,8 @@ Write-Host "Don't send crosscrease-identity.json or crosscrease-online.json to a
 $process = Start-Process -FilePath $exe -ArgumentList ($arguments -join " ") -WorkingDirectory $player `
 	-RedirectStandardOutput $log -RedirectStandardError (Join-Path $player "play_log_errors.txt") `
 	-NoNewWindow -PassThru
+# Windows PowerShell only keeps the exit code when the handle is opened before the process ends.
+$null = $process.Handle
 $process.WaitForExit()
 if ($process.ExitCode -ne 0) {
 	Write-Host "The game stopped with code $($process.ExitCode). Keep play_log.txt and crosscrease-online.log for the bug report."
