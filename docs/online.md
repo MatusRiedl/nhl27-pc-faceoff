@@ -11,7 +11,7 @@ supported yet.
 
 1. Play offline once, to see that the game runs.
 2. **Multiplayer** tab: choose your online ID (3 to 16 letters, digits, `-` or `_`). Your first sign-in claims the name. Did
-   you play online before? Use your old ID file (**Use an ID file**).
+   you play online before? Use your old ID file (**I have an ID file**).
 3. Press **Play NHL 27**. It goes online by itself when everything is ready. If not, it starts offline, and the tab says
    what is in the way.
 4. Main menu → **Online Versus** → **Play Online Versus**. Pick team, jersey and playbook and confirm your controls. The
