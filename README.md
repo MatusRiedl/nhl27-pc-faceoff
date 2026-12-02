@@ -70,8 +70,9 @@ Step by step, with controls and troubleshooting: [QUICKSTART.md](QUICKSTART.md).
 
 - Windows 10 or 11, 64-bit.
 - A CPU with AVX2 (Intel Haswell / AMD Zen or newer). Without AVX2 the game won't start.
-- 16 GB of RAM at least (tight, not tested here); 32 GB recommended. About 8-9 GB of video memory at 1440p. With 8 GB
-  or less, use 1080p (**Graphics tab → Use recommended settings**).
+- 16 GB of RAM at least (tight: close other large apps; tested with an imitation of a 16 GB PC, not on a real one);
+  32 GB recommended. About 8-9 GB of video memory at 1440p. With 8 GB or less, use 1080p (**Graphics tab → Use
+  recommended settings**).
   Windows also needs room to commit about 28 GB for a match (RAM plus pagefile), so keep the pagefile
   system-managed and close other large apps. Faceoff's **This PC** card shows whether your PC has that room.
 - The latest Microsoft Visual C++ Redistributable (x64) and a current GPU driver.
@@ -84,7 +85,10 @@ Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not b
 
 ## Known issues
 
-- **Short heavy moments** at a few fixed points of a match: 1-3 s of slower frames.
+- **Short heavy moments** at a few points of a match, for example some goal replays: 1-6 s of slower frames.
+- **Cards with 8 GB or less:** the game can slow to 10-20 fps for 2-5 s after a scene change, with single stops of up
+  to about 2 s. **Use recommended settings** helps: in two test matches it cut the stop time by about half or more
+  (tested with an imitation of an 8 GB card, once with 16 GB of RAM).
 - **Stutter** when a cutscene cuts to the next one, and when play starts.
 - **Shadows** can look blocky in places.
 - **Rare crashes:** inside the NVIDIA driver while compiling a shader on a fresh cache, while creating a Be a Pro

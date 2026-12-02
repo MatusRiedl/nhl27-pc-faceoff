@@ -50,8 +50,9 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🗜️ **Shrink game files:** Windows' own compression for the game folder (Fast or Smallest), with undo. The game reads the
   files as before, with a little more processor work. In a sample of the game files: about 65 % smaller (Fast). Each file
   is checked before and after. Needs an NTFS drive.
-- 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when only one
-  memory stick is in use, or when DLSS 5 is on with 8 GB or less.
+- 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when the PC has
+  16 GB of RAM or less, when only one memory stick is in use, or when DLSS 5 is on with 8 GB of video memory or 16 GB of
+  RAM.
 - 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
   Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
   EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
@@ -71,8 +72,10 @@ Newest first. Download: [the release page](../../releases/latest).
     frames while another window is in front of the game.
   - A new window size, minimizing or an HDR change still rebuilds the swapchain while frame generation is on. VSync is off from
     the first turn-on of frame generation until you close the game (before: only while it was on).
-  - Short heavy moments at a few fixed points of a match: 1-3 s of slower frames.
-  - With 8 GB of video memory or less, single stops of up to about half a second can remain.
+  - Short heavy moments at a few points of a match, for example some goal replays: 1-6 s of slower frames.
+  - With 8 GB of video memory or less, the game can slow to 10-20 fps for 2-5 s after a scene change, with single
+    stops of up to about 2 s. **Use recommended settings** helps: in two test matches it cut the stop time by about half
+    or more, and no stop was longer than 0.8 s (tested with an imitation of an 8 GB card, once with 16 GB of RAM).
   - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds
     its shaders. The next time it is smooth.
   - A dark second at some scene cuts (old). The broken intro picture of v0.40 was not seen in 97 test runs.
