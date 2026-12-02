@@ -62,6 +62,12 @@ constexpr int                       RecycledImagesPerCall = 4;
 // Cards with little video memory keep less (SmallVideoMemory, CreateAllocator).
 uint64_t g_recycled_bytes_max = 768ull * 1024 * 1024;
 
+// KYTY_DBG_VRAM_RESERVE_HIDE=1 (tests only, with KYTY_DBG_VRAM_RESERVE_MB): the held test block is taken out of the
+// card size, the budget and the usage that the emulator sees. The cleaners' limits, the block sizes and the free thread
+// then act as on a card that has only the rest. Without it the cleaners count the block as game memory and clean harder
+// than on a real small card. 0 when off: the subtractions below change nothing.
+uint64_t g_hidden_vram = 0;
+
 std::mutex                 g_recycled_mutex;
 std::vector<RecycledImage> g_recycled;
 uint64_t                   g_recycled_bytes = 0;
@@ -260,6 +266,8 @@ bool FreeLater(VmaAllocator allocator) {
 			budget  = budgets[i].budget;
 		}
 	}
+	usage -= std::min(usage, g_hidden_vram);
+	budget -= std::min(budget, g_hidden_vram);
 	return usage < budget / 100 * 85;
 }
 
@@ -352,11 +360,12 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 // KYTY_DBG_VRAM_RESERVE_MB=N (tests only, vramPolicy.h): hold N MB of video memory for the whole run, in 512 MiB
 // blocks at the highest priority (when memory priority is on), so a 16 GB card behaves like a smaller one. The blocks
 // are never freed; process exit returns them.
-[[gnu::noinline]] void ReserveDebugVram(VkDevice device, const vk::PhysicalDeviceMemoryProperties& properties) noexcept {
+// Returns the bytes held.
+[[gnu::noinline]] uint64_t ReserveDebugVram(VkDevice device, const vk::PhysicalDeviceMemoryProperties& properties) noexcept {
 	const char* env = std::getenv("KYTY_DBG_VRAM_RESERVE_MB");
 	const long long reserve_mb = env != nullptr ? std::atoll(env) : 0;
 	if (reserve_mb <= 0) {
-		return;
+		return 0;
 	}
 	uint32_t type_index = UINT32_MAX;
 	for (uint32_t type = 0; type < properties.memoryTypeCount; type++) {
@@ -368,7 +377,7 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	}
 	if (type_index == UINT32_MAX) {
 		std::printf("NHL27VRAM: debug reserve skipped, no video-memory type\n");
-		return;
+		return 0;
 	}
 	constexpr uint64_t Block    = 512ull * 1024 * 1024;
 	const uint64_t     wanted   = static_cast<uint64_t>(reserve_mb) * 1024 * 1024;
@@ -396,6 +405,7 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	            type_index, result == VK_SUCCESS ? "" : ", stopped: ",
 	            result == VK_SUCCESS ? "" : vk::to_string(static_cast<vk::Result>(result)).c_str());
 	std::fflush(stdout);
+	return held;
 }
 
 // Megabytes from an environment variable, or the default.
@@ -461,7 +471,11 @@ bool GraphicContext::CreateAllocator() {
 	// Cards with up to 9 GiB: smaller blocks (less unused space in half-filled ones) and fewer kept images.
 	// KYTY_VMA_BLOCK_MB and KYTY_RECYCLE_MB override.
 	constexpr uint64_t MiB   = 1024 * 1024;
-	const uint64_t     video = VideoMemorySize(physical_device_memory_properties);
+	const char*        hide  = std::getenv("KYTY_DBG_VRAM_RESERVE_HIDE");
+	const uint64_t     hidden =
+	    hide != nullptr && std::atoi(hide) == 1 ? MegabytesFromEnv("KYTY_DBG_VRAM_RESERVE_MB", 0) : 0;
+	const uint64_t     card  = VideoMemorySize(physical_device_memory_properties);
+	const uint64_t     video = card - std::min(card, hidden);
 	const bool         small = video != 0 && video <= 9ull * 1024 * MiB;
 	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", small ? 64 * MiB : 0);
 	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", small ? 256 * MiB : g_recycled_bytes_max);
@@ -479,7 +493,14 @@ bool GraphicContext::CreateAllocator() {
 		LOGF("vmaCreateAllocator failed: %s\n", vk::to_string(result).c_str());
 		return false;
 	}
-	ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	const uint64_t held = ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	if (hidden != 0) {
+		g_hidden_vram = held;
+		std::printf("NHL27VRAM: debug reserve hidden: the emulator sees a %llu MB card, budget and usage without the "
+		            "%llu MB block\n",
+		            static_cast<unsigned long long>(video / MiB), static_cast<unsigned long long>(held / MiB));
+		std::fflush(stdout);
+	}
 	return true;
 }
 
@@ -584,7 +605,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 			usage += budgets[heap].usage;
 		}
 	}
-	return usage;
+	return usage - std::min(usage, g_hidden_vram);
 }
 
 // KYTY_GC_SMALL_CARD=1 (test, off by default): the cleaners' limits follow the budget of the operating system in each
@@ -608,6 +629,7 @@ bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) c
 			budget += budgets[heap].budget;
 		}
 	}
+	budget -= std::min(budget, g_hidden_vram);
 	constexpr uint64_t MiB = 1024ull * 1024;
 	critical               = std::max(budget, 2688 * MiB) - 640 * MiB;
 	pressure               = std::max(budget, 2688 * MiB) - 1280 * MiB;
@@ -655,6 +677,9 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 			usage += CanReportMemoryUsage() ? budgets[heap].usage : 0;
 		}
 	}
+	budget -= std::min(budget, g_hidden_vram);
+	local -= std::min(local, g_hidden_vram);
+	usage -= std::min(usage, g_hidden_vram);
 	if (discrete) {
 		return budget - std::min<uint64_t>(budget / 8, 1024ull * 1024 * 1024);
 	}

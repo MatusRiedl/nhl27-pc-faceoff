@@ -241,6 +241,26 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 		m_critical_gc_memory = static_cast<uint64_t>(
 		    std::max<int64_t>(std::min(budget - 2 * threshold / 10, budget - GiB / 2), 3 * GiB));
 		m_trigger_gc_memory = static_cast<uint64_t>(std::max<int64_t>((budget - threshold) / 2, 0));
+		// KYTY_GC_PRESSURE_MARGIN_MB / KYTY_GC_CRITICAL_MARGIN_MB (tests): the limit is that far below the budget, when
+		// this is higher than the default. On an 8 GB card the defaults are 0.6 and 0.2 of the budget below it (about
+		// 2.4 and 4.8 GB), and the game uses about 5-6 GB in a match, so the cleaner stays in its hardest mode and
+		// reads GPU-written tiled images back.
+		const auto margin_limit = [&](const char* name, uint64_t current) {
+			const char*     env = std::getenv(name);
+			const long long mb  = env != nullptr ? std::atoll(env) : 0;
+			if (mb <= 0) {
+				return current;
+			}
+			const int64_t limit = budget - static_cast<int64_t>(mb) * 1024 * 1024;
+			return std::max<uint64_t>(current, static_cast<uint64_t>(std::max<int64_t>(limit, 0)));
+		};
+		m_pressure_gc_memory = margin_limit("KYTY_GC_PRESSURE_MARGIN_MB", m_pressure_gc_memory);
+		m_critical_gc_memory = margin_limit("KYTY_GC_CRITICAL_MARGIN_MB", m_critical_gc_memory);
+		std::printf("NHL27GCLIMIT: budget %lld MB, trigger %llu MB, pressure %llu MB, critical %llu MB\n",
+		            static_cast<long long>(budget >> 20), static_cast<unsigned long long>(m_trigger_gc_memory >> 20u),
+		            static_cast<unsigned long long>(m_pressure_gc_memory >> 20u),
+		            static_cast<unsigned long long>(m_critical_gc_memory >> 20u));
+		std::fflush(stdout);
 	}
 }
 
