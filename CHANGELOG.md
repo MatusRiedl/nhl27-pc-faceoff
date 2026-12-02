@@ -39,7 +39,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🎛️ **Frame generation turns on again** (after a menu or a cutscene): the swapchain (the pictures that go to the screen) is
   not rebuilt any more. The rebuilds that stay (the first turn-on, a new window size) now wait for frame generation's
   own work too; before, they did not. One player lost the graphics card at such a moment (the cause is not proven). Tested
-  with a small test program on an RTX 5080, not run in the game.
+  in the game on an RTX 5080: about 50 turn-ons in a match, with and without a rebuild, and the card was not lost. Not
+  tested on the player's card.
 - 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now lists the last work of the card. Before, this part of
   the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
 - 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
