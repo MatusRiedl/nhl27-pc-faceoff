@@ -7,7 +7,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files
   gives the same end as the reports from players. Faceoff checks the folder before you play and names each missing or
   wrong-size file. A folder with packed game files (`ampr_zstd.index`) gets a clear text too. Play stays possible. When
-  the game ends itself, the log says so and lists the last files that it could not open.
+  the game ends itself, the log says so and lists the last files that it could not open. When you pick the folder
+  around the game folder, Faceoff names the folder in it to pick.
 - ⚡ **Weaker PCs.**
   - **Graphics tab → Use recommended settings:** settings for your card and its video memory, for example 1080p,
     DLSS or FSR Performance and frame generation off on an 8 GB card. Cards with more memory get them too when the last
@@ -54,7 +55,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when the PC has
   16 GB of RAM or less, when only one memory stick is in use, or when DLSS 5 is on with 8 GB of video memory or 16 GB of
   RAM.
-- 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Full online matches are not tested.
+- 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
   Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
   EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
   Online needs NHL 27 01.003.001; with another version Play starts offline and says why. Guide: `docs/online.md` in the source.
@@ -75,8 +76,9 @@ Newest first. Download: [the release page](../../releases/latest).
     the first turn-on of frame generation until you close the game (before: only while it was on).
   - Short heavy moments at a few points of a match, for example some goal replays: 1-6 s of slower frames.
   - With 8 GB of video memory or less, the game can slow to 10-20 fps for 2-5 s after a scene change, with single
-    stops of up to about 2 s. **Use recommended settings** helps: in two test matches it cut the stop time by about half
-    or more, and no stop was longer than 0.8 s (tested with an imitation of an 8 GB card, once with 16 GB of RAM).
+    stops of up to about 2 s. **Use recommended settings** helps: in three test matches the stops added up to 12-14 s
+    and none was longer than 0.8 s. With the default settings: 22 s, the longest 1.3 s (32 s with 16 GB of RAM).
+    Tested with an imitation of an 8 GB card, with FSR 2 and with DLSS.
   - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds
     its shaders. The next time it is smooth.
   - A dark second at some scene cuts (old). The broken intro picture of v0.40 was not seen in 97 test runs.

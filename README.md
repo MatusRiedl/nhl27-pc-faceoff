@@ -37,7 +37,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   any RTX card), sharpening, and an Advanced section. **Use recommended settings** picks settings for a card with 8 GB
   or less. Trophy pop-ups on the Play tab.
 - 📁 **Game folder check.** Faceoff names the missing or wrong-size files in your game folder before you play.
-- 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Full online matches are not tested.
+- 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
   [How to play online](docs/online.md).
 - 🔄 **Updates itself.** Faceoff checks for a new release at every start and every 30 minutes, then installs it and restarts by itself.
 - 🔒 **Your saves stay put.** Saves, trophies and the shader cache live next to `Faceoff.exe`, shared by every build.
@@ -87,8 +87,8 @@ Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not b
 
 - **Short heavy moments** at a few points of a match, for example some goal replays: 1-6 s of slower frames.
 - **Cards with 8 GB or less:** the game can slow to 10-20 fps for 2-5 s after a scene change, with single stops of up
-  to about 2 s. **Use recommended settings** helps: in two test matches it cut the stop time by about half or more
-  (tested with an imitation of an 8 GB card, once with 16 GB of RAM).
+  to about 2 s. **Use recommended settings** helps: in three test matches the stops added up to 12-14 s, against 22 s
+  with the default settings (tested with an imitation of an 8 GB card).
 - **Stutter** when a cutscene cuts to the next one, and when play starts.
 - **Shadows** can look blocky in places.
 - **Rare crashes:** inside the NVIDIA driver while compiling a shader on a fresh cache, while creating a Be a Pro
