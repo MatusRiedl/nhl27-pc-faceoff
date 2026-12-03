@@ -1,6 +1,8 @@
 #ifndef KYTY_COMMON_HITCH_WHY_H_
 #define KYTY_COMMON_HITCH_WHY_H_
 
+#include "common/hopTrace.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -21,6 +23,9 @@
 // requests of the game inside the frame, d_idle / c_idle = how long the draw thread and the
 // command thread waited for work, d_slot = how long the draw thread waited for a resolve thread,
 // d_rest = draw-thread time nothing else covers (the draws themselves).
+// pres, acq, qlock, qsub = the longest vkQueuePresentKHR, vkAcquireNextImageKHR, wait of a submit for
+// the queue lock and vkQueueSubmit that ended in the frame (common/hopTrace.h); in NHL27WHYSUM the
+// longest of the window. ab = KYTY_URGENT_DIRECT=ab: 1 while the direct wake is on.
 // A cause reads self+wait+hop/count/max in ms: its own work, its waits for the GPU or the
 // scheduler, its waits for a command on the draw thread (on the draw thread itself: the command's
 // own run time), how many, and the longest one in full.
@@ -258,8 +263,11 @@ inline void AddIdle(Role role, uint64_t ns) noexcept {
 
 class IdleScope final {
 public:
-	explicit IdleScope(Role role) noexcept: m_start(Enabled() ? NowNs() : 0), m_role(role) {}
+	explicit IdleScope(Role role) noexcept: m_start(Enabled() ? NowNs() : 0), m_role(role) {
+		HopTrace::g_exec_idle_since.store(m_start, std::memory_order_relaxed);
+	}
 	~IdleScope() {
+		HopTrace::g_exec_idle_since.store(0, std::memory_order_relaxed);
 		if (m_start != 0) {
 			AddIdle(m_role, NowNs() - m_start);
 		}
@@ -354,6 +362,7 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 		double   idle[Detail::Roles];
 		double   slot, dt, start_s;
 		double   cpu_draw, cpu_cp, cycles_per_us;
+		double   pres, acq, lock, sub; // longest in the window, ms
 		uint64_t start_ns;
 		int      frames, slow, cpu_frames;
 		bool     open;
@@ -402,6 +411,15 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 	seen_slot              = slot_ns;
 	const uint64_t flip_gap =
 	    Detail::g_flip_gap_ns.load(std::memory_order_relaxed) != 0 ? Detail::g_flip_gap_ns.exchange(0, std::memory_order_relaxed) : 0;
+	// Longest since the last frame: the present call, the acquire call, a submit's wait for the queue lock, a submit.
+	const double   pres_ms = ms(HopTrace::g_present_max.exchange(0, std::memory_order_relaxed));
+	const double   acq_ms  = ms(HopTrace::g_acquire_max.exchange(0, std::memory_order_relaxed));
+	const double   lock_ms = ms(HopTrace::g_lock_max.exchange(0, std::memory_order_relaxed));
+	const double   sub_ms  = ms(HopTrace::g_submit_max.exchange(0, std::memory_order_relaxed));
+	window.pres            = pres_ms > window.pres ? pres_ms : window.pres;
+	window.acq             = acq_ms > window.acq ? acq_ms : window.acq;
+	window.lock            = lock_ms > window.lock ? lock_ms : window.lock;
+	window.sub             = sub_ms > window.sub ? sub_ms : window.sub;
 	const int      rate    = Detail::g_rate.load(std::memory_order_relaxed);
 	const uint64_t changed = Detail::g_rate_change_ns.load(std::memory_order_relaxed);
 	const bool     slow    = dt_ms > (rate == 0 ? 22.0 : 40.0);
@@ -428,6 +446,8 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 		const double draw_idle = idle_ms[draw] < dt_ms ? idle_ms[draw] : dt_ms;
 		const double cp_idle   = idle_ms[cp] < dt_ms ? idle_ms[cp] : dt_ms;
 		const double rest      = dt_ms - draw_idle - slot_ms - spans_ms[draw];
+		HopTrace::g_slow_frame_ns.store(static_cast<uint64_t>(dt_ms * 1e6), std::memory_order_relaxed);
+		HopTrace::g_slow_frame_end.store(now_ns, std::memory_order_release);
 		Detail::Append(text, sizeof(text), used, "NHL27HITCHWHY t=%.2f dt=%.1fms rate=%d", t_s, dt_ms, rate);
 		if (changed != 0) {
 			const double since = ms(now_ns - changed);
@@ -442,6 +462,10 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 			if (cpu_cp >= 0.0) {
 				Detail::Append(text, sizeof(text), used, " c_cpu=%.1f", cpu_cp);
 			}
+		}
+		Detail::Append(text, sizeof(text), used, " pres=%.1f acq=%.1f qlock=%.1f qsub=%.1f", pres_ms, acq_ms, lock_ms, sub_ms);
+		if (HopTrace::DirectMode() == HopTrace::Direct::Ab) {
+			Detail::Append(text, sizeof(text), used, " ab=%d", HopTrace::DirectNow(now_ns) ? 1 : 0);
 		}
 		Detail::AppendCauses(text, sizeof(text), used, lines, 0.1);
 		Detail::Print(text, sizeof(text), used);
@@ -461,6 +485,8 @@ inline void Frame(double t_s, double dt_ms) noexcept {
 		               "c_rest=%.0f",
 		               t_s, t_s - window.start_s, window.frames, window.slow, rate, changed >= window.start_ns ? 1 : 0, window.dt,
 		               window.idle[draw], window.slot, draw_rest > 0.0 ? draw_rest : 0.0, window.idle[cp], cp_rest > 0.0 ? cp_rest : 0.0);
+		Detail::Append(text, sizeof(text), used, " pres=%.1f acq=%.1f qlock=%.1f qsub=%.1f", window.pres, window.acq, window.lock,
+		               window.sub);
 		// Only a window measured in full: a partial sum would read as time off the CPU.
 		if (window.cpu_frames == window.frames) {
 			Detail::Append(text, sizeof(text), used, " d_cpu=%.0f", window.cpu_draw);

@@ -11,6 +11,7 @@
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
+#include "graphics/host_gpu/renderer/cache/pageHeat.h"
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
@@ -48,12 +49,14 @@ void WriteFreezeState(char* text, size_t size) noexcept {
 [[gnu::noinline]] void SetFreezeStateSource(MasterSemaphore* semaphore) noexcept {
 	if (semaphore == nullptr) {
 		// Waits out a state read the watchdog is doing now, so the scheduler can go after this.
+		Common::FreezeDump::SetPollProvider(nullptr);
 		Common::FreezeDump::SetStateProvider(nullptr);
 		g_freeze_semaphore.store(nullptr, std::memory_order_release);
 		return;
 	}
 	g_freeze_semaphore.store(semaphore, std::memory_order_release);
 	Common::FreezeDump::SetStateProvider(&WriteFreezeState);
+	Common::FreezeDump::SetPollProvider(&CommandScheduler::PollGpuProgress);
 }
 
 } // namespace
@@ -206,9 +209,14 @@ bool RenderContext::HandleFault(PageFaultAccess access, uint64_t fault_vaddr) no
 			const uint64_t window = Common::Experiments::Enabled(Common::Experiments::WideFaultWindows)
 			                            ? wide_window
 			                            : std::min<uint64_t>(wide_window, 4 * TRACKER_PAGE_SIZE);
-			const uint64_t begin = fault_vaddr & ~(window - 1);
+			uint64_t begin = fault_vaddr & ~(window - 1);
 			if (window > TRACKER_PAGE_SIZE && IsMapped(begin, window)) {
-				const uint64_t marked = m_buffer_cache.MarkCpuDirtyAhead(begin, window);
+				uint64_t size = window;
+				if (PageHeat::Enabled()) {
+					PageHeat::Touch(fault_vaddr);
+					PageHeat::Trim(fault_vaddr, begin, size);
+				}
+				const uint64_t marked = m_buffer_cache.MarkCpuDirtyAhead(begin, size);
 				if (marked != 0) {
 					FrameBreakdown::Add(FrameBreakdown::g_counters.port_fault_windows);
 					FrameBreakdown::Add(FrameBreakdown::g_counters.port_fault_pages, marked);

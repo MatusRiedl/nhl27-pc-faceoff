@@ -2021,6 +2021,7 @@ int KYTY_SYSV_ABI SocketClose(int s) {
 		return NET_ERROR_EBADF;
 	}
 	RemoveSocketFromEpolls(s);
+	CrossCreaseOnline::TraceClosed(s);
 
 	bool close_transport = slot.transport.use_count() == 1;
 #if defined(_WIN32)
@@ -2219,6 +2220,7 @@ int KYTY_SYSV_ABI Connect(int s, const void* addr, uint32_t addrlen) {
 		target.sin_port = htons(CrossCreaseOnline::RemapPort(target_ip, ntohs(target.sin_port)));
 	}
 	CrossCreaseOnline::TraceSockaddr("connect", s, &host_addr);
+	CrossCreaseOnline::TraceConnected(s);
 	if (const uint32_t local = CrossCreaseOnline::LocalAddress();
 	    local != 0 && host_addr.ss_family == AF_INET) {
 		const auto& target   = reinterpret_cast<const sockaddr_in&>(host_addr);
@@ -2575,6 +2577,12 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	int64_t result = 0;
 	if (addr == nullptr) {
 		result = ::send(socket, static_cast<const char*>(buf), host_len, host_flags);
+		if (result < 0) {
+			const int failed = SetHostSocketError();
+			CrossCreaseOnline::TraceIo(true, s, nullptr, -1, *Posix::GetErrorAddr(), false);
+			return failed;
+		}
+		CrossCreaseOnline::TraceIo(true, s, buf, result, 0, false);
 	} else {
 		sockaddr_storage host_addr {};
 		SocketLength     host_addrlen = 0;
@@ -2731,6 +2739,10 @@ int64_t KYTY_SYSV_ABI Recvfrom(int s, void* buf, uint64_t len, int flags, void* 
 		}
 		result = ReceiveStream(*state.transport, static_cast<char*>(buf), host_len, host_flags,
 		                       (flags & 0x80) != 0);
+		if (CrossCreaseOnline::Enabled()) {
+			CrossCreaseOnline::TraceIo(false, s, buf, result, result < 0 ? *Posix::GetErrorAddr() : 0,
+			                           (host_flags & MSG_PEEK) != 0 || len == 0);
+		}
 		if (result < 0) {
 			return result;
 		}

@@ -657,6 +657,7 @@ struct DlssBridge::Impl {
 	}
 
 	void Shutdown() {
+		SubmitNotes::Forget(SubmitNotes::g_dlss);
 		Release();
 		if (params != nullptr) {
 			NVSDK_NGX_VULKAN_DestroyParameters(params);

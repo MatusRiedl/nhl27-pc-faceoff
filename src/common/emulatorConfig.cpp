@@ -259,13 +259,30 @@ void ConfigureGpuStageThread(GpuStageThread stage) {
 	if (high_priority) {
 		Common::Thread::RaiseCurrentPriority();
 	}
-	Common::Thread::PinCurrent(cpus[static_cast<uint32_t>(stage)]);
+	// Where a stage may run (KYTY_GPU_THREAD_PIN):
+	// core:  (default) the CPUs of one physical core. A stage leaves a CPU that another program holds, and no stage comes to the
+	//        core of another one.
+	// hard:  one CPU, as every build before v0.50. A thread of a higher priority on that CPU stopped the whole pipeline: frames
+	//        of 50 ms.
+	// ideal: any CPU, its own is a wish. On 6 cores the stages then share cores with other threads (51 fps, not 60), and they can
+	//        come to the slow cores of a hybrid CPU or to a core with another L3.
+	// The stages must never share CPUs: with the same few CPUs for all of them they blocked each other (13 fps).
+	static const std::string_view pin = [] {
+		const char* value = std::getenv("KYTY_GPU_THREAD_PIN");
+		return std::string_view(value == nullptr ? "core" : value);
+	}();
+	const auto cpu     = cpus[static_cast<uint32_t>(stage)];
+	uint64_t   allowed = 0;
+	if (cpu >= 0 && cpu < 64 && pin != "ideal") {
+		allowed = (uint64_t {1} << static_cast<uint32_t>(cpu)) | (pin == "core" ? Common::Thread::GetCpuTopology().core_mask[cpu] : 0);
+	}
+	Common::Thread::PinCurrent(cpu, allowed);
 	// For profilers that sample one thread (KytyPS5-tools/prof-stage.sh): which OS thread runs
 	// which stage.
 	static constexpr const char* Names[] = {"command-processor", "execution", "recording", "resolve",
 	                                        "host-copy", "dispatch-resolve", "draw-resolve"};
-	std::printf("NHL27STAGE: %s tid=%s cpu=%d\n", Names[static_cast<uint32_t>(stage)],
-	            Common::Thread::GetThreadId().c_str(), cpus[static_cast<uint32_t>(stage)]);
+	std::printf("NHL27STAGE: %s tid=%s cpu=%d pin=%.*s\n", Names[static_cast<uint32_t>(stage)],
+	            Common::Thread::GetThreadId().c_str(), cpu, static_cast<int>(pin.size()), pin.data());
 	std::fflush(stdout);
 }
 

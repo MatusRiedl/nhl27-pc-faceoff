@@ -3,6 +3,7 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
+#include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/processExit.h"
@@ -22,6 +23,7 @@
 #include "libs/agc.h"
 #include "libs/audio.h"
 #include "libs/controller.h"
+#include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
 #include "loader/additionalContent.h"
@@ -109,6 +111,8 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 		    flexible_memory_size != 0) {
 			Libs::LibKernel::Memory::SetFlexibleMemorySize(flexible_memory_size);
 		}
+	} else {
+		Common::FailedFiles::Record("start", "sce_sys/param.json", Libs::LibKernel::KERNEL_ERROR_ENOENT);
 	}
 	if (cfg.splash_enabled) {
 		Libs::Graphics::InitializeSplashScreen(param_json.parent_path());

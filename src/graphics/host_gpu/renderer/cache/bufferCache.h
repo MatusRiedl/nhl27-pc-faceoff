@@ -229,7 +229,7 @@ public:
 		EXIT("BufferCache: invalid utility-buffer usage\n");
 	}
 	[[nodiscard]] const Buffer* GetGdsBuffer() const noexcept { return &m_gds_buffer; }
-	[[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept { return &m_bda_pagetable_buffer; }
+	[[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept { return m_bda_pagetable_buffer.get(); }
 	[[nodiscard]] Buffer* GetFaultBuffer() noexcept { return m_fault_manager.GetFaultBuffer(); }
 	// KYTY_BUFFER_FAST: ObtainBuffer for plain reads, reusing the previous (buffer, offset) while the
 	// registration generation is unchanged and the range is not CPU-modified. Other requests
@@ -263,7 +263,7 @@ public:
 	}
 	// Copies guest memory into coherent mapped memory (the stream buffer, staging), possibly on the
 	// host copy thread (see CommandScheduler::HostCopies()).
-	void StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size);
+	void StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t size, bool learn = false);
 	void FillBuffer(uint64_t vaddr, uint64_t size, uint32_t value, bool is_gds);
 	// FillBuffer's metadata clear: TextureCache::ClearMetaCovered(vaddr, size). It is defined in textureCache.cpp, not
 	// in bufferCache.cpp, so that FillBuffer keeps its PGO profile: LLVM's call-site splitting copies FillBuffer's
@@ -402,6 +402,7 @@ private:
 	void AsyncReadWait(uint64_t async_tick);
 	void PerfMaybePrint();
 	void TouchBuffer(const Buffer& buffer);
+	void GrowBdaTable(uint64_t end);
 	[[nodiscard]] OverlapResult ResolveOverlaps(uint64_t vaddr, uint64_t size);
 	void JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumulate_stream_score);
 	[[nodiscard]] BufferId CreateBuffer(uint64_t vaddr, uint64_t size);
@@ -412,6 +413,18 @@ private:
 	void DeleteBuffer(BufferId id);
 	[[nodiscard]] bool SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t size,
 	                                     bool is_written, Common::SlotId image);
+	// Uploads of one synchronization of many ranges, recorded together: one barrier before all copies
+	// and one after them, not two for each buffer.
+	struct UploadBatchItem {
+		vk::Buffer source;
+		vk::Buffer target;
+		uint32_t   first = 0;
+		uint32_t   count = 0;
+	};
+	[[nodiscard]] bool AddToUploadBatch(const Buffer& buffer, vk::Buffer source,
+	                                    std::span<const vk::BufferCopy> copies, uint64_t total_size);
+	void               FlushUploadBatch();
+
 	[[nodiscard]] vk::Buffer UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> copies,
 	                                      uint64_t total_size);
 	// Downloads the image `id` (looked up once by ObtainBuffer) into `buffer`.
@@ -440,7 +453,7 @@ private:
 	CommandScheduler&                                 m_scheduler;
 	FaultManager                                      m_fault_manager;
 	Buffer                                            m_gds_buffer;
-	Buffer                                            m_bda_pagetable_buffer;
+	std::unique_ptr<Buffer>                           m_bda_pagetable_buffer;
 	Common::SlotVector<Buffer>                        m_slot_buffers;
 	Common::LeastRecentlyUsedCache<BufferId, uint64_t> m_lru_cache;
 	BufferMap                                         m_buffers;
@@ -468,6 +481,10 @@ private:
 	MemoryTracker                                     m_memory_tracker;
 	uint64_t                                           m_gpu_write_generation = 0;
 	StreamBuffer                                      m_staging_buffer;
+	std::vector<UploadBatchItem>                      m_upload_batch;
+	std::vector<vk::BufferCopy>                       m_upload_batch_copies;
+	uint64_t                                          m_upload_batch_bytes = 0;
+	bool                                              m_upload_batching    = false;
 	StreamBuffer                                      m_stream_buffer;
 	StreamBuffer                                      m_download_buffer;
 	// KYTY_READBACK_QUEUE: copies downloads on GraphicContext::readback_queue.

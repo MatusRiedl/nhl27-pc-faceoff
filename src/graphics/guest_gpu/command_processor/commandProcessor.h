@@ -165,6 +165,9 @@ public:
 	StuckWait m_stuck_wait;
 	// Command processor thread: see GuestGpu::TryReadProtectedForCp.
 	[[nodiscard]] bool TryReadProtected(const volatile void* address, void* out, uint64_t size);
+	// Command processor thread: waits until every operation emitted so far executed.
+	void WaitForEmitted();
+	void DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length);
 	template <typename T>
 	[[nodiscard]] T ReadDecisionValue(const volatile void* address) {
 		T value {};

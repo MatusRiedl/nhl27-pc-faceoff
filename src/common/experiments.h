@@ -194,6 +194,29 @@ namespace Common::Sampler {
 // absolute; for the exe (fixed base 0x140000000) resolve them with the linker map.
 void RegisterCurrentThread(const char* name) noexcept;
 
+// Diagnostics: KYTY_HOP_STACKS=1 also registers the threads above (without sampling them), and a long
+// wait for the draw thread (NHL27HOP) prints where each of them stands and what CPU time it got.
+[[nodiscard]] bool HopStacksEnabled() noexcept;
+
+// Where the registered threads stand now. The caller must not be one of them.
+struct StageStack {
+	static constexpr int MaxDepth = 10;
+	const char*          name     = nullptr;
+	uint64_t             cycles   = 0; // QueryThreadCycleTime
+	int                  priority = 0;
+	int                  depth    = 0;
+	uint64_t             functions[MaxDepth] {};
+};
+constexpr int MaxStageStacks = 12;
+// The number of stacks taken (0 when off).
+int  TakeStageStacks(StageStack* out) noexcept;
+// The kernel's state of each registered thread now, and who else in the system runs or is ready with
+// priority 10 or higher (that is what can keep a pipeline thread off its CPU), as text. Takes a few ms.
+// 0 = off or failed.
+int  TakeThreadStates(char* text, size_t size) noexcept;
+// NHL27HOPSTACK lines: `second` was taken `ms` after `first`; both hold `count` entries.
+void PrintStageStacks(const StageStack* first, const StageStack* second, int count, double ms) noexcept;
+
 } // namespace Common::Sampler
 
 #endif // EMULATOR_SRC_COMMON_EXPERIMENTS_H_

@@ -40,6 +40,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/renderDraw.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
+#include "graphics/host_gpu/renderer/submitNotes.h"
 #include "graphics/host_gpu/renderer/sync.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/renderDoc.h"
@@ -2469,6 +2470,54 @@ public:
             scheduler.CurrentTick() == first_tick + 1 &&
                 scheduler.IsFree(first_tick) && completed == 0,
             "timeline wait released a resource in the middle of an operation");
+    // The freeze watchdog's poll (NHL27STALL) reads how far both schedulers are.
+    char progress[512] = "";
+    CommandScheduler::PollGpuProgress(nullptr, 0);
+    CommandScheduler::PollGpuProgress(progress, sizeof(progress));
+    const auto expected = " present_next=" + std::to_string(first_tick + 1) +
+                          " present_submitted=" + std::to_string(first_tick) +
+                          " present_done=" + std::to_string(first_tick);
+    Require("SchedulerTimeline", "progress poll",
+            std::strstr(progress, " render_next=") != nullptr &&
+                std::strstr(progress, expected.c_str()) != nullptr,
+            progress);
+    char cut[24] = "";
+    CommandScheduler::PollGpuProgress(cut, sizeof(cut));
+    Require("SchedulerTimeline", "progress poll with a short text",
+            std::strlen(cut) < sizeof(cut), "the text was not cut");
+    CommandScheduler::PrintFreezeSubmits();
+    {
+      // It runs on its own thread: schedulers come and go meanwhile, a bridge forgets its semaphore.
+      std::atomic<bool> stop = false;
+      std::atomic<uint32_t> polls = 0;
+      std::thread poller([&] {
+        char text[512];
+        while (!stop.load()) {
+          CommandScheduler::PollGpuProgress(text, sizeof(text));
+          polls++;
+        }
+      });
+      const auto bits = reinterpret_cast<uint64_t>(static_cast<VkSemaphore>(
+          scheduler.GetMasterSemaphore().Handle()));
+      for (uint32_t i = 0; i < 200; i++) {
+        SubmitNotes::NoteExternal(SubmitNotes::g_xess, bits, i, i + 1);
+        {
+          CommandScheduler other(Renderer(), m_runtime_context);
+          other.Begin(registers, user_config, shaders);
+          other.FlushAndWait();
+        }
+        SubmitNotes::Forget(SubmitNotes::g_xess);
+      }
+      while (polls.load() < 100) {
+        std::this_thread::yield();
+      }
+      stop = true;
+      poller.join();
+      Require("SchedulerTimeline", "forgotten bridge",
+              SubmitNotes::g_xess.count.load() == 0 &&
+                  SubmitNotes::g_xess.semaphore.load() == 0,
+              "Forget left a bridge behind");
+    }
     scheduler.PopPendingOperations();
     Require("SchedulerTimeline", "first tick", completed == 1,
             "operation boundary did not release its deferred operation");
@@ -50968,7 +51017,7 @@ void CheckNativeIndexedPreparation(RenderContext& renderer) {
   data[8] = 12; data[9] = 23; data[10] = 7; data[11] = static_cast<uint32_t>(-99); data[12] = 88;
   data[13] = 3;
   scheduler.Current().Handle().updateBuffer(source.snapshot->Handle(), 0, sizeof(data), data.data());
-  NativeIndirectPrep prep(renderer.GetGraphics());
+  NativeIndirectPrep prep(renderer.GetGraphics(), scheduler);
   prep.Record(scheduler.Current(), source);
   vk::MemoryBarrier ready {};
   ready.srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferWrite;

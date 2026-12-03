@@ -8,6 +8,7 @@
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/experiments.h"
+#include "common/hopTrace.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
@@ -168,6 +169,8 @@ GuestGpu::GuestGpu(RenderContext& renderer)
 	if (m_pipelined) {
 		m_pending_writes = std::make_unique<GuestWrite[]>(PendingWriteCapacity);
 		m_gfx_cp->AttachPipeline(this);
+		(m_resolving ? m_resolved : m_operations)
+		    .SetIdleHook([](void* gpu) { static_cast<GuestGpu*>(gpu)->RunUrgentCommands(); }, this, &m_urgent_direct);
 		m_executor = std::jthread([this] { ExecutionThread(); });
 		if (m_resolving) {
 			m_dispatch_slots    = std::make_unique<GpuDispatchSlot[]>(DispatchSlotCount);
@@ -245,6 +248,8 @@ void GuestGpu::ProcessCommands() {
 		if (m_pipelined) {
 			// Host commands run on the execution thread, after the operations emitted so far.
 			m_gfx_cp->BdaBoundary(RenderContext::BdaBoundary::Other);
+			// Noted before the emit: code after it would be a block of its own (PGO).
+			Common::HopTrace::NoteTaken(NextSequence());
 			m_gfx_cp->EmitHostCommand(std::move(command));
 		} else {
 			FrameBreakdown::GpuBusyScope busy_scope(FrameBreakdown::GB_GPU_CMDS);
@@ -286,18 +291,129 @@ void GuestGpu::SendUrgentCommandSync(Common::UniqueFunction<void>&& command) {
 		return;
 	}
 	std::binary_semaphore done {0};
+	HopTimes              times;
+	times.sent   = Common::HopTrace::NowNs();
+	times.direct = Common::HopTrace::DirectNow(times.sent);
 	{
 		std::lock_guard lock(m_urgent_mutex);
-		m_urgent_commands.push_back([operation = std::move(command), &done]() mutable {
+		m_urgent_commands.push_back([operation = std::move(command), &done, &times]() mutable {
+			times.run = Common::HopTrace::NowNs();
 			operation();
+			times.ran = Common::HopTrace::NowNs();
 			done.release();
 		});
 		m_urgent_pending.fetch_add(1, std::memory_order_release);
+		m_urgent_direct.fetch_add(times.direct ? 1u : 0u, std::memory_order_seq_cst);
 	}
-	// A busy execution thread runs the command before its next operation; an idle one waits for
-	// operations, so queue one that runs it too.
-	SendCommand([this] { RunUrgentCommands(); });
+	RouteUrgent(times.direct);
+	WatchUrgent(done, times);
 	done.acquire();
+}
+
+// A busy execution thread runs the command before its next operation; an idle one waits for
+// operations, so queue one that runs it too. KYTY_URGENT_DIRECT: wake the idle one from here
+// instead, past the command processor and the resolve thread. The order is the busy one's: before
+// the operations the execution thread has not taken yet.
+void GuestGpu::RouteUrgent(bool direct) {
+	if (!direct) {
+		SendCommand([this] { RunUrgentCommands(); });
+		return;
+	}
+	{
+		// The command is in the list already: accepted here, the execution thread still runs it when
+		// it stops.
+		Common::LockGuard lock(m_queue_mutex);
+		EXIT_IF(!m_accepting);
+	}
+	(m_resolving ? m_resolved : m_operations).WakeConsumer();
+}
+
+// NHL27HOP: a wait of KYTY_HOP_TRACE_MS (20) or longer, at most 400 lines. All times in ms.
+//   taken = send until the command processor passed a command on (- = not before the print),
+//   run = send until the draw thread began the command, back = end of the command until this thread
+//   went on. "at 20.0" is the state when the limit passed (the real time): cp = the command processor's state (0 works,
+//   1 no work, 2 every queue waits, 3 waits for a write it decides on, 4 waits for the draw thread) and
+//   for how long; seq = the operation the command processor last made of a command / the resolve
+//   thread took / resolved / the draw thread finished; idle = the draw thread waits for that long; op =
+//   the call that holds the Vulkan queue lock (1 submit, 2 present, 3 readback) and for how long; acq =
+//   an acquire of a window image runs for that long; pending = commands the command processor has not
+//   taken; subs = game submissions queued (-1 = the queue lock was taken).
+void GuestGpu::WatchUrgent(std::binary_semaphore& done, const HopTimes& times) noexcept {
+	using namespace Common::HopTrace;
+	const auto limit = LimitMs();
+	if (limit == 0) {
+		return;
+	}
+	if (done.try_acquire_for(std::chrono::milliseconds(limit))) {
+		done.release(); // The caller acquires it.
+		return;
+	}
+	const auto now  = NowNs();
+	const auto ms   = [](uint64_t from, uint64_t to) { return to > from ? static_cast<double>(to - from) / 1e6 : 0.0; };
+	const auto age  = [&](uint64_t since) { return since != 0 ? ms(since, now) : 0.0; };
+	const auto cp   = g_cp_state.load(std::memory_order_relaxed);
+	const auto cp_t = age(g_cp_state_since.load(std::memory_order_relaxed));
+	const auto taken_seq = g_cp_taken_seq.load(std::memory_order_relaxed);
+	const auto taken_ns  = g_cp_taken_ns.load(std::memory_order_relaxed);
+	const auto res_in    = g_resolve_in.load(std::memory_order_relaxed);
+	const auto res_out   = g_resolve_out.load(std::memory_order_relaxed);
+	const auto executed  = m_executed.Load();
+	const auto idle      = age(g_exec_idle_since.load(std::memory_order_relaxed));
+	const auto op        = g_queue_op.load(std::memory_order_relaxed);
+	const auto op_t      = op != 0 ? age(g_queue_op_since.load(std::memory_order_relaxed)) : 0.0;
+	const auto acq       = age(g_acquire_since.load(std::memory_order_relaxed));
+	const auto pending   = m_pending_commands.load(std::memory_order_relaxed);
+	const auto urgent    = m_urgent_pending.load(std::memory_order_relaxed);
+	long       subs      = -1;
+	if (m_queue_mutex.TryLock()) {
+		subs = static_cast<long>(m_submission_count);
+		m_queue_mutex.Unlock();
+	}
+	// KYTY_HOP_STACKS: where each pipeline thread stands now and 8 ms later, and the CPU time it got between.
+	constexpr int               StackPrints = 24;
+	static std::atomic<int>     stack_prints {0};
+	Common::Sampler::StageStack stacks[2][Common::Sampler::MaxStageStacks];
+	int                         stack_count = 0;
+	double                      stack_ms    = 0.0;
+	char                        states[2048];
+	int                         states_used = 0;
+	if (Common::Sampler::HopStacksEnabled() && stack_prints.load(std::memory_order_relaxed) < StackPrints) {
+		states_used      = Common::Sampler::TakeThreadStates(states, sizeof(states));
+		const auto first = NowNs();
+		stack_count      = Common::Sampler::TakeStageStacks(stacks[0]);
+		if (done.try_acquire_for(std::chrono::milliseconds(8))) {
+			done.release();
+			stack_count = 0;
+		} else {
+			stack_ms    = ms(first, NowNs());
+			stack_count = std::min(stack_count, Common::Sampler::TakeStageStacks(stacks[1]));
+		}
+	}
+	done.acquire();
+	const auto end = NowNs();
+	done.release(); // The caller acquires it.
+	static std::atomic<uint32_t> lines {0};
+	if (lines.fetch_add(1, std::memory_order_relaxed) >= 400) {
+		return;
+	}
+	char taken[24] = "-";
+	if (taken_ns > times.sent) {
+		std::snprintf(taken, sizeof(taken), "%.1f", ms(times.sent, taken_ns));
+	}
+	std::printf("NHL27HOP total=%.1f taken=%s run=%.1f ran=%.1f back=%.1f direct=%d | at %.1f: cp=%u/%.1f seq=%llu/%llu/%llu/%llu "
+	            "idle=%.1f op=%u/%.1f acq=%.1f pending=%u urgent=%u subs=%ld thread=%llx\n",
+	            ms(times.sent, end), taken, ms(times.sent, times.run), ms(times.run, times.ran), ms(times.ran, end),
+	            times.direct ? 1 : 0, ms(times.sent, now), cp, cp_t,
+	            static_cast<unsigned long long>(taken_seq), static_cast<unsigned long long>(res_in),
+	            static_cast<unsigned long long>(res_out), static_cast<unsigned long long>(executed), idle, op, op_t, acq, pending,
+	            urgent, subs, static_cast<unsigned long long>(std::hash<std::thread::id> {}(std::this_thread::get_id())));
+	if (states_used != 0) {
+		std::printf("NHL27HOPTHR total=%.1f%s\n", ms(times.sent, end), states);
+	}
+	std::fflush(stdout);
+	if (stack_count != 0 && stack_prints.fetch_add(1, std::memory_order_relaxed) < StackPrints) {
+		Common::Sampler::PrintStageStacks(stacks[0], stacks[1], stack_count, stack_ms);
+	}
 }
 
 void GuestGpu::RunUrgentCommands() {
@@ -315,6 +431,7 @@ void GuestGpu::RunUrgentCommands() {
 		std::lock_guard lock(m_urgent_mutex);
 		commands.swap(m_urgent_commands);
 		m_urgent_pending.store(0, std::memory_order_relaxed);
+		m_urgent_direct.store(0, std::memory_order_relaxed);
 	}
 	for (auto& command: commands) {
 		command();
@@ -1013,6 +1130,8 @@ void GuestGpu::ExecutionThread() {
 			unnotified = 0;
 		}
 	}
+	// Commands sent straight to this thread (KYTY_URGENT_DIRECT) before the GPU stopped accepting them.
+	RunUrgentCommands();
 	m_executed.Notify();
 	g_gpu_thread = false;
 }
@@ -1037,6 +1156,8 @@ void GuestGpu::ResolveThread() {
 			}
 		}
 		if (StageStats::Enabled()) StageStats::g_resolve_working.store(true, std::memory_order_relaxed);
+		const auto sequence = operation->sequence;
+		Common::HopTrace::NoteResolveIn(sequence);
 		GuestReadLog::SetResolveBase(m_executed.Load());
 		if ((operation->kind == GpuOperationKind::DrawIndex ||
 		     operation->kind == GpuOperationKind::DrawAuto) &&
@@ -1090,6 +1211,7 @@ void GuestGpu::ResolveThread() {
 			    *operation->state.context, *operation->state.shaders, operation->processor->IsAsyncComputeQueue());
 		}
 		if (StageStats::Enabled()) StageStats::g_resolve_working.store(false, std::memory_order_relaxed);
+		Common::HopTrace::NoteResolveOut(sequence);
 		if (StageStats::Enabled() && !m_resolved.TryPush(*operation)) {
 			const auto start = std::chrono::steady_clock::now();
 			m_resolved.Push(std::move(*operation));
@@ -1618,6 +1740,42 @@ bool CommandProcessor::TryReadProtected(const volatile void* address, void* out,
 	       m_pipeline->TryReadProtectedForCp(reinterpret_cast<uint64_t>(address), out, size);
 }
 
+void CommandProcessor::WaitForEmitted() {
+	if (m_pipeline != nullptr) {
+		m_pipeline->WaitForExecution();
+	}
+}
+
+void CommandProcessor::DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length) {
+	text[0] = 0;
+	if (m_pipeline != nullptr) {
+		m_pipeline->DescribeGuestRange(address, size, text, length);
+	}
+}
+
+void GuestGpu::DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length) {
+	ForgetExecutedWrites();
+	uint32_t    overlaps = 0;
+	uint64_t    newest   = 0;
+	const char* kind     = "-";
+	for (size_t i = m_pending_count; i-- > 0;) {
+		const auto& write = m_pending_writes[(m_pending_first + i) % PendingWriteCapacity];
+		if (write.address < address + size && address < write.address + write.size) {
+			if (overlaps++ == 0) {
+				newest = write.sequence;
+				kind   = write.kind != nullptr ? write.kind : "?";
+			}
+		}
+	}
+	const auto last = PageWriteSeq::Last(address, size);
+	std::snprintf(text, length,
+	              "emitted=%llu executed=%llu pending=%zu overlap=%u/%s@%llu page_write=%lld dirty=%d protected=%d",
+	              static_cast<unsigned long long>(m_emitted), static_cast<unsigned long long>(m_executed.Load()),
+	              m_pending_count, overlaps, kind, static_cast<unsigned long long>(newest), static_cast<long long>(last),
+	              m_renderer.GetBufferCache().HasGpuDirtyBytesShared(address, size) ? 1 : 0,
+	              m_renderer.IsReadProtected(address, size) ? 1 : 0);
+}
+
 bool CommandProcessor::TryPeekGuest(const volatile void* addr, void* out, uint64_t size) {
 	if (!BufferCache::PerfNoSyncReadback() || !GuestGpu::IsGpuThread()) {
 		return false;
@@ -1872,9 +2030,6 @@ void CommandProcessor::DmaData(uint8_t engine, uint8_t dst_sel, uint8_t dst_cach
 	EXIT_NOT_IMPLEMENTED(wait_for_previous > 1);
 	EXIT_NOT_IMPLEMENTED(write_confirm > 1);
 	EXIT_NOT_IMPLEMENTED(block_engine > 1);
-	if (static_cast<uint32_t>(dst_address_or_offset) == 0x3022cu) {
-		return;
-	}
 	auto decode_gds = [](uint8_t selector, bool& is_gds) {
 		switch (selector) {
 			case 0:
@@ -2229,6 +2384,7 @@ void GuestGpu::ThreadRun(void* data) {
 			if (gpu->m_pipelined) {
 				// Stays processing until the command executed; see the idle wait above.
 				gpu->m_gfx_cp->BdaBoundary(RenderContext::BdaBoundary::Other);
+				Common::HopTrace::NoteTaken(gpu->NextSequence());
 				gpu->m_gfx_cp->EmitHostCommand(std::move(command));
 				continue;
 			}

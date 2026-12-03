@@ -1,10 +1,21 @@
-# Starts NHL 27 with the settings from cfgGlobal.json (and cfgPPSA34063.json if present), the way the
-# launcher does. Saves the game folder in game_path.txt. Log: play_log.txt, the run before it: play_log_previous.txt.
+# Fallback for Faceoff: starts NHL 27 with the build Faceoff last picked (builds\<id>, newest if none) and that
+# build's cfgGlobal.json. Saves and shader cache stay in this folder. Saves the game folder in game_path.txt. Log: play_log.txt, the run before it: play_log_previous.txt.
 param([string]$GamePath = "")
 
 $ErrorActionPreference = "Stop"
 $here  = $PSScriptRoot
-$exe   = Join-Path $here "kyty_emulator.exe"
+$build = $null
+$state = Join-Path $here "faceoff.json"
+if (Test-Path -LiteralPath $state) {
+	try { $build = (Get-Content -LiteralPath $state -Raw | ConvertFrom-Json).build } catch { }
+}
+if (-not $build -or -not (Test-Path -LiteralPath (Join-Path $here "builds\$build\kyty_emulator.exe"))) {
+	$build = (Get-ChildItem -LiteralPath (Join-Path $here "builds") -Directory |
+		Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "kyty_emulator.exe") } |
+		Sort-Object { [int]("0" + ($_.Name -replace '[^0-9]', '')) } | Select-Object -Last 1).Name
+}
+$buildDir = Join-Path $here "builds\$build"
+$exe   = Join-Path $buildDir "kyty_emulator.exe"
 $saved = Join-Path $here "game_path.txt"
 $log   = Join-Path $here "play_log.txt"
 
@@ -41,7 +52,7 @@ $screens = @{
 }
 $arguments = @("--game", "`"$GamePath`"")
 foreach ($name in "cfgGlobal.json", "cfgPPSA34063.json") {
-	$file = Join-Path $here $name
+	$file = Join-Path $buildDir $name
 	if (-not (Test-Path -LiteralPath $file)) {
 		continue
 	}
@@ -64,11 +75,13 @@ foreach ($name in "cfgGlobal.json", "cfgPPSA34063.json") {
 if (Test-Path -LiteralPath $log) {
 	Move-Item -LiteralPath $log -Destination (Join-Path $here "play_log_previous.txt") -Force
 }
-Write-Host "Starting NHL 27 from $GamePath"
+Write-Host "Starting NHL 27 ($build) from $GamePath"
 Write-Host "Keep this window open while you play. The log goes to play_log.txt."
 $process = Start-Process -FilePath $exe -ArgumentList ($arguments -join " ") -WorkingDirectory $here `
 	-RedirectStandardOutput $log -RedirectStandardError (Join-Path $here "play_log_errors.txt") `
 	-NoNewWindow -PassThru
+# Windows PowerShell keeps the exit code only when the handle is opened before the process ends.
+$null = $process.Handle
 $process.WaitForExit()
 if ($process.ExitCode -ne 0) {
 	Write-Host "The game stopped with code $($process.ExitCode). If it crashed, keep play_log.txt for the bug report."

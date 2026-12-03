@@ -2,6 +2,90 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.50.0
+
+- 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files
+  gives the same end as the reports from players. Faceoff checks the folder before you play and names each missing or
+  wrong-size file. A folder with packed game files (`ampr_zstd.index`) gets a clear text too. Play stays possible. When
+  the game ends itself, the log says so and lists the last files that it could not open. When you pick the folder
+  around the game folder, Faceoff names the folder in it to pick.
+- ⚡ **Weaker PCs.**
+  - **Graphics tab → Use recommended settings:** settings for your card and its video memory, for example 1080p,
+    DLSS or FSR Performance and frame generation off on an 8 GB card. Cards with more memory get them too when the last
+    run in play was under 50 frames a second. Nothing changes until you press it.
+  - **Output for 1080p screens:** the game draws its HUD and its last steps at 1080p, not at 4K. About 300 MB less
+    video memory.
+  - **Less data to the card:** memory pages that did not change are not sent again. In the test match 6 MB a frame go
+    to the card for this, before 15 MB.
+  - **Fewer full stops of the card:** about 200 small status values a frame no longer stop it. In the test match the
+    card works about 10 % less for the same picture and the draw thread about 8 % less.
+  - **Less video memory on every card:** a fixed table takes 64 MB now, before 768 MB. It grows when needed.
+  - **Cards with 8 GB or less:** the emulator takes video memory in smaller pieces and keeps less of it in reserve, and
+    there are fewer slow frames. Tested with an imitation of an 8 GB card on an RTX 5080, not on a real 8 GB card.
+- 🎞️ **Smoother.**
+  - **Rows of 50 ms frames on a busy PC:** the draw thread was tied to one logical processor. When another program used it,
+    the game waited. The thread can use both logical processors of its core now. Shown on the test PC with a program that
+    holds that processor; not yet checked on the PCs of the players who reported it. On a CPU with one thread per core
+    (no SMT or Hyper-Threading) this changes nothing.
+  - **A late frame is shown at once,** not one screen step later.
+  - **Scene cuts:** old pictures and buffers are freed beside the draw thread (up to 15 ms a time).
+  - **No more hitch every 5 minutes.** The GPU driver cache is saved in the background.
+- ☀️ **NHL Ones is not white any more.** The outdoor rinks were far too bright: the game measures the brightness of the
+  picture on the card, and the emulator never gave the result back to the game. Now it does.
+- 🏒 **The full-screen player card after a goal** was black with colour blocks in some matches: an old clear value hid the
+  picture. Fixed (thanks to the player who found the value).
+- 🥅 **Crash while choosing equipment** (goalie equipment, Create Be A Pro, editing players) when you go through the items
+  fast: the game let go of an item between two frames and stopped. Now the emulator waits for the next frame, and the game goes on. Tested with
+  the game's own code outside the game; a test in the menus is still open.
+- 🎛️ **Frame generation turns on again** (after a menu or a cutscene): the swapchain (the pictures that go to the screen) is
+  not rebuilt any more. The rebuilds that stay (the first turn-on, a new window size) now wait for frame generation's
+  own work too; before, they did not. One player lost the graphics card at such a moment (the cause is not proven). Tested
+  in the game on an RTX 5080: about 50 turn-ons in a match, with and without a rebuild, and the card was not lost. Not
+  tested on the player's card.
+- 🧾 **When the graphics card is lost** (`ErrorDeviceLost`), the log now lists the last work of the card. Before, this part of
+  the log was empty. Not seen on the test PC. If it happens to you, press **Make a report** and send the zip.
+- 🧰 **"Make a report"** in the Log window: one zip with the logs, the settings, the PC data, the last Windows errors and
+  the folder check. Names and paths are removed. Faceoff uploads nothing: you send the zip yourself.
+- 📦 **Set up from archive:** pick a zip, 7z or rar of your own game folder (split parts too). Faceoff unpacks it, checks the
+  size of every file and sets the game folder. A plain zip works without other programs; 7z and rar need 7-Zip. Console
+  packages (.pkg) are encrypted: Faceoff cannot unpack them and says so.
+- 🗜️ **Shrink game files:** Windows' own compression for the game folder (Fast or Smallest), with undo. The game reads the
+  files as before, with a little more processor work. In a sample of the game files: about 65 % smaller (Fast). Each file
+  is checked before and after. Needs an NTFS drive.
+- 🖥️ **This PC card:** graphics driver, video memory and memory sticks, with a hint when the driver is old, when the PC has
+  16 GB of RAM or less, when only one memory stick is in use, or when DLSS 5 is on with 8 GB of video memory or 16 GB of
+  RAM.
+- 🌐 **Multiplayer tab (ALPHA).** Online is back as a test through a community server. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
+  Make your online ID on that page, or take the ID file of an older folder with you: an old name works only with its own file.
+  EA's servers are never contacted: if the online settings are missing or broken, the emulator refuses each name.
+  Online needs NHL 27 01.003.001; with another version Play starts offline and says why. Guide: `docs/online.md` in the source.
+  Thanks to wololo-wololo (pull request 4) for the online work and the guide.
+- 🔄 **Updater:** a download that is cut off goes on by itself, and a first check that fails is repeated after a minute, not
+  after half an hour. When a check fails, Faceoff shows it at the lower right and writes the reason into `update_log.txt`. The
+  restart waits for "Set up from archive" and "Shrink game files". Two Faceoff windows do not disturb each other's update, a
+  readme that is open in an editor does not stop it, and when Windows or antivirus refuses the new Faceoff, the old one stays.
+- **Other fixes:** `Play-NHL27.cmd` reported a failure after every normal close (pull request 4); two open Faceoff windows no
+  longer lose each other's settings; file and folder names that Windows cannot show in its code page (for example Cyrillic
+  user names) no longer stop the game; the stop `unknown sh reg at 002bb: 0x0` is gone; a wrong mip level and a wrong layer
+  in some textures are fixed, and some copies that were thrown away are done now (from upstream KytyPS5 and duy64's builds);
+  a new speed profile (PGO).
+- **Known:**
+  - Frame generation adds little when the game itself runs under about 50 fps. Get the game to 60 first. It makes no extra
+    frames while another window is in front of the game.
+  - A new window size, minimizing or an HDR change still rebuilds the swapchain while frame generation is on. VSync is off from
+    the first turn-on of frame generation until you close the game (before: only while it was on).
+  - Short heavy moments at a few points of a match, for example some goal replays: 1-6 s of slower frames.
+  - With 8 GB of video memory or less, the game can slow to 10-20 fps for 2-5 s after a scene change, with single
+    stops of up to about 2 s. **Use recommended settings** helps: in three test matches the stops added up to 12-14 s
+    and none was longer than 0.8 s. With the default settings: 22 s, the longest 1.3 s (32 s with 16 GB of RAM).
+    Tested with an imitation of an 8 GB card, with FSR 2 and with DLSS.
+  - A scene or a close-up that this PC shows for the first time can stop the game for some seconds while the driver builds
+    its shaders. The next time it is smooth.
+  - A dark second at some scene cuts (old). The broken intro picture of v0.40 was not seen in 97 test runs.
+  - Faceoff can open to a blank dark window while RivaTuner Statistics Server runs (old).
+- **Updating:** Faceoff 0.20.2, 0.30.0 and 0.40.0 update themselves to 0.50.0 and select v0.50.0. Saves stay. The first start of
+  v0.50.0 builds the shaders again: the first arena load stutters for 30 s or longer, once.
+
 ## v0.40.0
 
 - 🛠️ **The full-match GPU hang is fixed.** The emulator dropped some GPU work as a "depth metadata clear" when the

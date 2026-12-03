@@ -221,6 +221,24 @@ public:
 		return Take(head);
 	}
 
+	// Before the consumer starts. While Pop() waits, it calls hook(context) on the consumer's thread
+	// whenever *pending is not 0; the hook clears it. A thread that raises *pending then calls
+	// WakeConsumer(), which wakes a consumer that sleeps.
+	void SetIdleHook(void (*hook)(void*), void* context, const std::atomic_uint32_t* pending) {
+		m_idle_hook    = hook;
+		m_idle_context = context;
+		m_idle_pending = pending;
+	}
+
+	// Any thread.
+	void WakeConsumer() {
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		if (m_consumer_sleeping.load(std::memory_order_relaxed)) {
+			m_consumer_signal.fetch_add(1, std::memory_order_seq_cst);
+			m_consumer_signal.notify_one();
+		}
+	}
+
 	// Any thread: wakes the consumer, whose Pop() returns nothing once the ring is empty.
 	void Stop() {
 		m_stopped.store(true, std::memory_order_seq_cst);
@@ -272,6 +290,13 @@ private:
 		}
 	}
 
+	// A call of its own, so that WaitForElement() keeps its control flow (and its PGO profile).
+	[[gnu::noinline]] void PollIdleHook() noexcept {
+		if (m_idle_pending != nullptr && m_idle_pending->load(std::memory_order_seq_cst) != 0) {
+			m_idle_hook(m_idle_context);
+		}
+	}
+
 	void WaitForSpace(uint64_t tail) {
 		SpinWait spin;
 		while (spin.Spin()) {
@@ -298,6 +323,7 @@ private:
 		WakeProducer();
 		SpinWait spin;
 		while (spin.Spin()) {
+			PollIdleHook();
 			m_consumer_tail = m_tail.load(std::memory_order_acquire);
 			if (m_consumer_tail != head) {
 				return true;
@@ -310,6 +336,9 @@ private:
 		for (;;) {
 			m_consumer_sleeping.store(true, std::memory_order_seq_cst);
 			const auto signal = m_consumer_signal.load(std::memory_order_seq_cst);
+			// After the two above: a thread that raised the hook's counter later sees a sleeping
+			// consumer and moves the signal, so the wait below returns at once.
+			PollIdleHook();
 			m_consumer_tail   = m_tail.load(std::memory_order_seq_cst);
 			if (m_consumer_tail != head) {
 				available = true;
@@ -335,6 +364,11 @@ private:
 	std::atomic_bool     m_consumer_sleeping {false};
 	std::atomic_uint32_t m_consumer_signal {0};
 	std::atomic_bool     m_stopped {false};
+
+	// Set before the consumer starts.
+	void (*m_idle_hook)(void*)                 = nullptr;
+	void*                       m_idle_context = nullptr;
+	const std::atomic_uint32_t* m_idle_pending = nullptr;
 
 	// Producer side.
 	alignas(64) std::atomic_uint64_t m_tail {0};

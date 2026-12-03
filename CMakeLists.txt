@@ -689,6 +689,7 @@ target_include_directories(dlss5_math_tests PRIVATE "${KYTY_SOURCE_DIR}")
 add_executable(gpu_pipeline_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/GpuPipelineTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/commandRecorder.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/cache/pageHeat.cpp"
 )
 target_link_libraries(gpu_pipeline_tests fmt::fmt common Vulkan::Headers xxhash)
 target_include_directories(gpu_pipeline_tests PRIVATE ${inc_headers})
@@ -841,6 +842,29 @@ add_executable(hitch_cpu_tests EXCLUDE_FROM_ALL
 target_link_libraries(hitch_cpu_tests common)
 target_include_directories(hitch_cpu_tests PRIVATE ${inc_headers})
 
+add_executable(failed_files_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FailedFilesTests.cpp"
+)
+target_link_libraries(failed_files_tests common)
+target_include_directories(failed_files_tests PRIVATE ${inc_headers})
+
+add_executable(stream_guard_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/StreamGuardTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/nhlStreamGuard.cpp"
+)
+target_link_libraries(stream_guard_tests common)
+target_include_directories(stream_guard_tests PRIVATE ${inc_headers})
+
+add_executable(crosscrease_online_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/CrossCreaseOnlineTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"
+)
+target_link_libraries(crosscrease_online_tests PRIVATE nlohmann_json::nlohmann_json)
+target_include_directories(crosscrease_online_tests PRIVATE ${inc_headers})
+if (WIN32)
+	target_link_libraries(crosscrease_online_tests PRIVATE ws2_32)
+endif()
+
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
 )
@@ -948,6 +972,9 @@ if(BUILD_TESTING)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
 	add_test(NAME event_flag COMMAND $<TARGET_FILE:event_flag_tests>)
 	add_test(NAME hitch_cpu COMMAND $<TARGET_FILE:hitch_cpu_tests>)
+	add_test(NAME stream_guard COMMAND $<TARGET_FILE:stream_guard_tests>)
+	add_test(NAME failed_files COMMAND $<TARGET_FILE:failed_files_tests>)
+	add_test(NAME crosscrease_online COMMAND $<TARGET_FILE:crosscrease_online_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
 	add_test(NAME ngs2_sampler COMMAND $<TARGET_FILE:ngs2_sampler_tests>)
@@ -1053,6 +1080,9 @@ if(BUILD_TESTING)
 		sync_on_address_tests
 		event_flag_tests
 		hitch_cpu_tests
+		failed_files_tests
+		stream_guard_tests
+		crosscrease_online_tests
 		shader_recompiler_compute_tests
 		virtual_memory_allocation_tests
 		audio_out2_port_tests
@@ -1098,6 +1128,15 @@ add_executable(fsr_upscaler_tests EXCLUDE_FROM_ALL
 	${gpu_blit_shader_headers})
 target_include_directories(fsr_upscaler_tests PRIVATE ${inc_headers})
 target_link_libraries(fsr_upscaler_tests PRIVATE common Vulkan::Headers fmt::fmt ${kyty_fsr3_libraries})
+# The production frame generation code against Streamline on a real card, no game. Run by hand, with the
+# Streamline DLLs next to the exe.
+if(KYTY_ENABLE_DLSSG)
+	add_executable(frame_gen_device_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/FrameGenDeviceTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/fsr/frameGen.cpp")
+	target_include_directories(frame_gen_device_tests PRIVATE ${inc_headers})
+	target_link_libraries(frame_gen_device_tests PRIVATE common Vulkan::Headers fmt::fmt SDL3::SDL3-static xxhash)
+endif()
 if(KYTY_ENABLE_FSR3)
 	foreach(target kyty_emulator fsr_upscaler_tests)
 		foreach(dll IN LISTS kyty_fsr3_dlls)

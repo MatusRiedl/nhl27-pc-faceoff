@@ -1,6 +1,7 @@
 #include "common/experiments.h"
 
 #include "common/emulatorConfig.h"
+#include "common/hopTrace.h"
 #include "common/threads.h"
 
 #if defined(_WIN32)
@@ -9,6 +10,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winternl.h>
 #endif
 
 #include <algorithm>
@@ -425,7 +427,7 @@ namespace Common::Sampler {
 #if defined(_WIN32) && defined(_M_X64) || defined(_WIN32) && defined(__x86_64__)
 namespace {
 
-constexpr int MaxThreads = 8;
+constexpr int MaxThreads = MaxStageStacks;
 constexpr int MaxFrames  = 24;
 
 struct Target {
@@ -602,6 +604,25 @@ void Run() {
 		}
 		return false;
 	};
+	// KYTY_PERF_SAMPLE_HITCH="33-120": count only the samples inside slow frames of that length (ms). The
+	// samples of the last second wait in a ring until the frame they belong to has ended.
+	double hitch_from = 0.0;
+	double hitch_to   = 0.0;
+	if (const char* value = std::getenv("KYTY_PERF_SAMPLE_HITCH"); value != nullptr) {
+		char* end  = nullptr;
+		hitch_from = std::strtod(value, &end);
+		hitch_to   = *end == '-' ? std::strtod(end + 1, nullptr) : 1e9;
+	}
+	struct Kept {
+		uint64_t                             ns     = 0;
+		int                                  target = 0;
+		int                                  depth  = 0;
+		std::array<uint64_t, MaxFrames>      functions {};
+	};
+	std::vector<Kept> ring(hitch_from > 0.0 ? 8192 : 0);
+	size_t            ring_next  = 0;
+	uint64_t          hitch_seen = 0;
+	uint64_t          hitches    = 0;
 	bool was_active = false;
 	struct Counts {
 		std::unordered_map<uint64_t, uint64_t> self;
@@ -617,6 +638,23 @@ void Run() {
 		uint64_t                               samples = 0;
 	};
 	std::array<Counts, MaxThreads> counts {};
+	const auto add = [](Counts& c, const uint64_t* functions, int depth) {
+		c.samples++;
+		c.self[functions[0]]++;
+		std::unordered_set<uint64_t> seen;
+		for (int i = 0; i < depth; i++) {
+			if (seen.insert(functions[i]).second) c.incl[functions[i]]++;
+		}
+		std::unordered_set<uint64_t> seen_edges;
+		for (int i = 0; i + 1 < depth; i++) {
+			const uint64_t key = functions[i + 1] ^ (functions[i] * 0x9E3779B97F4A7C15ull);
+			if (!seen_edges.insert(key).second) continue;
+			auto& e = c.edges[key];
+			e.from  = functions[i + 1];
+			e.to    = functions[i];
+			e.count++;
+		}
+	};
 	auto last = std::chrono::steady_clock::now();
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -641,21 +679,29 @@ void Run() {
 			}
 			ResumeThread(targets[t].handle);
 			if (depth == 0) continue;
-			auto& c = counts[t];
-			c.samples++;
-			c.self[functions[0]]++;
-			std::unordered_set<uint64_t> seen;
-			for (int i = 0; i < depth; i++) {
-				if (seen.insert(functions[i]).second) c.incl[functions[i]]++;
+			if (!ring.empty()) {
+				auto& kept  = ring[ring_next++ % ring.size()];
+				kept.ns     = HopTrace::NowNs();
+				kept.target = t;
+				kept.depth  = depth;
+				std::copy(functions, functions + MaxFrames, kept.functions.begin());
+				continue;
 			}
-			std::unordered_set<uint64_t> seen_edges;
-			for (int i = 0; i + 1 < depth; i++) {
-				const uint64_t key = functions[i + 1] ^ (functions[i] * 0x9E3779B97F4A7C15ull);
-				if (!seen_edges.insert(key).second) continue;
-				auto& e = c.edges[key];
-				e.from  = functions[i + 1];
-				e.to    = functions[i];
-				e.count++;
+			add(counts[t], functions, depth);
+		}
+		if (!ring.empty()) {
+			if (const auto end = HopTrace::g_slow_frame_end.load(std::memory_order_acquire); end != hitch_seen) {
+				hitch_seen        = end;
+				const auto length = HopTrace::g_slow_frame_ns.load(std::memory_order_relaxed);
+				const auto ms     = static_cast<double>(length) / 1e6;
+				if (ms >= hitch_from && ms <= hitch_to) {
+					hitches++;
+					for (const auto& kept: ring) {
+						if (kept.depth != 0 && kept.ns >= end - length && kept.ns < end) {
+							add(counts[kept.target], kept.functions.data(), kept.depth);
+						}
+					}
+				}
 			}
 		}
 		const auto now      = std::chrono::steady_clock::now();
@@ -678,7 +724,7 @@ void Run() {
 					            sorted[i].first);
 				}
 			};
-			std::printf("NHL27SAMPLE: thread=%s samples=%" PRIu64 " up=%.2f\n", targets[t].name, c.samples, up);
+			std::printf("NHL27SAMPLE: thread=%s samples=%" PRIu64 " up=%.2f hitches=%" PRIu64 "\n", targets[t].name, c.samples, up, hitches);
 			print("self", c.self, 30);
 			print("incl", c.incl, 80);
 			{
@@ -700,8 +746,163 @@ void Run() {
 
 } // namespace
 
+bool HopStacksEnabled() noexcept {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_HOP_STACKS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
+
+int TakeStageStacks(StageStack* out) noexcept {
+	if (!HopStacksEnabled()) return 0;
+	std::array<Target, MaxThreads> targets {};
+	int                            count = 0;
+	{
+		auto&            s = GetSampler();
+		std::scoped_lock guard(s.lock);
+		targets = s.targets;
+		count   = s.count;
+	}
+	for (int t = 0; t < count; t++) {
+		auto& stack    = out[t];
+		stack          = {.name = targets[static_cast<size_t>(t)].name};
+		HANDLE  handle = targets[static_cast<size_t>(t)].handle;
+		ULONG64 cycles = 0;
+		(void)QueryThreadCycleTime(handle, &cycles);
+		stack.cycles   = cycles;
+		stack.priority = GetThreadPriority(handle);
+		uint64_t functions[MaxFrames] {};
+		int      depth = 0;
+		if (SuspendThread(handle) == static_cast<DWORD>(-1)) continue;
+		CONTEXT context {};
+		context.ContextFlags = CONTEXT_FULL;
+		if (GetThreadContext(handle, &context) != 0) {
+			depth = Unwind(context, targets[static_cast<size_t>(t)].stack_high, functions);
+		}
+		ResumeThread(handle);
+		for (; stack.depth < depth && stack.depth < StageStack::MaxDepth; stack.depth++) {
+			stack.functions[stack.depth] = functions[stack.depth];
+		}
+	}
+	return count;
+}
+
+int TakeThreadStates(char* text, size_t size) noexcept {
+	if (!HopStacksEnabled() || size == 0) return 0;
+	text[0] = '\0';
+	using Query              = LONG(WINAPI*)(ULONG, PVOID, ULONG, PULONG);
+	static const auto query  = reinterpret_cast<Query>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQuerySystemInformation")));
+	static std::mutex             lock;
+	static std::vector<std::byte> buffer;
+	if (query == nullptr) return 0;
+	const std::unique_lock guard(lock, std::try_to_lock);
+	if (!guard.owns_lock()) return 0;
+	if (buffer.empty()) buffer.resize(4u << 20u);
+	ULONG      needed = 0;
+	const auto status = query(SystemProcessInformation, buffer.data(), static_cast<ULONG>(buffer.size()), &needed);
+	if (status != 0) {
+		if (needed > buffer.size()) buffer.resize(needed + (1u << 20u));
+		return 0;
+	}
+	static constexpr const char* state_names[] = {"init", "ready", "running", "standby", "ended", "waiting", "transition", "deferred", "gate", "wswap"};
+	const auto                   state_name    = [](ULONG state) { return state < std::size(state_names) ? state_names[state] : "?"; };
+	struct Stage {
+		const char* name = nullptr;
+		DWORD       id   = 0;
+	};
+	std::array<Stage, MaxThreads> stages {};
+	int                           count = 0;
+	{
+		auto&            s = GetSampler();
+		std::scoped_lock sampler(s.lock);
+		count = s.count;
+		for (int t = 0; t < count; t++) {
+			stages[static_cast<size_t>(t)] = {s.targets[static_cast<size_t>(t)].name, GetThreadId(s.targets[static_cast<size_t>(t)].handle)};
+		}
+	}
+	char       others[1024];
+	int        others_used = 0;
+	int        others_seen = 0;
+	int        used        = 0;
+	const auto self        = GetCurrentProcessId();
+	const auto room        = [](int at, size_t total) { return at < static_cast<int>(total) - 80; };
+	others[0]              = '\0';
+	for (const std::byte* at = buffer.data();;) {
+		const auto* process = reinterpret_cast<const SYSTEM_PROCESS_INFORMATION*>(at);
+		const auto* threads = reinterpret_cast<const SYSTEM_THREAD_INFORMATION*>(process + 1);
+		const auto  id      = static_cast<DWORD>(reinterpret_cast<uintptr_t>(process->UniqueProcessId));
+		for (ULONG i = 0; id != 0 && i < process->NumberOfThreads; i++) {
+			const auto& thread    = threads[i];
+			const auto  thread_id = static_cast<DWORD>(reinterpret_cast<uintptr_t>(thread.ClientId.UniqueThread));
+			const char* stage     = nullptr;
+			for (int t = 0; id == self && t < count; t++) {
+				if (stages[static_cast<size_t>(t)].id == thread_id) stage = stages[static_cast<size_t>(t)].name;
+			}
+			if (stage != nullptr) {
+				if (room(used, size)) {
+					used += std::snprintf(text + used, size - static_cast<size_t>(used), " %s=%s/%lu/p%ld", stage,
+					                      state_name(thread.ThreadState), thread.WaitReason, thread.Priority);
+				}
+				continue;
+			}
+			if (thread.ThreadState == 5 || thread.ThreadState == 4 || thread.ThreadState == 0 || thread.Priority < 10) continue;
+			others_seen++;
+			if (!room(others_used, sizeof(others))) continue;
+			char       name[29] = "System";
+			const auto letters  = std::min<size_t>(process->ImageName.Length / sizeof(wchar_t), sizeof(name) - 1);
+			for (size_t n = 0; process->ImageName.Buffer != nullptr && n < letters; n++) {
+				const auto letter = process->ImageName.Buffer[n];
+				name[n]           = letter > 32 && letter < 127 ? static_cast<char>(letter) : '_';
+				name[n + 1]       = 0;
+			}
+			others_used += std::snprintf(others + others_used, sizeof(others) - static_cast<size_t>(others_used), " %s=%s/p%ld", name,
+			                             state_name(thread.ThreadState), thread.Priority);
+		}
+		if (process->NextEntryOffset == 0) break;
+		at += process->NextEntryOffset;
+	}
+	if (room(used, size)) {
+		used += std::snprintf(text + used, size - static_cast<size_t>(used), " | others %d:%.*s", others_seen,
+		                      static_cast<int>(size) - used - 40, others);
+	}
+	return used;
+}
+
+void PrintStageStacks(const StageStack* first, const StageStack* second, int count, double ms) noexcept {
+	for (int t = 0; t < count; t++) {
+		for (int pass = 0; pass < 2; pass++) {
+			const auto& stack = pass == 0 ? first[t] : second[t];
+			char        line[1024];
+			int used = std::snprintf(line, sizeof(line), "NHL27HOPSTACK %s %s prio=%d", stack.name,
+			                         pass == 0 ? "first" : "second", stack.priority);
+			if (pass == 1) {
+				used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used), " mcycles=%.2f in %.1f ms",
+				                      static_cast<double>(second[t].cycles - first[t].cycles) / 1e6, ms);
+			}
+			for (int i = 0; i < stack.depth && used < static_cast<int>(sizeof(line)) - 96; i++) {
+				const auto  address = stack.functions[i];
+				HMODULE     module  = nullptr;
+				char        path[MAX_PATH] {};
+				const char* file = "?";
+				if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				                       reinterpret_cast<LPCSTR>(address), &module) != 0 &&
+				    GetModuleFileNameA(module, path, MAX_PATH) != 0) {
+					const char* slash = std::strrchr(path, '\\');
+					file              = slash != nullptr ? slash + 1 : path;
+				}
+				used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used), " %.40s+0x%" PRIx64, file,
+				                      address - reinterpret_cast<uint64_t>(module));
+			}
+			std::printf("%s\n", line);
+		}
+	}
+	std::fflush(stdout);
+}
+
 void RegisterCurrentThread(const char* name) noexcept {
-	if (!SamplingEnabled()) return;
+	if (!SamplingEnabled() && !HopStacksEnabled()) return;
 	HANDLE handle = nullptr;
 	if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
 	                    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0) == 0) {
@@ -712,15 +913,28 @@ void RegisterCurrentThread(const char* name) noexcept {
 	GetCurrentThreadStackLimits(&stack_low, &stack_high);
 	auto&            s = GetSampler();
 	std::scoped_lock guard(s.lock);
-	if (s.count == MaxThreads) return;
+	if (s.count == MaxThreads) {
+		CloseHandle(handle);
+		return;
+	}
 	s.targets[static_cast<size_t>(s.count++)] = {handle, name, static_cast<uint64_t>(stack_high)};
-	if (!s.started) {
+	if (!s.started && SamplingEnabled()) {
 		s.started = true;
 		std::thread(Run).detach();
 	}
 }
 #else
 void RegisterCurrentThread(const char*) noexcept {}
+bool HopStacksEnabled() noexcept {
+	return false;
+}
+int TakeStageStacks(StageStack*) noexcept {
+	return 0;
+}
+void PrintStageStacks(const StageStack*, const StageStack*, int, double) noexcept {}
+int  TakeThreadStates(char*, size_t) noexcept {
+	return 0;
+}
 #endif
 
 } // namespace Common::Sampler

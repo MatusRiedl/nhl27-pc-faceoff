@@ -78,6 +78,10 @@ PresentStep BeforePresent(uint32_t width, uint32_t height);
 bool AfterFrameGenRecreate();
 // Before a recreate for another reason (resize, out of date, surface lost, HDR change).
 void BeforeOutsideRecreate();
+// Present thread, before a swapchain and its semaphores are destroyed, with the queue mutex held: waits for
+// our queue and, with Streamline, for the queue of its own that it presents on (KYTY_DLSSG_DEVICE_IDLE=0:
+// ours only, as before).
+vk::Result WaitBeforeSwapchainDestroy(vk::Device device, vk::Queue queue);
 // Around vkQueuePresentKHR.
 void PresentStart();
 void PresentEnd();
@@ -123,6 +127,7 @@ inline void        PresentingFlip(uint64_t /*request_id*/) {}
 inline PresentStep BeforePresent(uint32_t /*width*/, uint32_t /*height*/) { return {}; }
 inline bool        AfterFrameGenRecreate() { return false; }
 inline void        BeforeOutsideRecreate() {}
+inline vk::Result  WaitBeforeSwapchainDestroy(vk::Device /*device*/, vk::Queue queue) { return queue.waitIdle(); }
 inline void        PresentStart() {}
 inline void        PresentEnd() {}
 inline void        FlipSubmitted(bool /*guest_thread*/) {}

@@ -107,6 +107,20 @@ void MemoryTracker::MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size) {
 	});
 }
 
+bool MemoryTracker::TryTakeOrderedWrite(uint64_t vaddr, uint64_t size) {
+	CheckNotInUploadCallback();
+	return !Iterate<true>(vaddr, size, [this](RegionManager* manager, uint64_t offset, uint64_t bytes) {
+		std::scoped_lock lock(manager->lock);
+		if (manager->IsModified<DirtySource::Gpu>(offset, bytes)) {
+			return true;
+		}
+		QueueCpuDirty(manager);
+		manager->TakeOrderedWrite(manager->GetCpuAddr() + offset, bytes);
+		m_cpu_generation.fetch_add(1, std::memory_order_release);
+		return false;
+	});
+}
+
 void MemoryTracker::MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size) {
 	CheckNotInUploadCallback();
 	PageWriteSeq::RaiseCurrent(vaddr, size);

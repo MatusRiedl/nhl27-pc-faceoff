@@ -153,7 +153,8 @@ public:
 
 	[[nodiscard]] bool IsBufferModified() const noexcept { return m_buffer_modified; }
 	void               MarkBufferModified() noexcept {
-		m_buffer_modified = true;
+		m_buffer_modified  = true;
+		buffer_writer_size = 0;
 		HeapChanged();
 	}
 	void               ClearBufferModified() noexcept { m_buffer_modified = false; }
@@ -193,6 +194,8 @@ public:
 	bool             registered     = false;
 	// A large linear image: the guest reads it back as soon as a label says it is drawn.
 	bool             download_still = false;
+	// Bytes of the storage buffer bind that marked the image buffer-modified (0: something else did).
+	uint64_t         buffer_writer_size = 0;
 	mutable uint32_t query_epoch    = 0;
 	uint64_t         track_addr     = 0;
 	uint64_t         track_addr_end = 0;

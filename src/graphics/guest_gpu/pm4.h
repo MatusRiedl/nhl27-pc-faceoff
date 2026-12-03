@@ -964,6 +964,17 @@ constexpr uint32_t SH_NOP = 0x280;
 
 constexpr uint32_t SH_NUM = 0x2FF + 1;
 
+// An indirect SH table entry of two zero words: no register has the offset 0 in a table that the game fills.
+constexpr bool IsEmptyIndirectShEntry(uint32_t raw_offset, uint32_t value) {
+	return raw_offset == 0u && value == 0u;
+}
+
+// What to do with an indirect table that still names unknown registers after it was read again: a table with
+// many of them is not a register table, so none of its entries is used.
+constexpr bool DropWholeIndirectTable(uint32_t bad, uint32_t count) {
+	return bad * 2u >= count;
+}
+
 /* User config registers */
 
 constexpr uint32_t VGT_PRIMITIVE_TYPE                 = 0x242;

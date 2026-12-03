@@ -1,4 +1,5 @@
 #include "common/eventTrace.h"
+#include "common/hopTrace.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 
 #include "common/assert.h"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <cstdio>
@@ -168,6 +170,11 @@ std::array<CpuCrumb, 4096> g_cpu_crumbs;
 std::atomic<uint64_t>      g_cpu_crumb_next {0};
 const MasterSemaphore*     g_crumb_master = nullptr;
 
+// The last finished tick of the render (0) and the present (1) scheduler that was read while the
+// device was alive (PollGpuProgress, once a second). A GPU hang stops the ticks at least 2 s before
+// Windows resets the card, so the value is exact for a hang; 0 = never read.
+std::array<std::atomic<uint64_t>, 2> g_good_ticks {};
+
 void NoteCpuCrumb(const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t info) {
 	if (g_crumb_master == nullptr) {
 		return;
@@ -181,7 +188,7 @@ void NoteCpuCrumb(const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t i
 // holds about a frame, so a long GPU hang outlives it: B30 (2026-11-22) had the GPU at tick 280234
 // and the ring starting at 280256, so the ticks the GPU hung in were gone. One copy per submitted
 // tick (QueueSubmit), not per command; at most kHeadCrumbs commands per tick.
-constexpr size_t kHeadTicks  = 128;
+constexpr size_t kHeadTicks  = 256;
 constexpr size_t kHeadCrumbs = 256;
 struct TickHead {
 	std::atomic<uint64_t>             tick {0};
@@ -220,7 +227,8 @@ uint64_t                         g_head_scan = 0;
 	head.tick.store(tick, std::memory_order_release);
 }
 
-// NHL27HANGHEAD: every saved command of the oldest unfinished tick, then one line per later one.
+// NHL27HANGHEAD: every saved command of the oldest unfinished ticks that have any, then one line per later one.
+constexpr size_t kHeadTicksInFull = 6;
 void PrintTickHeads(uint64_t known, bool known_valid) {
 	std::array<uint64_t, kHeadTicks> ticks {};
 	size_t                           count = 0;
@@ -233,13 +241,20 @@ void PrintTickHeads(uint64_t known, bool known_valid) {
 	std::sort(ticks.begin(), ticks.begin() + static_cast<std::ptrdiff_t>(count));
 	std::printf("NHL27HANGHEAD: %zu unfinished ticks saved%s\n", count,
 	            known_valid ? "" : " (finished tick unknown: all saved ticks)");
+	// The work the GPU is in = the tick after the last finished one. Say so when it is not here.
+	if (known_valid && (count == 0 || ticks[0] != known + 1)) {
+		std::printf("NHL27HANGHEAD: tick %llu (the next one for the GPU) is not saved\n",
+		            static_cast<unsigned long long>(known + 1));
+	}
+	size_t in_full = 0;
 	for (size_t i = 0; i < count; i++) {
 		const auto& head = g_tick_heads[ticks[i] % kHeadTicks];
 		std::printf("NHL27HANGHEAD: tick %llu commands=%u saved=%u\n", static_cast<unsigned long long>(ticks[i]),
 		            head.total, head.saved);
-		if (i != 0) {
+		if (head.saved == 0 || in_full >= kHeadTicksInFull) {
 			continue;
 		}
+		in_full++;
 		for (uint32_t k = 0; k < head.saved && k < kHeadCrumbs; k++) {
 			const auto& c = head.crumbs[k];
 			std::printf("NHL27HANGHEAD:   #%u %s a=0x%016llx b=0x%016llx info=0x%llx\n", k,
@@ -253,14 +268,22 @@ void DumpCpuCrumbs() {
 	if (g_crumb_master == nullptr) {
 		return;
 	}
-	const auto known = g_crumb_master->KnownGpuTick();
+	auto       known = g_crumb_master->KnownGpuTick();
 	const auto next  = g_cpu_crumb_next.load(std::memory_order_relaxed);
 	const auto first = next > g_cpu_crumbs.size() ? next - g_cpu_crumbs.size() : 0;
-	// After a device loss the finished tick is unknown (UINT64_MAX), which
-	// made the old tick filter print "0 unfinished commands" and hide
-	// everything. In that case show the last recorded commands instead.
+	// After a device loss the finished tick reads UINT64_MAX, which made the old tick filter print
+	// "0 unfinished commands" and hide everything. Then the last tick read before the loss counts;
+	// without one, show the last recorded commands instead.
+	const bool before_loss = known == UINT64_MAX;
+	if (before_loss && g_good_ticks[0].load(std::memory_order_relaxed) != 0) {
+		known = g_good_ticks[0].load(std::memory_order_relaxed);
+	}
 	const bool known_valid = known != UINT64_MAX;
-	if (known_valid) {
+	if (known_valid && before_loss) {
+		std::printf("NHL27HANG: GPU finished tick %llu (last one read before the loss), recording tick %llu\n",
+		            static_cast<unsigned long long>(known),
+		            static_cast<unsigned long long>(g_crumb_master->CurrentTick()));
+	} else if (known_valid) {
 		std::printf("NHL27HANG: GPU finished tick %llu, recording tick %llu\n",
 		            static_cast<unsigned long long>(known),
 		            static_cast<unsigned long long>(g_crumb_master->CurrentTick()));
@@ -276,6 +299,10 @@ void DumpCpuCrumbs() {
 		unfinished += (c.kind != nullptr && (!known_valid || c.tick > known)) ? 1u : 0u;
 	}
 	std::printf("NHL27HANG: %llu unfinished commands\n", static_cast<unsigned long long>(unfinished));
+	if (known_valid && next > first && g_cpu_crumbs[first % g_cpu_crumbs.size()].tick > known + 1) {
+		std::printf("NHL27HANG: these start at tick %llu; the earlier unfinished ones are in NHL27HANGHEAD\n",
+		            static_cast<unsigned long long>(g_cpu_crumbs[first % g_cpu_crumbs.size()].tick));
+	}
 	uint64_t index = 0;
 	for (auto n = first; n < next; n++) {
 		const auto& c = g_cpu_crumbs[n % g_cpu_crumbs.size()];
@@ -350,19 +377,23 @@ void DumpDeviceFault(vk::Device device) {
 constexpr uint32_t GPU_TIMING_PAIRS      = 16384;
 constexpr uint32_t GPU_TIMING_READ_CHUNK = 256;
 constexpr double   GPU_TIMING_WINDOW_SEC = 5.0;
-constexpr size_t   GPU_TIMING_TOP        = 20;
+constexpr size_t   GPU_TIMING_TOP        = 80;
 
 struct GpuTimingSlot {
 	const char* kind   = nullptr;
 	uint64_t    hash_a = 0;
 	uint64_t    hash_b = 0;
 	uint64_t    info   = 0;
+	uint64_t    elements = 0; // draws: vertices or indices x instances
+	uint32_t    buffer   = 0; // command buffer number, for the time between two operations
 };
 
 struct GpuTimingAccum {
 	double   total_ms = 0.0;
+	double   own_ms   = 0.0; // the part that no earlier operation of the command buffer covers
 	uint64_t count    = 0;
 	uint64_t info     = 0;
+	uint64_t elements = 0;
 };
 
 using GpuTimingKey = std::tuple<std::string, uint64_t, uint64_t>;
@@ -377,6 +408,10 @@ struct GpuTimingState {
 	uint64_t                              valid_mask  = ~0ull;
 	uint64_t                              head        = 0;
 	uint64_t                              tail        = 0;
+	std::atomic<uint32_t>                 buffer {0}; // counts vkBeginCommandBuffer
+	uint32_t                              prev_buffer = ~0u;
+	uint64_t                              prev_end    = 0;
+	uint64_t                              prev_hash   = 0;
 	uint64_t                              dropped     = 0;
 	uint64_t                              samples     = 0;
 	double                                total_ms    = 0.0;
@@ -447,12 +482,13 @@ void GpuTimingReport() {
 	            static_cast<unsigned long long>(g_timing.dropped), sorted.size());
 	{
 		// Every key by kind (draw, dispatch...): operations, time, and those under 10 us each.
-		std::map<std::string, std::array<double, 4>> kinds;
+		std::map<std::string, std::array<double, 5>> kinds;
 		for (const auto& [key, acc]: sorted) {
 			auto&      sums = kinds[std::get<0>(*key)];
 			const auto avg  = acc->count != 0 ? acc->total_ms * 1000.0 / static_cast<double>(acc->count) : 0.0;
 			sums[0] += static_cast<double>(acc->count);
 			sums[1] += acc->total_ms;
+			sums[4] += acc->own_ms;
 			if (avg < 10.0) {
 				sums[2] += static_cast<double>(acc->count);
 				sums[3] += acc->total_ms;
@@ -460,22 +496,23 @@ void GpuTimingReport() {
 		}
 		std::string line = "NHL27GPUKINDS:";
 		for (const auto& [kind, sums]: kinds) {
-			line += fmt::format(" {}: n={:.0f} {:.1f} ms (under 10 us: n={:.0f} {:.1f} ms)", kind, sums[0], sums[1],
-			                    sums[2], sums[3]);
+			line += fmt::format(" {}: n={:.0f} {:.1f} ms own {:.1f} (under 10 us: n={:.0f} {:.1f} ms)", kind, sums[0],
+			                    sums[1], sums[4], sums[2], sums[3]);
 		}
 		std::printf("%s\n", line.c_str());
 	}
 	for (size_t i = 0; i < sorted.size() && i < GPU_TIMING_TOP; i++) {
 		const GpuTimingKey&   key = *sorted[i].first;
 		const GpuTimingAccum& acc = *sorted[i].second;
-		std::printf("NHL27GPU: %.2f ms %.1f%% n=%llu avg=%.1f us %s a=0x%llx b=0x%llx info=0x%llx\n",
+		std::printf("NHL27GPU: %.2f ms %.1f%% n=%llu avg=%.1f us %s a=0x%llx b=0x%llx info=0x%llx elems=%llu own=%.2f\n",
 		            acc.total_ms,
 		            g_timing.total_ms > 0.0 ? 100.0 * acc.total_ms / g_timing.total_ms : 0.0,
 		            static_cast<unsigned long long>(acc.count),
 		            acc.count != 0 ? acc.total_ms * 1000.0 / static_cast<double>(acc.count) : 0.0,
 		            std::get<0>(key).c_str(), static_cast<unsigned long long>(std::get<1>(key)),
 		            static_cast<unsigned long long>(std::get<2>(key)),
-		            static_cast<unsigned long long>(acc.info));
+		            static_cast<unsigned long long>(acc.info), static_cast<unsigned long long>(acc.elements),
+		            acc.own_ms);
 	}
 	std::fflush(stdout);
 	g_timing.accum.clear();
@@ -511,6 +548,27 @@ void GpuTimingPollLocked() {
 			acc.total_ms += ms;
 			acc.count++;
 			acc.info = slot.info;
+			acc.elements += slot.elements;
+			// Time between this operation and the one before it in the same command buffer: barriers,
+			// uploads, clears, copies. Not part of the total. Overlapping operations have no gap.
+			if (slot.buffer != g_timing.prev_buffer) {
+				g_timing.prev_end = r[0];
+			}
+			if (r[0] > g_timing.prev_end) {
+				const double gap     = static_cast<double>(r[0] - g_timing.prev_end) * g_timing.period_ns * 1e-6;
+				auto&        gap_acc = g_timing.accum[GpuTimingKey {"gap", slot.hash_a, g_timing.prev_hash}];
+				gap_acc.total_ms += gap;
+				gap_acc.own_ms += gap;
+				gap_acc.count++;
+				gap_acc.info = slot.info;
+			}
+			const uint64_t own_from = std::max(r[0], g_timing.prev_end);
+			if (r[2] > own_from) {
+				acc.own_ms += static_cast<double>(r[2] - own_from) * g_timing.period_ns * 1e-6;
+			}
+			g_timing.prev_buffer = slot.buffer;
+			g_timing.prev_hash   = slot.hash_a;
+			g_timing.prev_end    = std::max(g_timing.prev_end, r[2]);
 			g_timing.total_ms += ms;
 			g_timing.samples++;
 		}
@@ -526,9 +584,13 @@ void GpuTimingPollLocked() {
 	}
 }
 
+void GpuTimingEnd(const CommandRecorder& cmd, uint32_t slot_plus_one);
+uint32_t GpuTimingBeginLocked(const CommandRecorder& cmd, const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t info,
+                              uint64_t elements);
+
 // Returns the slot index + 1, or 0 when timing is off or the sample is dropped.
 uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, const char* kind,
-                        uint64_t hash_a, uint64_t hash_b, uint64_t info) {
+                        uint64_t hash_a, uint64_t hash_b, uint64_t info, uint64_t elements) {
 	if (g_timing.initialized && !g_timing.available) {
 		return 0;
 	}
@@ -536,6 +598,20 @@ uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, co
 	if (!GpuTimingInit(graphics)) {
 		return 0;
 	}
+	if (g_host_timing_hooks.begin.load(std::memory_order_relaxed) == nullptr) {
+		g_host_timing_hooks.end = [](const CommandRecorder& c, uint32_t slot) { GpuTimingEnd(c, slot); };
+		g_host_timing_hooks.begin.store(
+		    [](const CommandRecorder& c, const char* name, uint64_t tag, uint64_t bytes) -> uint32_t {
+			    std::lock_guard inner(g_timing.mutex);
+			    return GpuTimingBeginLocked(c, name, tag, 0, bytes, bytes);
+		    },
+		    std::memory_order_release);
+	}
+	return GpuTimingBeginLocked(cmd, kind, hash_a, hash_b, info, elements);
+}
+
+uint32_t GpuTimingBeginLocked(const CommandRecorder& cmd, const char* kind, uint64_t hash_a, uint64_t hash_b, uint64_t info,
+                              uint64_t elements) {
 	if (g_timing.head - g_timing.tail >= GPU_TIMING_PAIRS) {
 		GpuTimingPollLocked();
 		if (g_timing.head - g_timing.tail >= GPU_TIMING_PAIRS) {
@@ -545,7 +621,8 @@ uint32_t GpuTimingBegin(GraphicContext& graphics, const CommandRecorder& cmd, co
 	}
 	const uint32_t slot = static_cast<uint32_t>(g_timing.head % GPU_TIMING_PAIRS);
 	g_timing.head++;
-	g_timing.slots[slot] = {kind, hash_a, hash_b, info};
+	g_timing.slots[slot] = {kind, hash_a, hash_b, info, elements,
+	                        g_timing.buffer.load(std::memory_order_relaxed)};
 	// The previous use of this pair has been read back (tail passed it), so the host reset is safe.
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkResetQueryPool(static_cast<VkDevice>(g_timing.device),
 	                                               static_cast<VkQueryPool>(g_timing.pool), slot * 2u,
@@ -577,6 +654,8 @@ void     GpuTraceCmdEnd(const CommandRecorder& cmd, uint32_t slot_plus_one);
 
 } // namespace
 
+uint64_t CpuCrumbCount() noexcept { return g_cpu_crumb_next.load(std::memory_order_relaxed); }
+
 uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, const char* kind,
                          uint64_t hash_a, uint64_t hash_b, uint64_t info, uint64_t aux) {
 	// Bits 0-31: breadcrumb id (0 = none). Bits 32-46: KYTY_PERF_GPU_TIMING slot + 1 (0 = none).
@@ -593,7 +672,10 @@ uint64_t BreadcrumbBegin(GraphicContext& graphics, const CommandRecorder& cmd, c
 			                         id);
 		}
 	}
-	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, info);
+	const uint32_t timing = GpuTimingBegin(graphics, cmd, kind, hash_a, hash_b, aux != 0 ? aux : info,
+	                                       kind[0] == 'd' && kind[1] == 'r'
+	                                           ? (info >> 32u) * std::max<uint64_t>(info & 0xffffffffu, 1)
+	                                           : 0);
 	const uint32_t trace = GpuTraceCmdBegin(graphics, cmd, kind, hash_a, hash_b, info, aux);
 	return (static_cast<uint64_t>(trace) << 47u) | (static_cast<uint64_t>(timing & 0x7fffu) << 32u) | id;
 }
@@ -1203,6 +1285,7 @@ std::array<std::atomic<CommandScheduler*>, 2> g_note_schedulers {};
 }
 
 [[gnu::noinline]] void UnregisterSubmitNotes(CommandScheduler* scheduler) noexcept {
+	std::scoped_lock lock(SubmitNotes::g_poll_mutex);
 	for (auto& slot: g_note_schedulers) {
 		CommandScheduler* expected = scheduler;
 		slot.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
@@ -1247,15 +1330,20 @@ uint64_t SemaphoreBits(vk::Semaphore semaphore) noexcept {
 	note.tick.store(tick, std::memory_order_release);
 }
 
+constexpr std::array<SubmitNotes::External*, 3> kExternals = {&SubmitNotes::g_dlss, &SubmitNotes::g_xess,
+                                                              &SubmitNotes::g_fsr4};
+
 void FormatSemaphore(char* text, size_t size, uint64_t semaphore, uint64_t value, uint64_t master,
-                     uint64_t dlss, VkDevice device) noexcept {
+                     VkDevice device) noexcept {
 	char name[24];
+	std::snprintf(name, sizeof(name), "0x%llx", static_cast<unsigned long long>(semaphore & 0xffffffffu));
 	if (semaphore == master) {
 		std::snprintf(name, sizeof(name), "master");
-	} else if (semaphore != 0 && semaphore == dlss) {
-		std::snprintf(name, sizeof(name), "dlss");
-	} else {
-		std::snprintf(name, sizeof(name), "0x%llx", static_cast<unsigned long long>(semaphore & 0xffffffffu));
+	}
+	for (const auto* external: kExternals) {
+		if (semaphore != 0 && semaphore == external->semaphore.load(std::memory_order_relaxed)) {
+			std::snprintf(name, sizeof(name), "%s", external->name);
+		}
 	}
 	// Binary semaphores (the swapchain's) are used with value 0 or 1; only timelines have a value.
 	if (value < 2) {
@@ -1277,27 +1365,84 @@ void CommandScheduler::PrintFreezeCommands() noexcept {
 	DumpCpuCrumbs();
 }
 
+void CommandScheduler::PollGpuProgress(char* text, size_t size) noexcept {
+	std::unique_lock lock(SubmitNotes::g_poll_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		return;
+	}
+	VkDevice device = VK_NULL_HANDLE;
+	size_t   used   = 0;
+	if (text != nullptr && size != 0) {
+		text[0] = '\0';
+	}
+	for (size_t slot = 0; slot < g_note_schedulers.size(); slot++) {
+		const CommandScheduler* scheduler = g_note_schedulers[slot].load(std::memory_order_acquire);
+		if (scheduler == nullptr) {
+			continue;
+		}
+		device               = static_cast<VkDevice>(scheduler->m_graphics.device);
+		const uint64_t value = SemaphoreValueNow(device, SemaphoreBits(scheduler->m_master.Handle()));
+		const uint64_t next  = scheduler->m_master.CurrentTick();
+		// A lost device answers with an error or with UINT64_MAX: keep the value from before.
+		if (value < next) {
+			g_good_ticks[slot].store(value, std::memory_order_relaxed);
+		}
+		if (text != nullptr && used < size) {
+			const int n = std::snprintf(
+			    text + used, size - used, " %s_next=%llu %s_submitted=%llu %s_done=%llu", slot == 0 ? "render" : "present",
+			    static_cast<unsigned long long>(next), slot == 0 ? "render" : "present",
+			    static_cast<unsigned long long>(scheduler->m_submitted_tick.load(std::memory_order_acquire)),
+			    slot == 0 ? "render" : "present",
+			    static_cast<unsigned long long>(g_good_ticks[slot].load(std::memory_order_relaxed)));
+			used += n > 0 ? static_cast<size_t>(n) : 0;
+		}
+	}
+	for (auto* external: kExternals) {
+		if (external->count.load(std::memory_order_relaxed) == 0) {
+			continue;
+		}
+		const uint64_t signal = external->signal_value.load(std::memory_order_relaxed);
+		const uint64_t value  = SemaphoreValueNow(device, external->semaphore.load(std::memory_order_relaxed));
+		if (value != UINT64_MAX) {
+			external->good.store(value, std::memory_order_relaxed);
+		}
+		if (text != nullptr && used < size) {
+			const int n = std::snprintf(text + used, size - used, " %s_wait=%llu %s_signal=%llu %s_done=%llu",
+			                            external->name,
+			                            static_cast<unsigned long long>(external->wait_value.load(std::memory_order_relaxed)),
+			                            external->name, static_cast<unsigned long long>(signal), external->name,
+			                            static_cast<unsigned long long>(external->good.load(std::memory_order_relaxed)));
+			used += n > 0 ? static_cast<size_t>(n) : 0;
+		}
+	}
+}
+
 void CommandScheduler::PrintFreezeSubmits() noexcept {
-	const uint64_t dlss        = SubmitNotes::g_dlss.semaphore.load(std::memory_order_relaxed);
-	VkDevice       dlss_device = VK_NULL_HANDLE;
+	VkDevice any_device = VK_NULL_HANDLE;
 	for (size_t slot = 0; slot < g_note_schedulers.size(); slot++) {
 		const CommandScheduler* scheduler = g_note_schedulers[slot].load(std::memory_order_acquire);
 		if (scheduler == nullptr) {
 			continue;
 		}
 		const auto     device = static_cast<VkDevice>(scheduler->m_graphics.device);
-		dlss_device           = dlss_device == VK_NULL_HANDLE ? device : dlss_device;
+		any_device            = any_device == VK_NULL_HANDLE ? device : any_device;
 		const uint64_t master = SemaphoreBits(scheduler->m_master.Handle());
 		const uint64_t value  = SemaphoreValueNow(device, master);
 		const uint64_t known  = scheduler->m_master.KnownGpuTick();
-		const uint64_t done   = value != UINT64_MAX ? value : known;
-		const char*    name   = slot == 0 ? "render" : "present";
-		std::printf("NHL27SUBMIT: sched=%s deferred=%d next=%llu submitted=%llu known=%llu value=%lld\n", name,
+		const uint64_t good   = g_good_ticks[slot].load(std::memory_order_relaxed);
+		const uint64_t last   = scheduler->m_submitted_tick.load(std::memory_order_acquire);
+		// After a device loss both read UINT64_MAX: the tick read before the loss counts then.
+		uint64_t done = value != UINT64_MAX ? value : known;
+		done          = done != UINT64_MAX ? done : good;
+		const char* name = slot == 0 ? "render" : "present";
+		std::printf("NHL27SUBMIT: sched=%s deferred=%d next=%llu submitted=%llu known=%llu value=%lld "
+		            "before_loss=%llu\n", name,
 		            scheduler->m_deferred ? 1 : 0, static_cast<unsigned long long>(scheduler->m_master.CurrentTick()),
-		            static_cast<unsigned long long>(scheduler->m_submitted_tick.load(std::memory_order_acquire)),
-		            static_cast<unsigned long long>(known), value == UINT64_MAX ? -1LL : static_cast<long long>(value));
+		            static_cast<unsigned long long>(last), static_cast<unsigned long long>(known),
+		            value == UINT64_MAX ? -1LL : static_cast<long long>(value), static_cast<unsigned long long>(good));
 		// The last finished submission, then the unfinished ones in tick order.
-		for (uint64_t tick = done; tick < done + SubmitNotes::kRing; tick++) {
+		const uint64_t oldest = last >= SubmitNotes::kRing ? last - SubmitNotes::kRing + 1 : 1;
+		for (uint64_t tick = std::max(done, oldest); tick <= last; tick++) {
 			const auto& note = scheduler->m_submit_notes.notes[tick % SubmitNotes::kRing];
 			if (tick == 0 || note.tick.load(std::memory_order_acquire) != tick) {
 				continue;
@@ -1308,24 +1453,35 @@ void CommandScheduler::PrintFreezeSubmits() noexcept {
 			char           wait_text[2][64] {};
 			for (uint32_t i = 0; i < 2 && i < waits; i++) {
 				FormatSemaphore(wait_text[i], sizeof(wait_text[i]), note.wait_semaphore[i].load(std::memory_order_relaxed),
-				                note.wait_value[i].load(std::memory_order_relaxed), master, dlss, device);
+				                note.wait_value[i].load(std::memory_order_relaxed), master, device);
 			}
 			char signal_text[64] {};
 			FormatSemaphore(signal_text, sizeof(signal_text), note.signal_semaphore.load(std::memory_order_relaxed),
-			                note.signal_value.load(std::memory_order_relaxed), master, dlss, device);
+			                note.signal_value.load(std::memory_order_relaxed), master, device);
 			std::printf("NHL27SUBMIT: sched=%s tick=%llu %s waits=%u %s %s%s signals=%u first=%s\n", name,
 			            static_cast<unsigned long long>(tick), tick <= done ? "done" : "pending", waits, wait_text[0],
 			            wait_text[1], waits > 2 ? " +more" : "", signals, signal_text);
 		}
 	}
-	const uint64_t count = SubmitNotes::g_dlss.count.load(std::memory_order_relaxed);
-	if (count != 0) {
-		const uint64_t now = SemaphoreValueNow(dlss_device, dlss);
-		std::printf("NHL27SUBMIT: dlss submits=%llu last_wait=%llu last_signal=%llu now=%lld\n",
-		            static_cast<unsigned long long>(count),
-		            static_cast<unsigned long long>(SubmitNotes::g_dlss.wait_value.load(std::memory_order_relaxed)),
-		            static_cast<unsigned long long>(SubmitNotes::g_dlss.signal_value.load(std::memory_order_relaxed)),
-		            now == UINT64_MAX ? -1LL : static_cast<long long>(now));
+	for (const auto* external: kExternals) {
+		const uint64_t count = external->count.load(std::memory_order_relaxed);
+		if (count == 0) {
+			continue;
+		}
+		const uint64_t now = SemaphoreValueNow(any_device, external->semaphore.load(std::memory_order_relaxed));
+		std::printf("NHL27SUBMIT: %s submits=%llu last_wait=%llu last_signal=%llu now=%lld before_loss=%llu",
+		            external->name, static_cast<unsigned long long>(count),
+		            static_cast<unsigned long long>(external->wait_value.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(external->signal_value.load(std::memory_order_relaxed)),
+		            now == UINT64_MAX ? -1LL : static_cast<long long>(now),
+		            static_cast<unsigned long long>(external->good.load(std::memory_order_relaxed)));
+		// 0 = its D3D12 device is fine, 0x887a0006 = hung, 0x887a0005 = removed, 0x887a0007 = reset by others.
+		const uint64_t d3d_device = external->d3d_device.load(std::memory_order_acquire);
+		const auto     reason     = external->removed_reason.load(std::memory_order_acquire);
+		if (d3d_device != 0 && reason != nullptr) {
+			std::printf(" d3d12_removed=0x%lx", static_cast<unsigned long>(reason(d3d_device)));
+		}
+		std::printf("\n");
 	}
 	std::fflush(stdout);
 }
@@ -1626,6 +1782,7 @@ void CommandScheduler::QueuePriorityOperation(Common::UniqueFunction<void>&& ope
 
 void CommandScheduler::PriorityOperationsThread(std::stop_token stop) {
 	Common::HitchWhy::SetRole(Common::HitchWhy::Role::Prio);
+	Common::Sampler::RegisterCurrentThread("prio");
 	while (!stop.stop_requested()) {
 		PendingOperation operation;
 		{
@@ -1725,6 +1882,7 @@ CommandBuffer& CommandScheduler::BeginCommand() {
 		m_command.Begin();
 	}
 	m_dynamic_state.Invalidate();
+	g_timing.buffer.fetch_add(1, std::memory_order_relaxed);
 	m_trace_slot = GpuTraceBegin(m_graphics, m_command.Handle());
 	return m_command;
 }
@@ -1827,7 +1985,9 @@ void CommandScheduler::QueueSubmit(vk::CommandBuffer buffer, SubmitInfo& submit,
 
 	vk::Result result;
 	{
+		const auto        asked = Common::HopTrace::NowNs();
 		Common::LockGuard lock(graphics.queue_mutex);
+		const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Submit, asked);
 		FrameBreakdown::GpuBusyScope queue_scope(FrameBreakdown::GB_QUEUE_SUBMIT);
 		result = graphics.queue.submit(1, &submit_info, nullptr);
 	}

@@ -4,6 +4,7 @@
 #include "common/common.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
+#include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/freezeDump.h"
 #include "common/hostException.h"
@@ -22,10 +23,12 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/errno.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#include "loader/nhlStreamGuard.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -470,6 +473,242 @@ void StartNhlResolutionScale(uint64_t eboot_base) {
 				if (++writes <= 2000) {
 					::printf("NHL27RES: %s scale %g (was %g, min %g)\n", wrote ? "applied" : "FAILED to write",
 					         scale, current, current_min);
+				}
+			}
+		}
+	}).detach();
+}
+
+// KYTY_NHL_SET=<Class.Field=value[,...]> (NHL 27 PPSA34063 v01.003.001): hold named render settings of the game
+// (classes "WorldRender" and "Render") at the given values, for example
+// "WorldRender.DynamicAoQualityLevel=0,WorldRender.ForceDisableSSR=1". Each field is looked up by its name in the
+// game's own reflection table, so a different game version finds nothing and changes nothing. The value the game
+// had is kept and put back when the field leaves the list.
+// KYTY_NHL_SET_FILE=<path>: the list is read from this file instead, again each time the file changes (test runs).
+// KYTY_NHL_SET_DUMP=<seconds>: print all settings with their values once, that many seconds after the start.
+struct NhlClass {
+	const char* name;
+	uint64_t    slot;
+	uint64_t    table;
+	uint32_t    fields;
+	uint32_t    size;
+};
+constexpr NhlClass NhlClasses[] = {
+    {"WorldRender", 0xf4ad810, 0xebfffc0, 568, 0x914},
+    {"Render", 0xf1ef808, 0xe9e4530, 188, 0x230},
+};
+enum class NhlKind : uint32_t { None, Bool, Int, Float };
+struct NhlField {
+	std::string     key;
+	const NhlClass* klass      = nullptr;
+	uint64_t        offset     = 0;
+	NhlKind         kind       = NhlKind::None;
+	uint32_t        value      = 0;
+	uint32_t        original   = 0;
+	uint32_t        writes     = 0;
+	uint64_t        seen       = 0;
+	bool            has_before = false;
+};
+struct NhlFieldEntry {
+	uint64_t name;
+	uint64_t hash;
+	uint64_t offset;
+	uint64_t type;
+};
+
+bool NhlFieldName(uint64_t address, char* out, size_t size) {
+	for (size_t i = 0; i < size; i++) {
+		if (!NhlReadGuest(address + i, &out[i], 1)) return false;
+		if (out[i] == 0) return i != 0;
+	}
+	return false;
+}
+
+NhlKind NhlFieldKind(uint64_t eboot_base, uint64_t type) {
+	switch (type - eboot_base) {
+		case 0x108ce3e0: return NhlKind::Bool;
+		case 0x108ce7f0:
+		case 0x108ce8c0:
+		case 0xf399e00:
+		case 0x10b891a0:
+		case 0x10b89600:
+		case 0x10b89650:
+		case 0x109984f8: return NhlKind::Int;
+		case 0x108ceb30: return NhlKind::Float;
+		default: return NhlKind::None;
+	}
+}
+
+// Walks the game's field table; `visit` sees every readable entry and stops the walk with true.
+template <typename Visit>
+bool NhlWalkFields(uint64_t eboot_base, const NhlClass& klass, Visit&& visit) {
+	for (uint32_t i = 0; i < klass.fields; i++) {
+		NhlFieldEntry entry {};
+		char          name[96] = {};
+		if (!NhlReadGuest(eboot_base + klass.table + uint64_t {32} * i, &entry, sizeof(entry)) ||
+		    entry.offset >= klass.size || !NhlFieldName(entry.name, name, sizeof(name))) {
+			return false;
+		}
+		if (visit(name, entry)) return true;
+	}
+	return false;
+}
+
+bool NhlParseField(uint64_t eboot_base, const std::string& text, NhlField* out) {
+	const auto equal = text.find('=');
+	const auto dot   = text.find('.');
+	if (equal == std::string::npos || dot == std::string::npos || dot > equal) return false;
+	const auto class_name = text.substr(0, dot);
+	const auto field_name = text.substr(dot + 1, equal - dot - 1);
+	const auto value      = text.substr(equal + 1);
+	for (const auto& klass: NhlClasses) {
+		if (class_name != klass.name) continue;
+		out->klass = &klass;
+		out->key   = text.substr(0, equal);
+		if (!NhlWalkFields(eboot_base, klass, [&](const char* name, const NhlFieldEntry& entry) {
+			    if (field_name != name) return false;
+			    out->offset = entry.offset;
+			    out->kind   = NhlFieldKind(eboot_base, entry.type);
+			    return true;
+		    })) {
+			return false;
+		}
+		switch (out->kind) {
+			case NhlKind::Bool: out->value = std::atoi(value.c_str()) != 0 ? 1u : 0u; return true;
+			case NhlKind::Int: out->value = static_cast<uint32_t>(std::atoi(value.c_str())); return true;
+			case NhlKind::Float: out->value = std::bit_cast<uint32_t>(std::strtof(value.c_str(), nullptr)); return true;
+			default: return false;
+		}
+	}
+	return false;
+}
+
+std::string NhlValueText(NhlKind kind, uint32_t value) {
+	char text[48] = {};
+	if (kind == NhlKind::Float) {
+		(void)std::snprintf(text, sizeof(text), "%g", std::bit_cast<float>(value));
+	} else {
+		(void)std::snprintf(text, sizeof(text), "%d", static_cast<int>(value));
+	}
+	return text;
+}
+
+uint64_t NhlInstance(uint64_t eboot_base, const NhlClass& klass) {
+	uint64_t instance = 0;
+	if (!NhlReadGuest(eboot_base + klass.slot, &instance, sizeof(instance)) || instance == 0 ||
+	    (instance & 0xfu) != 0) {
+		return 0;
+	}
+	uint8_t last = 0;
+	return NhlReadGuest(instance + klass.size - 1, &last, 1) ? instance : 0;
+}
+
+void NhlDumpSettings(uint64_t eboot_base) {
+	for (const auto& klass: NhlClasses) {
+		const auto instance = NhlInstance(eboot_base, klass);
+		::printf("NHL27SET dump %s instance=0x%016llx\n", klass.name, static_cast<unsigned long long>(instance));
+		if (instance == 0) continue;
+		(void)NhlWalkFields(eboot_base, klass, [&](const char* name, const NhlFieldEntry& entry) {
+			const auto kind  = NhlFieldKind(eboot_base, entry.type);
+			uint32_t   value = 0;
+			if (kind != NhlKind::None &&
+			    NhlReadGuest(instance + entry.offset, &value, kind == NhlKind::Bool ? 1 : 4)) {
+				::printf("NHL27SET %s.%s=%s\n", klass.name, name, NhlValueText(kind, value).c_str());
+			}
+			return false;
+		});
+	}
+}
+
+void StartNhlSettings(uint64_t eboot_base) {
+	const char* list_env = std::getenv("KYTY_NHL_SET");
+	const char* file_env = std::getenv("KYTY_NHL_SET_FILE");
+	const char* dump_env = std::getenv("KYTY_NHL_SET_DUMP");
+	if (eboot_base == 0 || (list_env == nullptr && file_env == nullptr && dump_env == nullptr)) return;
+	const std::string list   = list_env != nullptr ? list_env : "";
+	const std::string file   = file_env != nullptr ? file_env : "";
+	const int         dump_s = dump_env != nullptr ? std::atoi(dump_env) : 0;
+	std::thread([eboot_base, list, file, dump_s] {
+		std::vector<NhlField> fields;
+		std::string           current;
+		bool                  parsed = false;
+		bool                  dumped = dump_s <= 0;
+		uint32_t              tick   = 0;
+		const auto            start  = std::chrono::steady_clock::now();
+		for (;; tick++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			if (NhlInstance(eboot_base, NhlClasses[0]) == 0 || NhlInstance(eboot_base, NhlClasses[1]) == 0) continue;
+			if (!dumped && seconds >= dump_s) {
+				dumped = true;
+				NhlDumpSettings(eboot_base);
+			}
+			std::string wanted = list;
+			if (!file.empty()) {
+				if (parsed && tick % 10 != 0) {
+					wanted = current;
+				} else {
+					wanted.clear();
+					if (auto* f = std::fopen(file.c_str(), "rb"); f != nullptr) {
+						char       buffer[4096];
+						const auto size = std::fread(buffer, 1, sizeof(buffer), f);
+						(void)std::fclose(f);
+						wanted.assign(buffer, size);
+					}
+				}
+			}
+			if (!parsed || wanted != current) {
+				parsed  = true;
+				current = wanted;
+				for (const auto& field: fields) {
+					const auto instance = NhlInstance(eboot_base, *field.klass);
+					if (field.has_before && instance != 0 && instance == field.seen) {
+						(void)NhlWriteGuest(instance + field.offset, &field.original,
+						                    field.kind == NhlKind::Bool ? 1 : 4);
+					}
+				}
+				fields.clear();
+				std::string item;
+				const auto  add = [&] {
+					if (item.empty()) return;
+					NhlField field;
+					if (NhlParseField(eboot_base, item, &field)) {
+						fields.push_back(field);
+					} else {
+						::printf("NHL27SET ignored: %s\n", item.c_str());
+					}
+					item.clear();
+				};
+				for (const char c: current) {
+					if (c == ',' || c == ';' || c == ' ' || c == '\n' || c == '\r') {
+						add();
+					} else {
+						item += c;
+					}
+				}
+				add();
+				::printf("NHL27SET t=%.1f fields=%zu list=%s\n", seconds, fields.size(),
+				         current.substr(0, current.find_first_of("\r\n")).c_str());
+			}
+			for (auto& field: fields) {
+				const auto instance = NhlInstance(eboot_base, *field.klass);
+				if (instance == 0) continue;
+				const auto size = field.kind == NhlKind::Bool ? size_t {1} : size_t {4};
+				uint32_t   now  = 0;
+				if (!NhlReadGuest(instance + field.offset, &now, size)) continue;
+				if (!field.has_before || field.seen != instance) {
+					field.has_before = true;
+					field.seen       = instance;
+					field.original   = now;
+					::printf("NHL27SET %s %s -> %s\n", field.key.c_str(), NhlValueText(field.kind, now).c_str(),
+					         NhlValueText(field.kind, field.value).c_str());
+				}
+				if (now == field.value) continue;
+				if (field.writes != 0) field.original = now; // the game wrote a new value itself
+				const bool wrote = NhlWriteGuest(instance + field.offset, &field.value, size);
+				if (++field.writes <= 5 && (field.writes > 1 || !wrote)) {
+					::printf("NHL27SET %s was %s again%s\n", field.key.c_str(), NhlValueText(field.kind, now).c_str(),
+					         wrote ? "" : "; the write FAILED");
 				}
 			}
 		}
@@ -2097,6 +2336,9 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	// The runtime automatically loads libc; other PRXs are requested by the application.
 	const auto libc_path = Libs::LibKernel::FileSystem::GetRealFilename("/app0/sce_module/libc.prx");
 	auto* libc = Common::File::IsFileExisting(libc_path) ? LoadProgram(libc_path) : nullptr;
+	if (libc == nullptr) {
+		Common::FailedFiles::Record("module", "/app0/sce_module/libc.prx", Libs::LibKernel::KERNEL_ERROR_ENOENT);
+	}
 	RelocateAll();
 
 	if (!game_patch.empty()) {
@@ -2106,6 +2348,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::Graphics::Fsr2Capture::SetEbootBase(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	if (libc != nullptr && libc->dynamic_info->init_vaddr != 0) {
 		StartModule(libc, 0, nullptr, nullptr);
@@ -2558,6 +2801,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		LOGF("tls_handler_size       = 0x%016" PRIx64 "\n", tls_handler_size);
 	}
 
+	(void)NhlStreamGuard::Install();
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}

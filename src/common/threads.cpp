@@ -309,15 +309,20 @@ uint32_t Thread::CompileWorkerCount(const CpuTopology& topology, const char* env
 	return std::clamp<uint32_t>(spare, 6, 10);
 }
 
-void Thread::PinCurrent(int logical_cpu) {
+void Thread::PinCurrent(int logical_cpu, uint64_t allowed_cpus) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	if (logical_cpu >= 0 && logical_cpu < 64) {
-		const auto mask = DWORD_PTR {1} << static_cast<uint32_t>(logical_cpu);
-		::SetThreadAffinityMask(::GetCurrentThread(), mask);
+		DWORD_PTR process_cpus = 0;
+		DWORD_PTR system_cpus  = 0;
+		if (::GetProcessAffinityMask(::GetCurrentProcess(), &process_cpus, &system_cpus) != 0 &&
+		    (process_cpus & (DWORD_PTR {1} << static_cast<uint32_t>(logical_cpu))) != 0 && (allowed_cpus & process_cpus) != 0) {
+			::SetThreadAffinityMask(::GetCurrentThread(), static_cast<DWORD_PTR>(allowed_cpus & process_cpus));
+		}
 		::SetThreadIdealProcessor(::GetCurrentThread(), static_cast<DWORD>(logical_cpu));
 	}
 #else
 	(void)logical_cpu;
+	(void)allowed_cpus;
 #endif
 }
 

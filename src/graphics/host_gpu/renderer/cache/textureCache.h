@@ -113,7 +113,7 @@ public:
 	[[nodiscard]] vk::ImageView FindRenderTarget(ImageId id, const ImageDesc& desc);
 	// stencil (optional) receives the stencil association the target refreshed, if any.
 	[[nodiscard]] vk::ImageView FindDepthTarget(ImageId id, const ImageDesc& desc,
-	                                            ImageId* stencil = nullptr);
+	                                            ImageId* stencil = nullptr, bool depth_clear = false);
 	[[nodiscard]] Image&        GetImage(ImageId id) {
 		auto& image = m_slot_images[id];
 		TouchImage(image);
@@ -140,6 +140,9 @@ public:
 	[[nodiscard]] bool IsMeta(uint64_t address);
 	[[nodiscard]] bool IsMetaCleared(uint64_t address, uint32_t slice);
 	[[nodiscard]] bool ClearMeta(uint64_t address);
+	// ClearMeta by a fill with this value (an HTile word), and the value of the last such fill (1 = none seen).
+	bool                   ClearMetaFill(uint64_t address, uint32_t value);
+	[[nodiscard]] uint32_t MetaFill(uint64_t address);
 	// The metadata surface registered at this base address: the owner image's metadata size and layer count, and
 	// whether the owner image is still registered. False if no surface is registered there.
 	[[nodiscard]] bool GetMetaInfo(uint64_t address, uint64_t* size, uint32_t* layers, bool* owner_alive);
@@ -175,6 +178,8 @@ private:
 		std::bitset<8192> clear_mask;
 		// The depth image that last acquired this HTile range.
 		ImageId owner;
+		// The value of the last metadata fill; 1 = none seen.
+		uint32_t fill = 1;
 	};
 
 	struct OverlapResult {
@@ -240,6 +245,7 @@ private:
 	void                      UntrackImageTail(ImageId id);
 	void                      MarkAsMaybeDirty(ImageId id, Image& image);
 	void                      TrackImageDownload(ImageId id, Image& image, bool storage);
+	void TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept;
 	[[nodiscard]] static bool SameBacking(const ImageInfo& cached, const ImageInfo& requested,
 	                                      bool exact_format);
 	[[nodiscard]] static BindingType UploadBinding(const Image& image);
@@ -256,6 +262,7 @@ private:
 	[[nodiscard]] ImageId       ResolveDepthOverlap(const ImageInfo& requested, BindingType binding,
 	                                                ImageId cached);
 	[[nodiscard]] ImageId       ExpandImage(const ImageInfo& info, ImageId source);
+	void DropAliasedContents(Image& image);
 	void                        RefreshImage(ImageId id);
 	void                        MaterializeColorClear(ImageId id, const ImageDesc& desc,
 	                                                uint32_t metadata_base_layer);
@@ -356,6 +363,7 @@ private:
 	uint64_t         m_image_set_epoch        = 0;
 	bool             m_stencil_own_plane      = false; // tests; KYTY_STENCIL_OWN_PLANE=1 in the game
 	bool             m_htile_owner_rule       = false; // tests; KYTY_HTILE_OWNER=1 in the game
+	char             m_upload_by              = 'O'; // KYTY_UPLOAD_TRACE: the bind that asked for an upload
 	bool             m_gc_free_budget         = false; // tests; KYTY_TEXTURE_GC_BUDGET=1 in the game
 	bool             m_readback_linear_images = false;
 	// Set while an overlap/alias resolution frees an image; only those frees write back.
@@ -386,6 +394,7 @@ private:
 	[[nodiscard]] uint64_t      ImageEpochInRegionUnlocked(uint64_t address, uint64_t size) const;
 	bool             m_readback_tiled_images  = false;
 	bool             m_readback_stills        = false;
+	bool             m_readback_tiny          = false;
 
 
 	friend struct TextureCacheTestAccess;

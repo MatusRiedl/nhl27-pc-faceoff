@@ -4,6 +4,7 @@
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/freezeDump.h"
+#include "common/hopTrace.h"
 #include "common/hostStats.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
@@ -314,9 +315,21 @@ void Presenter::Frame::Clear(CommandBuffer& command_buffer, const vk::ClearColor
 	command.clearColorImage(image.image, vk::ImageLayout::eTransferDstOptimal, &color, 1, &range);
 }
 
+// KYTY_ACQUIRE_FENCE=1: the present thread waits until the window gives its image back, not the card. The window copy is
+// submitted to the queue of the game's own work: a wait there (the image is held by Windows or the driver) also holds
+// everything submitted after it. Default 0 = the card waits. Not with frame generation (Streamline owns the swapchain).
+static bool AcquireFence() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_ACQUIRE_FENCE");
+		return value != nullptr && value[0] == '1';
+	}();
+	return on;
+}
+
 class Swapchain final {
 public:
-	enum class Status : uint8_t { Success, Recreate, SurfaceLost };
+	// Busy: the window has no free image yet (KYTY_ACQUIRE_FENCE); this frame is not presented.
+	enum class Status : uint8_t { Success, Recreate, SurfaceLost, Busy };
 
 	explicit Swapchain(WindowContext& window): m_window(window) {}
 	~Swapchain();
@@ -350,6 +363,7 @@ public:
 private:
 	vk::SurfaceFormatKHR SelectFormat();
 	void Destroy();
+	[[nodiscard]] bool   WaitForAcquired();
 	void DrawOverlay(vk::CommandBuffer command, const Presenter::Layer& layer);
 
 	WindowContext&   m_window;
@@ -366,6 +380,12 @@ private:
 	std::vector<vk::Semaphore>     m_image_acquired;
 	std::vector<uint64_t>          m_image_acquired_ticks;
 	std::vector<vk::Semaphore>     m_render_complete;
+	// KYTY_ACQUIRE_FENCE: signalled with m_image_acquired, so the present thread and not the card waits.
+	std::vector<vk::Fence>         m_acquire_fences;
+	std::vector<vk::Fence>         m_acquire_retired; // given up after a second, destroyed with the swapchain
+	bool                           m_acquire_pending  = false; // an acquired image is not free yet
+	bool                           m_acquire_drops    = false; // present mode without a queue: drop instead of waiting long
+	uint64_t                       m_acquire_start_ns = 0;
 	std::unique_ptr<SystemOverlay> m_system_overlay;
 	vk::DescriptorSetLayout        m_overlay_descriptors = nullptr;
 	vk::PipelineLayout             m_overlay_layout      = nullptr;
@@ -491,7 +511,12 @@ void Swapchain::Create() {
 		    std::clamp(m_window_extent.height, surface.capabilities.minImageExtent.height,
 		               surface.capabilities.maxImageExtent.height);
 	}
-	uint32_t image_count = surface.capabilities.minImageCount + 1;
+	// KYTY_SWAPCHAIN_EXTRA_IMAGES=<0-3>: more window images (default 0).
+	static const uint32_t extra_images = [] {
+		const char* value = std::getenv("KYTY_SWAPCHAIN_EXTRA_IMAGES");
+		return value == nullptr ? 0u : static_cast<uint32_t>(std::clamp(std::atoi(value), 0, 3));
+	}();
+	uint32_t image_count = surface.capabilities.minImageCount + 1 + extra_images;
 	if (surface.capabilities.maxImageCount != 0) {
 		image_count = std::min(image_count, surface.capabilities.maxImageCount);
 	}
@@ -569,6 +594,8 @@ void Swapchain::Create() {
 		            vk::to_string(create_info.presentMode).c_str(), modes.c_str(), m_extent.width, m_extent.height);
 		std::fflush(stdout);
 	}
+	m_acquire_drops = create_info.presentMode != vk::PresentModeKHR::eFifo &&
+	                  create_info.presentMode != vk::PresentModeKHR::eFifoRelaxed;
 	create_info.clipped = VK_TRUE;
 	RequireVulkanSuccess(graphics.device.createSwapchainKHR(&create_info, nullptr, &m_handle),
 	                     "vkCreateSwapchainKHR");
@@ -615,6 +642,15 @@ void Swapchain::Create() {
 		    graphics.device.createSemaphore(&semaphore_info, nullptr, &m_render_complete[i]),
 		    "create swapchain render-complete semaphore");
 	}
+	if (AcquireFence()) {
+		vk::FenceCreateInfo fence_info {};
+		m_acquire_fences.resize(m_images.size());
+		for (auto& fence: m_acquire_fences) {
+			RequireVulkanSuccess(graphics.device.createFence(&fence_info, nullptr, &fence),
+			                     "create swapchain acquire fence");
+		}
+	}
+	m_acquire_pending = false;
 	m_image_index = static_cast<uint32_t>(-1);
 	m_frame_index = 0;
 }
@@ -632,8 +668,25 @@ void Swapchain::Destroy() {
 
 	{
 		Common::LockGuard queue_lock(graphics.queue_mutex);
-		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
+		RequireVulkanSuccess(FrameGen::WaitBeforeSwapchainDestroy(graphics.device, graphics.queue),
+		                     "wait for swapchain queue");
 	}
+	if (m_acquire_pending && m_frame_index < m_acquire_fences.size()) {
+		// The window may still signal the semaphore and the fence: wait, at most one second.
+		(void)graphics.device.waitForFences(1, &m_acquire_fences[m_frame_index], VK_TRUE, 1000000000ull);
+		m_acquire_pending = false;
+	}
+	for (const auto fence: m_acquire_fences) {
+		if (fence != nullptr) {
+			graphics.device.destroyFence(fence, nullptr);
+		}
+	}
+	for (const auto fence: m_acquire_retired) {
+		(void)graphics.device.waitForFences(1, &fence, VK_TRUE, 1000000000ull);
+		graphics.device.destroyFence(fence, nullptr);
+	}
+	m_acquire_fences.clear();
+	m_acquire_retired.clear();
 	m_fsr1.clear();
 	m_fsr1_status.clear();
 	if (m_system_overlay != nullptr) {
@@ -721,15 +774,67 @@ bool Swapchain::NeedsResize() const {
 	       m_window_extent.height != m_window.graphic_ctx.screen_height;
 }
 
+// The image of the last vkAcquireNextImageKHR call is free (its fence is signalled; the fence is reset). Present modes
+// without a queue wait KYTY_ACQUIRE_WAIT_MS (default 8) and then say no: this frame is dropped and the next one takes
+// the image. Present modes with a queue wait up to a second and then leave the wait to the card, as without the fence.
+bool Swapchain::WaitForAcquired() {
+	static const uint64_t wait_ms = [] {
+		const char* value = std::getenv("KYTY_ACQUIRE_WAIT_MS");
+		return value == nullptr ? uint64_t {8} : static_cast<uint64_t>(std::clamp(std::atoi(value), 0, 1000));
+	}();
+	const auto fence  = m_acquire_fences[m_frame_index];
+	const auto result = m_window.graphic_ctx.device.waitForFences(
+	    1, &fence, VK_TRUE, m_acquire_drops ? wait_ms * 1000000ull : 1000000000ull);
+	if (result != vk::Result::eSuccess && result != vk::Result::eTimeout) {
+		ReportIfDeviceLost(m_window.graphic_ctx, result, "wait for window image");
+		EXIT("wait for window image failed: %s\n", vk::to_string(result).c_str());
+	}
+	static uint32_t lines   = 0;
+	static uint32_t dropped = 0;
+	const auto      ms      = static_cast<double>(Common::HopTrace::NowNs() - m_acquire_start_ns) / 1e6;
+	if (result == vk::Result::eTimeout && m_acquire_drops) {
+		dropped++;
+		return false;
+	}
+	if (ms >= 4.0 && (++lines <= 200 || lines % 20 == 0)) {
+		std::printf("NHL27ACQUIRE: n=%u ms=%.1f timeout=%d frame=%u image=%u dropped=%u\n", lines, ms,
+		            result == vk::Result::eTimeout ? 1 : 0, m_frame_index, m_image_index, dropped);
+		std::fflush(stdout);
+	}
+	if (result == vk::Result::eSuccess) {
+		RequireVulkanSuccess(m_window.graphic_ctx.device.resetFences(1, &fence), "reset window image fence");
+	} else {
+		// Still not signalled: a fence that is used cannot be used again, so this slot gets a new one.
+		vk::FenceCreateInfo fence_info {};
+		vk::Fence           replacement;
+		RequireVulkanSuccess(m_window.graphic_ctx.device.createFence(&fence_info, nullptr, &replacement),
+		                     "create swapchain acquire fence");
+		m_acquire_retired.push_back(fence);
+		m_acquire_fences[m_frame_index] = replacement;
+	}
+	m_acquire_pending = false;
+	return true;
+}
+
 Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {
 	EXIT_IF(m_handle == nullptr || m_frame_index >= m_image_acquired.size());
+	if (m_acquire_pending) {
+		const Common::HopTrace::AcquireScope acquire;
+		return WaitForAcquired() ? Status::Success : Status::Busy;
+	}
+	const bool use_fence = !m_acquire_fences.empty() && !FrameGen::Active();
 	// Repeated frames can wrap the semaphore ring without acquiring a new source frame.
 	// Wait for the submission that consumed this slot before signaling it again.
 	scheduler.Wait(m_image_acquired_ticks[m_frame_index]);
 	m_image_index     = static_cast<uint32_t>(-1);
-	const auto result = m_window.graphic_ctx.device.acquireNextImageKHR(
-	    m_handle, std::numeric_limits<uint64_t>::max(), m_image_acquired[m_frame_index], nullptr,
-	    &m_image_index);
+	m_acquire_start_ns = Common::HopTrace::NowNs();
+	const auto result = [this, use_fence] {
+		const Common::HopTrace::AcquireScope acquire;
+		return m_window.graphic_ctx.device.acquireNextImageKHR(
+		    m_handle, std::numeric_limits<uint64_t>::max(), m_image_acquired[m_frame_index],
+		    use_fence ? m_acquire_fences[m_frame_index] : vk::Fence(nullptr), &m_image_index);
+	}();
+	m_acquire_pending = use_fence && (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR);
 	switch (result) {
 		case vk::Result::eSuccess: break;
 		case vk::Result::eSuboptimalKHR:
@@ -749,6 +854,10 @@ Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {
 			EXIT("vkAcquireNextImageKHR failed: %s\n", vk::to_string(result).c_str());
 	}
 	EXIT_IF(m_image_index >= m_images.size());
+	if (m_acquire_pending) {
+		const Common::HopTrace::AcquireScope acquire;
+		return WaitForAcquired() ? Status::Success : Status::Busy;
+	}
 	return Status::Success;
 }
 
@@ -1161,6 +1270,7 @@ Swapchain::Status Swapchain::Present() {
 	vk::Result result;
 	{
 		Common::LockGuard lock(m_window.graphic_ctx.queue_mutex);
+		const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Present);
 		Common::EventTrace::Record(Common::EventTrace::PRESENT, m_image_index);
 		result = m_window.graphic_ctx.queue.presentKHR(&present);
 	}
@@ -1388,6 +1498,10 @@ static void TrackPresentInterval(const GraphicContext& graphics) {
 		            static_cast<unsigned long long>(stats.largest >> 20u),
 		            static_cast<unsigned long long>(stats.retries));
 		PrintGuestMemoryLine();
+		static const bool memory_report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+		if (memory_report) {
+			graphics.LogMemoryBudget();
+		}
 	}
 	std::fflush(stdout);
 	window_ms.clear();
@@ -1537,6 +1651,10 @@ void Presenter::Impl::Present() {
 			return;
 		}
 		auto status = swapchain.AcquireNextImage(present_scheduler);
+		if (status == Swapchain::Status::Busy) {
+			Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
+			return;
+		}
 		if (status != Swapchain::Status::Success) {
 			RecoverSwapchain(status);
 			continue;

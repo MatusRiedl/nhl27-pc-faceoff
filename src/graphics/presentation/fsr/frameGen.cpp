@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -125,14 +126,21 @@ const char* StatusName(sl::DLSSGStatus status) {
 //   KYTY_DLSSG_TAG_LIFETIME=present  tags valid until present (default: copied at tag time)
 //   KYTY_DLSSG_REFLEX_SLEEP=n   0 never, 1 on the CPU flip path (default), 2 also on the GPU path
 //   KYTY_DLSSG_ALLOW_UNSIGNED=1 skip the NVIDIA signature check of sl.interposer.dll (development DLLs)
+//   KYTY_DLSSG_RECREATE=n       swapchain recreate for a switch: 1 each time (before v0.50), 0 never
+//                               (default: at the first switch-on only)
+//   KYTY_DLSSG_DEVICE_IDLE=0    before a swapchain is destroyed wait for our queue only (before v0.50)
+//   KYTY_DLSSG_DBG_TOGGLE=n     forces the gate off and on every n presents (above 100)
 struct Config {
-	bool     switch_on      = false;
-	bool     dlss           = false;
-	bool     hold           = false;
-	bool     until_present  = false;
-	bool     allow_unsigned = false;
-	uint32_t frames         = 1;
-	int      reflex_sleep   = 1;
+	bool           switch_on      = false;
+	bool           dlss           = false;
+	bool           hold           = false;
+	bool           until_present  = false;
+	bool           allow_unsigned = false;
+	uint32_t       frames         = 1;
+	int            reflex_sleep   = 1;
+	uint32_t       toggle         = 0;
+	SwitchRecreate recreate       = SwitchRecreate::FirstOn;
+	bool           device_idle    = true;
 };
 
 bool EnvIs(const char* name, const char* value) {
@@ -152,6 +160,15 @@ Config ReadConfig() {
 	}
 	if (const char* v = std::getenv("KYTY_DLSSG_REFLEX_SLEEP")) {
 		c.reflex_sleep = std::clamp(std::atoi(v), 0, 2);
+	}
+	if (EnvIs("KYTY_DLSSG_RECREATE", "1")) {
+		c.recreate = SwitchRecreate::Always;
+	} else if (EnvIs("KYTY_DLSSG_RECREATE", "0")) {
+		c.recreate = SwitchRecreate::Never;
+	}
+	c.device_idle = !EnvIs("KYTY_DLSSG_DEVICE_IDLE", "0");
+	if (const char* v = std::getenv("KYTY_DLSSG_DBG_TOGGLE")) {
+		c.toggle = static_cast<uint32_t>(std::max(std::atoi(v), 0));
 	}
 	return c;
 }
@@ -487,12 +504,17 @@ PFN_vkGetInstanceProcAddr LoaderBeforeInstance(PFN_vkGetInstanceProcAddr plain) 
 	}
 	{
 		std::lock_guard lock(g.mutex);
-		g.gate = ModeGate(ModeGate::Config {60, 30, g.cfg.hold});
+		g.gate      = ModeGate(ModeGate::Config {60, 30, g.cfg.hold});
+		g.sequencer = ModeSequencer(30, g.cfg.recreate);
 	}
 	g.active.store(true);
-	Log("loader=streamline frames=%u hold=%d tag_lifetime=%s reflex_sleep=%d signature=%s", g.cfg.frames,
-	    g.cfg.hold ? 1 : 0, g.cfg.until_present ? "present" : "now", g.cfg.reflex_sleep,
-	    g.cfg.allow_unsigned ? "skipped" : "ok");
+	Log("loader=streamline frames=%u hold=%d tag_lifetime=%s reflex_sleep=%d signature=%s recreate=%s device_idle=%d toggle=%u",
+	    g.cfg.frames, g.cfg.hold ? 1 : 0, g.cfg.until_present ? "present" : "now", g.cfg.reflex_sleep,
+	    g.cfg.allow_unsigned ? "skipped" : "ok",
+	    g.cfg.recreate == SwitchRecreate::Always    ? "always"
+	    : g.cfg.recreate == SwitchRecreate::FirstOn ? "first"
+	                                                : "never",
+	    g.cfg.device_idle ? 1 : 0, g.cfg.toggle);
 	return api.get_instance_proc;
 }
 
@@ -621,20 +643,18 @@ VkPresentModeKHR AdjustPresentMode(VkPresentModeKHR requested, bool mailbox_avai
 	if (!g.ready.load()) {
 		return requested;
 	}
-	bool frame_gen = false;
-	{
-		std::lock_guard lock(g.mutex);
-		frame_gen = g.sequencer.FrameGenPresentMode();
-	}
-	if (!frame_gen) {
-		return requested;
-	}
 	VkPresentModeKHR result = requested;
 	switch (PresentModeFor(true, ToMode(requested), mailbox_available, immediate_available)) {
 		case PresentMode::Mailbox: result = VK_PRESENT_MODE_MAILBOX_KHR; break;
 		case PresentMode::Immediate: result = VK_PRESENT_MODE_IMMEDIATE_KHR; break;
 		default: break;
 	}
+	std::lock_guard lock(g.mutex);
+	if (!g.sequencer.FrameGenPresentMode()) {
+		g.sequencer.SwapchainCreated(result == requested);
+		return requested;
+	}
+	g.sequencer.SwapchainCreated(true);
 	Log("present-mode requested=%d frame_gen=%d", static_cast<int>(requested), static_cast<int>(result));
 	return result;
 }
@@ -703,7 +723,7 @@ PresentStep BeforePresent(uint32_t width, uint32_t height) {
 		}
 	}
 	const bool window_ok = width != 0 && height != 0 && std::min(width, height) >= g.min_size;
-	const auto step      = g.gate.Update({take.new_frame, window_ok});
+	const auto step      = g.gate.Update({take.new_frame && ToggleAllows(g.presents, g.cfg.toggle), window_ok});
 	const auto out       = g.sequencer.BeforePresent(step.on);
 	if (out.set_options) {
 		SetModeLocked(out.options_on);
@@ -748,6 +768,28 @@ void BeforeOutsideRecreate() {
 	if (out.set_options) {
 		SetModeLocked(false);
 	}
+}
+
+vk::Result WaitBeforeSwapchainDestroy(vk::Device device, vk::Queue queue) {
+	auto& g = G();
+	if (!g.active.load() || !g.cfg.device_idle) {
+		return queue.waitIdle();
+	}
+	// Streamline presents the game's and the generated frames on a queue of its own, which still uses our
+	// semaphores and the swapchain after our queue is idle. Every queue of ours submits under the queue mutex.
+	static std::atomic<uint32_t> waits {0};
+	const uint32_t               number = waits.fetch_add(1) + 1;
+	const bool                   log    = number <= 8;
+	if (log) {
+		Log("device idle wait %u before the swapchain is destroyed", number);
+	}
+	const auto start  = std::chrono::steady_clock::now();
+	const auto result = device.waitIdle();
+	const auto ms     = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if (log || ms > 100.0 || result != vk::Result::eSuccess) {
+		Log("device idle wait %u done result=%d %.2f ms", number, static_cast<int>(result), ms);
+	}
+	return result;
 }
 
 void PresentStart() {

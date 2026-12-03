@@ -65,7 +65,12 @@ namespace Libs::Graphics {
 
 namespace {
 
-constexpr auto DriverCacheSaveInterval = std::chrono::minutes {5};
+// How long after a driver-cache write a new pipeline may write it again from the thread that made it (draw or
+// compute). That write (about 330 MB: get the data, hash it, write and flush the file) ran inside a frame and took
+// 180-320 ms on a fast disk (2026-11-24 logs: C2, GT3, B5b). The save thread writes new pipelines every 60 s and
+// Save() writes at exit, so this interval is one year: the frame never writes the cache. Only the value changes,
+// not the code that uses it, so the PGO profile still matches.
+constexpr auto DriverCacheSaveInterval = std::chrono::minutes {60 * 24 * 365};
 
 uint8_t RemapSourceAlphaFactor(uint8_t factor) {
 	switch (static_cast<Prospero::BlendFactor>(factor)) {

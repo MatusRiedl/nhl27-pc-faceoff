@@ -9,6 +9,8 @@
 // instead of refusing allocations. 0 leaves both off.
 // KYTY_DBG_VRAM_RESERVE_MB=N (tests only, default 0): hold N MB of video memory from start-up, at the highest memory
 // priority, to reproduce a smaller card (10000 on a 16 GB card leaves about what a 6 GB card has).
+// KYTY_DBG_VRAM_RESERVE_HIDE=1 (tests only, with the reserve): the block is taken out of the card size, the budget and
+// the usage the emulator sees (vma.cpp), so the cleaners and the block sizes act as on the smaller card.
 // Images that video memory refuses go to system memory (vma.cpp, CreateImageOrSpill) instead of ending the run.
 
 #include <cstdint>

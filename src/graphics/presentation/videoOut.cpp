@@ -230,7 +230,10 @@ public:
 	void Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer);
 	void Complete(uint64_t request_id);
 	void WaitForSubmitSlot(VideoOutConfig& cfg);
-	bool Flip(uint32_t micros);
+	bool Flip(uint32_t micros, bool late = false);
+	// Present thread (KYTY_LATE_FLIP_NOW): waits until the next flip is ready, at most to `deadline` (performance counter),
+	// and presents it at once.
+	bool FlipWhenReady(uint64_t deadline, uint64_t period, uint32_t interval, uint64_t frequency);
 	void GetFlipStatus(VideoOutConfig& cfg, VideoOutFlipStatus& out);
 	bool IsSafeForRendering(VideoOutConfig& cfg, int index);
 
@@ -264,6 +267,8 @@ private:
 	bool                 m_processing      = false;
 	bool                 m_gpu_waiting     = false;
 	uint64_t             m_next_request_id = 1;
+	// Present thread only: the last flip was shown between two vblanks, and no flip before this time.
+	uint64_t             m_late_until      = 0;
 };
 
 struct VideoOutDriver::Impl {
@@ -297,6 +302,8 @@ public:
 	void VblankBegin();
 	void VblankEnd();
 	void PresentThread(std::stop_token token);
+	// After a vblank without a flip: the number of vblanks a flip of the main port stays, or 0 when none is overdue.
+	uint32_t OverdueInterval();
 
 private:
 	Common::Mutex            m_mutex;
@@ -535,6 +542,18 @@ static bool IsFlipDueLocked(const VideoOutConfig& cfg, uint64_t generation) {
 	}
 	return (cfg.vblank_status.count % static_cast<uint64_t>(interval)) == 0;
 }
+
+// A frame that missed its vblank is shown as soon as it is ready (a game frame of 36 ms takes 36 ms at 30 Hz, one of 18 ms
+// takes 18 ms at 60 Hz), not at the next vblank (50 ms, 33 ms). Vblanks keep their time, so the game keeps its speed.
+// KYTY_LATE_FLIP_NOW=0: old way.
+static bool LateFlipNow() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_LATE_FLIP_NOW");
+		return value == nullptr || value[0] != '0';
+	}();
+	return on;
+}
+static std::atomic<uint32_t> g_late_flips {0};
 
 static bool IsValidBufferIndex(int index) {
 	return index >= VIDEO_OUT_BUFFER_INDEX_BLACK && index < VIDEO_OUT_BUFFER_NUM_MAX;
@@ -923,18 +942,45 @@ void VideoOutDriver::Impl::VblankEnd() {
 			if (report) {
 				std::printf("NHL27FPS: handle=%d t=%.1f s flips=%" PRIu64 " rate=%d\n", i,
 				            static_cast<double>(LibKernel::KernelGetProcessTime()) / 1e6, flips, rate);
+				if (const auto late = g_late_flips.exchange(0, std::memory_order_relaxed); late != 0) {
+					std::printf("NHL27LATEFLIP: n=%u\n", late);
+				}
 				std::fflush(stdout);
 			}
 		}
 	}
 }
 
+uint32_t VideoOutDriver::Impl::OverdueInterval() {
+	Common::LockGuard lock(m_mutex);
+	auto&             ctx = m_video_out_ctx[1];
+	if (!ctx.opened) {
+		return 0;
+	}
+	Common::LockGuard ctx_lock(ctx.mutex);
+	if (ctx.closing || ctx.bus != VIDEO_OUT_BUS_TYPE_MAIN || ctx.flip_status.count == 0) {
+		return 0;
+	}
+	const auto interval = static_cast<uint32_t>(std::max(ctx.flip_rate, 0)) + 1u;
+	const auto since    = ctx.vblank_status.count - 1u - ctx.last_flip_vblank;
+	// A game that has not flipped for a while (loading) is left alone.
+	return since >= interval && since < interval + 6u ? interval : 0u;
+}
+
 void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	const auto frequency = Common::Timer::QueryPerformanceFrequency();
 	EXIT_IF(frequency == 0);
 
-	int64_t total_wait = 0;
+	int64_t  total_wait = 0;
+	uint64_t period     = 0;
 	while (!token.stop_requested()) {
+		if (period != 0 && total_wait > 0 && LateFlipNow() && !m_presenter.IsGuestPaused()) {
+			if (const auto interval = OverdueInterval(); interval != 0) {
+				const auto begin = Common::Timer::QueryPerformanceCounter();
+				(void)m_flip_queue.FlipWhenReady(begin + static_cast<uint64_t>(total_wait), period, interval, frequency);
+				total_wait -= static_cast<int64_t>(Common::Timer::QueryPerformanceCounter() - begin);
+			}
+		}
 		const auto sleep_begin = Common::Timer::QueryPerformanceCounter();
 		if (total_wait > 0) {
 			const auto remaining_us =
@@ -953,7 +999,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		    hz > refresh) {
 			refresh = hz;
 		}
-		const auto period = std::max(frequency / refresh, uint64_t {1});
+		period = std::max(frequency / refresh, uint64_t {1});
 
 		if (m_presenter.IsGuestPaused()) {
 			(void)m_presenter.PresentLastFrame();
@@ -1309,8 +1355,48 @@ bool FlipQueue::IsSafeForRendering(VideoOutConfig& cfg, int index) {
 	return safe;
 }
 
-bool FlipQueue::Flip(uint32_t micros) {
+bool FlipQueue::FlipWhenReady(uint64_t deadline, uint64_t period, uint32_t interval, uint64_t frequency) {
+	const auto ready = [this] {
+		Common::LockGuard lock(m_mutex);
+		const auto        owner = std::find_if(m_requests.begin(), m_requests.end(), [](const auto& r) { return r.group == r.id; });
+		if (owner == m_requests.end()) {
+			return false;
+		}
+		const auto group = owner->id;
+		return std::none_of(m_cpu_requests.begin(), m_cpu_requests.end(), [group](const auto& r) { return r.group == group; }) &&
+		       std::all_of(m_requests.begin(), m_requests.end(),
+		                   [group](const auto& r) { return r.group != group || r.state == RequestState::Ready; });
+	};
+	const auto margin = frequency / 2000u; // the last half millisecond belongs to the vblank
+	while (true) {
+		const auto now = Common::Timer::QueryPerformanceCounter();
+		if (now + margin >= deadline) {
+			return false;
+		}
+		if (now >= m_late_until && ready()) {
+			if (!Flip(0, true)) {
+				return false;
+			}
+			// The next one not earlier than a whole frame later (a sixteenth of a vblank less, so the flips come back to
+			// the vblanks).
+			m_late_until = now + period * interval - period / 16u;
+			g_late_flips.fetch_add(1, std::memory_order_relaxed);
+			return true;
+		}
+		const auto left = now < m_late_until ? std::min(m_late_until, deadline - margin) - now : frequency / 2000u;
+		Common::Thread::SleepMicro(static_cast<uint32_t>(std::max<uint64_t>(std::min(left, frequency / 2000u) * 1000000u / frequency, 50u)));
+	}
+}
+
+bool FlipQueue::Flip(uint32_t micros, bool late) {
 	KYTY_PROFILER_BLOCK("FlipQueue::Flip");
+
+	if (!late && m_late_until != 0) {
+		if (Common::Timer::QueryPerformanceCounter() < m_late_until) {
+			return false;
+		}
+		m_late_until = 0;
+	}
 
 	m_mutex.Lock();
 	if (m_requests.empty()) {
@@ -1412,7 +1498,7 @@ bool FlipQueue::Flip(uint32_t micros) {
 		}
 		auto& r = *it;
 		r.cfg->flip_status.count++;
-		r.cfg->last_flip_vblank                     = r.cfg->vblank_status.count;
+		r.cfg->last_flip_vblank                     = r.cfg->vblank_status.count - (late ? 1u : 0u);
 		r.cfg->flip_status.processTime              = LibKernel::KernelGetProcessTime();
 		r.cfg->flip_status.processTimeCounter       = LibKernel::KernelGetProcessTimeCounter();
 		r.cfg->flip_status.submitProcessTimeCounter = r.submit_ptc;

@@ -23,10 +23,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Libs::Graphics {
@@ -42,15 +49,93 @@ struct RecycledImage {
 	VkImage             image      = VK_NULL_HANDLE;
 	VmaAllocation       allocation = nullptr;
 	uint64_t            size       = 0;
+	std::chrono::steady_clock::time_point time {};
 };
 
-constexpr size_t   RecycledImagesMax     = 32;
+// A list of 32 was always full of small streamed textures: the large targets dropped out before the next frame needed
+// them, and the draw thread gave their memory back to the driver (0.45 ms a frame). KYTY_RECYCLE_IMAGES overrides.
+// What nobody asked for in two seconds goes, at most four a call: the list holds the images that really come back.
+size_t                              g_recycled_images_max = 256;
+constexpr std::chrono::milliseconds RecycledImageAge {2000};
+constexpr int                       RecycledImagesPerCall = 4;
 // NHL 27 frees and recreates about seven aliased full-screen targets (some 125 MiB) every frame.
-constexpr uint64_t RecycledImageBytesMax = 768ull * 1024 * 1024;
+// Cards with little video memory keep less (SmallVideoMemory, CreateAllocator).
+uint64_t g_recycled_bytes_max = 768ull * 1024 * 1024;
+
+// KYTY_DBG_VRAM_RESERVE_HIDE=1 (tests only, with KYTY_DBG_VRAM_RESERVE_MB): the held test block is taken out of the
+// card size, the budget and the usage that the emulator sees. The cleaners' limits, the block sizes and the free thread
+// then act as on a card that has only the rest. Without it the cleaners count the block as game memory and clean harder
+// than on a real small card. 0 when off: the subtractions below change nothing.
+uint64_t g_hidden_vram = 0;
 
 std::mutex                 g_recycled_mutex;
 std::vector<RecycledImage> g_recycled;
 uint64_t                   g_recycled_bytes = 0;
+uint64_t                   g_recycled_hits    = 0; // images that got their memory from the list
+uint64_t                   g_recycled_misses  = 0; // images with new memory
+uint64_t                   g_recycled_evicted = 0; // images that left the list unused
+
+// KYTY_MEM_REPORT=1 (diagnostic): which images hold the video memory. Off: one branch per image.
+struct ReportedImage {
+	vk::ImageCreateInfo create;
+	uint64_t            size = 0;
+};
+std::mutex                                 g_report_mutex;
+std::unordered_map<VkImage, ReportedImage> g_report_images;
+
+bool MemoryReportEnabled() {
+	static const bool enabled = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	return enabled;
+}
+
+void ReportImageCreated(VmaAllocator allocator, VkImage image, VmaAllocation allocation, const vk::ImageCreateInfo& create) {
+	VmaAllocationInfo info {};
+	vmaGetAllocationInfo(allocator, allocation, &info);
+	std::lock_guard lock(g_report_mutex);
+	g_report_images[image] = {create, info.size};
+}
+
+void ReportImageDeleted(VkImage image) {
+	std::lock_guard lock(g_report_mutex);
+	g_report_images.erase(image);
+}
+
+void PrintMemoryReport() {
+	struct Group {
+		uint64_t bytes = 0;
+		uint32_t count = 0;
+	};
+	std::map<std::string, Group> groups;
+	Group                        targets;
+	Group                        sampled;
+	{
+		std::lock_guard lock(g_report_mutex);
+		for (const auto& [image, entry]: g_report_images) {
+			const auto& c      = entry.create;
+			const bool  target = static_cast<bool>(c.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+			                                                 vk::ImageUsageFlagBits::eDepthStencilAttachment));
+			char key[160];
+			std::snprintf(key, sizeof(key), "%s %s %ux%ux%u layers=%u mips=%u%s", target ? "target" : "texture",
+			              vk::to_string(c.format).c_str(), c.extent.width, c.extent.height, c.extent.depth, c.arrayLayers,
+			              c.mipLevels, (c.usage & vk::ImageUsageFlagBits::eStorage) ? " storage" : "");
+			auto& group = groups[key];
+			group.bytes += entry.size;
+			group.count++;
+			auto& sum = target ? targets : sampled;
+			sum.bytes += entry.size;
+			sum.count++;
+		}
+	}
+	std::vector<std::pair<std::string, Group>> sorted(groups.begin(), groups.end());
+	std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+	printf("NHL27MEMREP: images %u (targets %u = %" PRIu64 " MB, textures %u = %" PRIu64 " MB), %zu groups\n",
+	       targets.count + sampled.count, targets.count, targets.bytes >> 20u, sampled.count, sampled.bytes >> 20u,
+	       sorted.size());
+	for (size_t i = 0; i < std::min<size_t>(sorted.size(), 60); i++) {
+		printf("NHL27MEMREP: %8.1f MB n=%-4u %s\n", static_cast<double>(sorted[i].second.bytes) / 1048576.0,
+		       sorted[i].second.count, sorted[i].first.c_str());
+	}
+}
 
 bool Recyclable(const vk::ImageCreateInfo& create) {
 	return create.pNext == nullptr && create.tiling == vk::ImageTiling::eOptimal &&
@@ -64,7 +149,134 @@ bool SameCreateInfo(const vk::ImageCreateInfo& a, const vk::ImageCreateInfo& b) 
 	       a.samples == b.samples && a.usage == b.usage;
 }
 
+bool FreeThreadOn() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_FREE_THREAD");
+		return value == nullptr || value[0] != '0';
+	}();
+	return on;
+}
+
+// The helper thread of DestroyBufferLater / DestroyImageLater. Lives until the process ends.
+class FreeThread {
+public:
+	struct Item {
+		VmaAllocator  allocator  = nullptr;
+		VkBuffer      buffer     = VK_NULL_HANDLE;
+		VkImage       image      = VK_NULL_HANDLE;
+		VmaAllocation allocation = nullptr;
+	};
+
+	static FreeThread& Instance() {
+		static auto* instance = new FreeThread;
+		return *instance;
+	}
+	void Push(const Item& item) {
+		{
+			std::lock_guard lock(m_mutex);
+			m_items.push_back(item);
+		}
+		m_wake.notify_one();
+	}
+	// Returns whether there was something to wait for.
+	bool Drain() {
+		std::unique_lock lock(m_mutex);
+		const bool       waited = m_busy || !m_items.empty();
+		m_idle.wait(lock, [this] { return !m_busy && m_items.empty(); });
+		return waited;
+	}
+
+private:
+	FreeThread() {
+		std::thread([this] { Run(); }).detach();
+	}
+	void Run() {
+		using Clock = std::chrono::steady_clock;
+		std::vector<Item> items;
+		auto              report = Clock::now() + std::chrono::seconds(10);
+		uint32_t          count = 0;
+		uint32_t          longest_group = 0;
+		double            total_ms = 0.0;
+		double            longest_ms = 0.0;
+		while (true) {
+			{
+				std::unique_lock lock(m_mutex);
+				m_busy = false;
+				if (m_items.empty()) {
+					m_idle.notify_all();
+				}
+				m_wake.wait(lock, [this] { return !m_items.empty(); });
+				items.swap(m_items);
+				m_busy = true;
+			}
+			const auto begin = Clock::now();
+			for (const auto& item: items) {
+				if (item.buffer != VK_NULL_HANDLE) {
+					vmaDestroyBuffer(item.allocator, item.buffer, item.allocation);
+				} else {
+					vmaDestroyImage(item.allocator, item.image, item.allocation);
+				}
+			}
+			const auto end = Clock::now();
+			const auto ms  = std::chrono::duration<double, std::milli>(end - begin).count();
+			count += static_cast<uint32_t>(items.size());
+			total_ms += ms;
+			if (ms > longest_ms) {
+				longest_ms    = ms;
+				longest_group = static_cast<uint32_t>(items.size());
+			}
+			items.clear();
+			if (end >= report) {
+				std::printf("NHL27FREE: n=%u ms=%.1f longest=%.1f (%u blocks)\n", count, total_ms, longest_ms, longest_group);
+				std::fflush(stdout);
+				report        = end + std::chrono::seconds(10);
+				count         = 0;
+				longest_group = 0;
+				total_ms      = 0.0;
+				longest_ms    = 0.0;
+			}
+		}
+	}
+
+	std::mutex              m_mutex;
+	std::condition_variable m_wake;
+	std::condition_variable m_idle;
+	std::vector<Item>       m_items;
+	bool                    m_busy = false;
+};
+
+// Whether the helper thread frees the block. Not when video memory is over 85 % of its budget: there the next allocation
+// needs the memory at once, or it goes to system memory.
+bool FreeLater(VmaAllocator allocator) {
+	if (!FreeThreadOn()) {
+		return false;
+	}
+	const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+	vmaGetMemoryProperties(allocator, &properties);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	VkDeviceSize largest = 0;
+	VkDeviceSize usage   = 0;
+	VkDeviceSize budget  = 0;
+	for (uint32_t i = 0; i < properties->memoryHeapCount; i++) {
+		const auto& heap = properties->memoryHeaps[i];
+		if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && heap.size > largest) {
+			largest = heap.size;
+			usage   = budgets[i].usage;
+			budget  = budgets[i].budget;
+		}
+	}
+	usage -= std::min(usage, g_hidden_vram);
+	budget -= std::min(budget, g_hidden_vram);
+	return usage < budget / 100 * 85;
+}
+
+bool DrainFreeThread() {
+	return FreeThreadOn() && FreeThread::Instance().Drain();
+}
+
 void DestroyRecycledImages(VmaAllocator allocator) {
+	(void)DrainFreeThread();
 	std::lock_guard lock(g_recycled_mutex);
 	for (const auto& entry: g_recycled) {
 		vmaDestroyImage(allocator, entry.image, entry.allocation);
@@ -148,11 +360,12 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 // KYTY_DBG_VRAM_RESERVE_MB=N (tests only, vramPolicy.h): hold N MB of video memory for the whole run, in 512 MiB
 // blocks at the highest priority (when memory priority is on), so a 16 GB card behaves like a smaller one. The blocks
 // are never freed; process exit returns them.
-[[gnu::noinline]] void ReserveDebugVram(VkDevice device, const vk::PhysicalDeviceMemoryProperties& properties) noexcept {
+// Returns the bytes held.
+[[gnu::noinline]] uint64_t ReserveDebugVram(VkDevice device, const vk::PhysicalDeviceMemoryProperties& properties) noexcept {
 	const char* env = std::getenv("KYTY_DBG_VRAM_RESERVE_MB");
 	const long long reserve_mb = env != nullptr ? std::atoll(env) : 0;
 	if (reserve_mb <= 0) {
-		return;
+		return 0;
 	}
 	uint32_t type_index = UINT32_MAX;
 	for (uint32_t type = 0; type < properties.memoryTypeCount; type++) {
@@ -164,7 +377,7 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	}
 	if (type_index == UINT32_MAX) {
 		std::printf("NHL27VRAM: debug reserve skipped, no video-memory type\n");
-		return;
+		return 0;
 	}
 	constexpr uint64_t Block    = 512ull * 1024 * 1024;
 	const uint64_t     wanted   = static_cast<uint64_t>(reserve_mb) * 1024 * 1024;
@@ -192,6 +405,25 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	            type_index, result == VK_SUCCESS ? "" : ", stopped: ",
 	            result == VK_SUCCESS ? "" : vk::to_string(static_cast<vk::Result>(result)).c_str());
 	std::fflush(stdout);
+	return held;
+}
+
+// Megabytes from an environment variable, or the default.
+uint64_t MegabytesFromEnv(const char* name, uint64_t fallback) {
+	const char*     env = std::getenv(name);
+	const long long mb  = env != nullptr ? std::atoll(env) : 0;
+	return mb > 0 ? static_cast<uint64_t>(mb) * 1024 * 1024 : fallback;
+}
+
+// The largest video memory heap.
+uint64_t VideoMemorySize(const vk::PhysicalDeviceMemoryProperties& properties) {
+	uint64_t size = 0;
+	for (uint32_t heap = 0; heap < properties.memoryHeapCount; heap++) {
+		if (properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+			size = std::max<uint64_t>(size, properties.memoryHeaps[heap].size);
+		}
+	}
+	return size;
 }
 
 } // namespace
@@ -236,12 +468,39 @@ bool GraphicContext::CreateAllocator() {
 		info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 	}
 
+	// Cards with up to 9 GiB: smaller blocks (less unused space in half-filled ones) and fewer kept images.
+	// KYTY_VMA_BLOCK_MB and KYTY_RECYCLE_MB override.
+	constexpr uint64_t MiB   = 1024 * 1024;
+	const char*        hide  = std::getenv("KYTY_DBG_VRAM_RESERVE_HIDE");
+	const uint64_t     hidden =
+	    hide != nullptr && std::atoi(hide) == 1 ? MegabytesFromEnv("KYTY_DBG_VRAM_RESERVE_MB", 0) : 0;
+	const uint64_t     card  = VideoMemorySize(physical_device_memory_properties);
+	const uint64_t     video = card - std::min(card, hidden);
+	const bool         small = video != 0 && video <= 9ull * 1024 * MiB;
+	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", small ? 64 * MiB : 0);
+	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", small ? 256 * MiB : g_recycled_bytes_max);
+	if (const char* images = std::getenv("KYTY_RECYCLE_IMAGES"); images != nullptr && std::atoi(images) > 0) {
+		g_recycled_images_max = static_cast<size_t>(std::atoi(images));
+	}
+	std::printf("NHL27VRAM: video memory %llu MB, blocks %llu MB%s, kept images %llu MB\n",
+	            static_cast<unsigned long long>(video / MiB),
+	            static_cast<unsigned long long>(info.preferredLargeHeapBlockSize != 0 ? info.preferredLargeHeapBlockSize / MiB : 256),
+	            small ? " (small card)" : "", static_cast<unsigned long long>(g_recycled_bytes_max / MiB));
+	std::fflush(stdout);
+
 	const auto result = static_cast<vk::Result>(vmaCreateAllocator(&info, &allocator));
 	if (result != vk::Result::eSuccess) {
 		LOGF("vmaCreateAllocator failed: %s\n", vk::to_string(result).c_str());
 		return false;
 	}
-	ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	const uint64_t held = ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	if (hidden != 0) {
+		g_hidden_vram = held;
+		std::printf("NHL27VRAM: debug reserve hidden: the emulator sees a %llu MB card, budget and usage without the "
+		            "%llu MB block\n",
+		            static_cast<unsigned long long>(video / MiB), static_cast<unsigned long long>(held / MiB));
+		std::fflush(stdout);
+	}
 	return true;
 }
 
@@ -280,13 +539,47 @@ void GraphicContext::LogMemoryBudget() const {
 	// Deleted images kept for reuse still hold video memory (counted in heap 0's usage above).
 	size_t   recycled_count = 0;
 	uint64_t recycled_bytes = 0;
+	uint64_t recycled_stats[3] {};
 	{
 		std::lock_guard lock(g_recycled_mutex);
 		recycled_count = g_recycled.size();
 		recycled_bytes = g_recycled_bytes;
+		recycled_stats[0] = g_recycled_hits;
+		recycled_stats[1] = g_recycled_misses;
+		recycled_stats[2] = g_recycled_evicted;
 	}
-	printf("VMA recycled images: %zu kept, %" PRIu64 " MB; images placed in system memory so far: %" PRIu64 "\n",
-	       recycled_count, recycled_bytes >> 20u, g_image_spills.load(std::memory_order_relaxed));
+	printf("VMA recycled images: %zu kept, %" PRIu64 " MB; images placed in system memory so far: %" PRIu64 "; reused %" PRIu64 ", new %" PRIu64 ", dropped %" PRIu64 "\n",
+	       recycled_count, recycled_bytes >> 20u, g_image_spills.load(std::memory_order_relaxed), recycled_stats[0],
+	       recycled_stats[1], recycled_stats[2]);
+	if (MemoryReportEnabled()) {
+		PrintMemoryReport();
+	}
+}
+
+[[gnu::noinline]] void DestroyBufferLater(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation) {
+	if (!FreeLater(allocator)) {
+		vmaDestroyBuffer(allocator, buffer, allocation);
+		return;
+	}
+	FreeThread::Instance().Push({.allocator = allocator, .buffer = buffer, .allocation = allocation});
+}
+
+[[gnu::noinline]] void DestroyImageLater(VmaAllocator allocator, VkImage image, VmaAllocation allocation) {
+	if (!FreeLater(allocator)) {
+		vmaDestroyImage(allocator, image, allocation);
+		return;
+	}
+	FreeThread::Instance().Push({.allocator = allocator, .image = image, .allocation = allocation});
+}
+
+[[gnu::noinline]] VkResult CreateBufferOrDrain(VmaAllocator allocator, const VkBufferCreateInfo* buffer_info,
+                                               const VmaAllocationCreateInfo* allocation_info, VkBuffer* buffer,
+                                               VmaAllocation* allocation, VmaAllocationInfo* result) {
+	const auto created = vmaCreateBuffer(allocator, buffer_info, allocation_info, buffer, allocation, result);
+	if (created == VK_SUCCESS || !DrainFreeThread()) {
+		return created;
+	}
+	return vmaCreateBuffer(allocator, buffer_info, allocation_info, buffer, allocation, result);
 }
 
 void GraphicContext::ReleaseRecycledImages() {
@@ -312,7 +605,35 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 			usage += budgets[heap].usage;
 		}
 	}
-	return usage;
+	return usage - std::min(usage, g_hidden_vram);
+}
+
+// KYTY_GC_SMALL_CARD=1 (test, off by default): the cleaners' limits follow the budget of the operating system in each
+// run. The start-up limits leave 2.2 GB of an 8 GB card unused, but the higher limits were worse in the imitation of
+// an 8 GB card (2026-11-30: 28 fps against 59.8): the game's pictures grew from 2.0 to 2.7-3 GB and the process went
+// over its budget, so Windows moved memory out.
+bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const {
+	static const int mode = [] {
+		const char* value = std::getenv("KYTY_GC_SMALL_CARD");
+		return value != nullptr ? std::atoi(value) : 0;
+	}();
+	if (mode != 1 || allocator == nullptr || !CanReportMemoryUsage() ||
+	    physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
+		return false;
+	}
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint64_t budget = 0;
+	for (uint32_t heap = 0; heap < physical_device_memory_properties.memoryHeapCount; heap++) {
+		if (physical_device_memory_properties.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+			budget += budgets[heap].budget;
+		}
+	}
+	budget -= std::min(budget, g_hidden_vram);
+	constexpr uint64_t MiB = 1024ull * 1024;
+	critical               = std::max(budget, 2688 * MiB) - 640 * MiB;
+	pressure               = std::max(budget, 2688 * MiB) - 1280 * MiB;
+	return true;
 }
 
 uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS> heaps) const {
@@ -356,6 +677,9 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 			usage += CanReportMemoryUsage() ? budgets[heap].usage : 0;
 		}
 	}
+	budget -= std::min(budget, g_hidden_vram);
+	local -= std::min(local, g_hidden_vram);
+	usage -= std::min(usage, g_hidden_vram);
 	if (discrete) {
 		return budget - std::min<uint64_t>(budget / 8, 1024ull * 1024 * 1024);
 	}
@@ -383,6 +707,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 			image.allocation = found->allocation;
 			g_recycled_bytes -= found->size;
 			g_recycled.erase(found);
+			g_recycled_hits++;
+		} else {
+			g_recycled_misses++;
 		}
 	}
 	if (native_image == VK_NULL_HANDLE) {
@@ -404,6 +731,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 	image.image = native_image;
+	if (MemoryReportEnabled()) {
+		ReportImageCreated(allocator, native_image, image.allocation, image_info);
+	}
 
 	image.format     = image_info.format;
 	image.image_type = image_info.imageType;
@@ -441,16 +771,27 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 		VmaAllocationInfo allocation_info {};
 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
 		std::lock_guard lock(g_recycled_mutex);
-		g_recycled.push_back({create, image.image, image.allocation, allocation_info.size});
+		const auto now = std::chrono::steady_clock::now();
+		g_recycled.push_back({create, image.image, image.allocation, allocation_info.size, now});
 		g_recycled_bytes += allocation_info.size;
-		while (g_recycled.size() > RecycledImagesMax || g_recycled_bytes > RecycledImageBytesMax) {
+		int aged = 0;
+		while (!g_recycled.empty() &&
+		       (g_recycled.size() > g_recycled_images_max || g_recycled_bytes > g_recycled_bytes_max ||
+		        (now - g_recycled.front().time > RecycledImageAge && aged++ < RecycledImagesPerCall))) {
 			const auto& oldest = g_recycled.front();
-			vmaDestroyImage(allocator, oldest.image, oldest.allocation);
+			if (MemoryReportEnabled()) {
+				ReportImageDeleted(oldest.image);
+			}
+			DestroyImageLater(allocator, oldest.image, oldest.allocation);
 			g_recycled_bytes -= oldest.size;
+			g_recycled_evicted++;
 			g_recycled.erase(g_recycled.begin());
 		}
 	} else {
-		vmaDestroyImage(allocator, image.image, image.allocation);
+		if (MemoryReportEnabled()) {
+			ReportImageDeleted(image.image);
+		}
+		DestroyImageLater(allocator, image.image, image.allocation);
 	}
 	image.image      = nullptr;
 	image.allocation = nullptr;

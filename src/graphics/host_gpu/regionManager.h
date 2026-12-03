@@ -214,6 +214,23 @@ public:
 		}
 	}
 
+	// Takes a write that the GPU command stream made into guest memory as a CPU write that comes before every later
+	// operation. Callers hold the lock and have checked that no page of the range is GPU dirty.
+	void TakeOrderedWrite(uint64_t vaddr, uint64_t size) {
+		const auto [start, end] = GetPageRange(vaddr, size);
+		bool clean = false;
+		for (size_t page = start; page < end; page++) {
+			if (!m_cpu_dirty.Get(page)) {
+				clean = true;
+			} else if (t_gpu_ordered) {
+				m_page_epoch[page] = 0;
+			}
+		}
+		if (clean) {
+			ChangeState<DirtySource::Cpu, true>(vaddr, size);
+		}
+	}
+
 	// Calls func(address, size) for the runs of CPU-dirty pages of the range whose write epoch comes
 	// before `limit`; returns whether dirty pages of later epochs were left out, and lowers
 	// `first_left` to the earliest of their epochs. Callers hold the lock.

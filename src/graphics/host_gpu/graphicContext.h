@@ -17,6 +17,15 @@ namespace Libs::Graphics {
 
 struct VulkanImage;
 
+// vmaDestroyBuffer / vmaDestroyImage on a helper thread (KYTY_FREE_THREAD=0: on this thread, as before): giving a large block back to the driver
+// takes milliseconds, and the draw thread does many of them at a scene change. vmaCreateBuffer that waits for the helper
+// and tries again when the memory is not enough.
+void     DestroyBufferLater(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation);
+void     DestroyImageLater(VmaAllocator allocator, VkImage image, VmaAllocation allocation);
+VkResult CreateBufferOrDrain(VmaAllocator allocator, const VkBufferCreateInfo* buffer_info,
+                             const VmaAllocationCreateInfo* allocation_info, VkBuffer* buffer, VmaAllocation* allocation,
+                             VmaAllocationInfo* result);
+
 inline constexpr uint32_t VULKAN_TARGET_API_VERSION = VK_API_VERSION_1_3;
 
 struct GraphicContext {
@@ -122,6 +131,9 @@ struct GraphicContext {
 	[[nodiscard]] bool CanReportMemoryUsage() const noexcept { return memory_budget_ext_enabled; }
 	[[nodiscard]] uint64_t GetDeviceMemoryUsage() const;
 	[[nodiscard]] uint64_t GetTotalMemoryBudget() const;
+	// Cards with at most 9 GiB of video memory: limits for the cache cleaners, taken from the memory that Windows
+	// allows the process now. False on larger cards (they keep the limits from start-up).
+	[[nodiscard]] bool SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const;
 
 	struct HeapUsage {
 		uint64_t usage        = 0; // Whole process, as reported by VK_EXT_memory_budget.

@@ -1011,6 +1011,99 @@ static void LogDepthAliasBinds(uint64_t seq, std::span<PreparedBindings* const> 
 	}
 }
 
+// Depth targets whose clear to 1.0 came with a draw that does not write depth (stencil only), and whose next draw tested
+// "greater": that draw was hidden, so the target is cleared to 0.0 from then on.
+class ReversedTargets {
+public:
+	// Every draw with a depth target; one load when nothing is open.
+	void Next(const RenderDepthInfo& depth) {
+		const auto open = m_open.load(std::memory_order_relaxed);
+		if (open == 0 || open != depth.desc.info.data.address || !depth.depth_test_enable || !depth.depth_write_enable) {
+			return;
+		}
+		m_open.store(0, std::memory_order_relaxed);
+		const bool reversed = IsReversed(depth);
+		std::lock_guard lock(m_mutex);
+		const auto      known = std::ranges::find(m_known, open);
+		if (reversed == (known != m_known.end())) {
+			return;
+		}
+		if (reversed) {
+			m_known[m_next++ % m_known.size()] = open;
+		} else {
+			*known = 0;
+		}
+		if (m_lines++ < 40) {
+			std::printf("NHL27METAREV: %ux%u addr=0x%llx zfunc=%u: cleared to %s from now on\n", depth.desc.info.extent.width,
+			            depth.desc.info.extent.height, static_cast<unsigned long long>(open),
+			            static_cast<unsigned>(depth.depth_compare_op), reversed ? "0" : "the register");
+			std::fflush(stdout);
+		}
+	}
+	void Open(uint64_t address) { m_open.store(address, std::memory_order_relaxed); }
+	bool Known(uint64_t address) {
+		std::lock_guard lock(m_mutex);
+		return std::ranges::find(m_known, address) != m_known.end();
+	}
+	static bool IsReversed(const RenderDepthInfo& depth) {
+		return depth.depth_compare_op == vk::CompareOp::eGreater || depth.depth_compare_op == vk::CompareOp::eGreaterOrEqual;
+	}
+
+private:
+	std::atomic<uint64_t>   m_open {0};
+	std::mutex              m_mutex;
+	std::array<uint64_t, 8> m_known {};
+	uint32_t                m_next  = 0;
+	uint32_t                m_lines = 0;
+};
+
+// The value a depth target is cleared to. A clear that comes from its HTile memory (not from a clear draw) takes the
+// DB_DEPTH_CLEAR register, and the register can be old: 1.0 from another pass in front of draws that test "greater or
+// equal" hides all of them (the full-screen player card of NHL 27). The console reads the register at each such draw, the
+// emulator once. So: 0.0 for a draw that writes depth with "greater" or "greater or equal", for an HTile word of 0 (cleared
+// to 0.0), and for a target where that was the order of the draws before. KYTY_META_CLEAR_VALUE=0: the register, as before.
+[[gnu::noinline]] static uint32_t DepthClearBits(TextureCache& cache, const RenderDepthInfo& depth) {
+	static ReversedTargets targets;
+	const auto             value = std::bit_cast<uint32_t>(depth.depth_clear_value);
+	if (depth.depth_clear_enable || !(depth.load_clear_aspects & vk::ImageAspectFlagBits::eDepth)) {
+		targets.Next(depth);
+		return value;
+	}
+	static const bool on = [] {
+		const char* text = std::getenv("KYTY_META_CLEAR_VALUE");
+		return text == nullptr || text[0] != '0';
+	}();
+	const auto address = depth.desc.info.data.address;
+	const auto fill    = cache.MetaFill(depth.desc.info.metadata.range.address);
+	const bool one     = depth.depth_clear_value == 1.0f;
+	const bool writes  = depth.depth_test_enable && depth.depth_write_enable;
+	bool       replace = one && (fill == 0 || (writes && ReversedTargets::IsReversed(depth)));
+	if (one && !writes) {
+		replace = replace || targets.Known(address);
+		targets.Open(address);
+	}
+	replace = replace && on;
+	{
+		const auto&                              extent = depth.desc.info.extent;
+		const auto                               zfunc  = static_cast<uint32_t>(depth.depth_compare_op);
+		static std::mutex                        mutex;
+		static std::set<std::array<uint64_t, 3>> seen;
+		const std::array<uint64_t, 3>            key {
+            (static_cast<uint64_t>(extent.width) << 32) | extent.height, (static_cast<uint64_t>(value) << 32) | fill,
+            static_cast<uint64_t>(zfunc) | (depth.depth_test_enable ? 8u : 0u) | (depth.depth_write_enable ? 16u : 0u) |
+                (replace ? 32u : 0u)};
+		std::lock_guard lock(mutex);
+		if (seen.size() < 200 && seen.insert(key).second) {
+			std::printf("NHL27METAUSE: %ux%u addr=0x%llx fill=0x%x clear=%g zfunc=%u ztest=%d zwrite=%d used=%g\n", extent.width,
+			            extent.height, static_cast<unsigned long long>(address), fill,
+			            static_cast<double>(depth.depth_clear_value), zfunc, depth.depth_test_enable ? 1 : 0,
+			            depth.depth_write_enable ? 1 : 0, replace ? 0.0 : static_cast<double>(depth.depth_clear_value));
+			std::fflush(stdout);
+		}
+	}
+	return replace ? 0u : value;
+}
+
 RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderColorInfo* colors,
                                                  uint32_t color_count, RenderDepthInfo& depth,
                                                  vk::ImageAspectFlags& feedback_aspects,
@@ -1142,9 +1235,16 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			EXIT("depth target changed after render-state discovery\n");
 		}
 		// A reused acquisition had no depth clear and no HTile clear to consume.
+		const auto depth_cleared = [&] {
+			const auto& metadata = depth.desc.info.metadata;
+			return depth.depth_clear_enable ||
+			       (metadata.kind == ImageMetadataKind::Htile &&
+			        cache.IsMetaCleared(metadata.range.address, depth.desc.view_info.base_layer));
+		};
 		const auto image_view =
-		    memo != nullptr ? memo->depth_view
-		                    : cache.FindDepthTarget(depth.image_id, depth.desc, &stencil_id);
+		    memo != nullptr
+		        ? memo->depth_view
+		        : cache.FindDepthTarget(depth.image_id, depth.desc, &stencil_id, depth_cleared());
 		depth_view = image_view;
 		if (memo == nullptr) {
 			const auto& metadata = depth.desc.info.metadata;
@@ -1230,7 +1330,7 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		auto&      attachment     = state.depth_stencil_attachment;
 		attachment.image_view     = image_view;
 		attachment.image_layout   = layout;
-		attachment.clear_value[0] = std::bit_cast<uint32_t>(depth.depth_clear_value);
+		attachment.clear_value[0] = DepthClearBits(cache, depth);
 		attachment.clear_value[1] = depth.stencil_clear_value;
 		attachment.has_depth      = static_cast<bool>(aspects & vk::ImageAspectFlagBits::eDepth);
 		attachment.depth_clear =
@@ -2034,6 +2134,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		vk_copy.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 		                        vk::PipelineStageFlagBits::eTransfer, {}, 1, &ready, 0, nullptr, 0, nullptr);
 		vk::BufferCopy copy {args_offset, 0, source.ArgsSize()};
+		const HostTiming timing(vk_copy, "h-args", source.count_addr != 0 ? 1 : 0, source.ArgsSize());
 		vk_copy.copyBuffer(args->Handle(), source.snapshot->Handle(), 1, &copy);
 		if (count != nullptr) {
 			copy = vk::BufferCopy {count_offset, source.ArgsSize(), sizeof(uint32_t)};
@@ -2736,6 +2837,34 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 	return emit.has_value();
 }
 
+// A native indirect draw needs a small host-readable buffer for its arguments. A new one for each draw was a driver
+// allocation and a driver free (0.45 ms a frame on the execution thread). A kept buffer is free again when only the list
+// holds it: the scheduler and the pending draws hold theirs until the GPU and the CP are done. KYTY_INDIRECT_REUSE=0: off.
+[[gnu::noinline]] std::shared_ptr<Buffer> RenderExecutor::AcquireIndirectSnapshot(bool device_address, uint64_t size) {
+	static const bool reuse = [] {
+		const char* value = std::getenv("KYTY_INDIRECT_REUSE");
+		return value == nullptr || *value != '0';
+	}();
+	constexpr size_t KeptMax = 256;
+	size             = Common::AlignUp(size, uint64_t {256});
+	const auto found = std::ranges::find_if(m_indirect_snapshots, [&](const auto& kept) {
+		return kept.use_count() == 1 && kept->Size() == size && kept->HasDeviceAddress() == device_address;
+	});
+	if (found != m_indirect_snapshots.end()) {
+		// Pairs with the release of the last other owner.
+		std::atomic_thread_fence(std::memory_order_acquire);
+		return *found;
+	}
+	auto buffer = std::make_shared<Buffer>(m_context.GetGraphics(), m_context.GetCommandScheduler(), MemoryUsage::Download, 0,
+	                                       AllFlags | (device_address ? vk::BufferUsageFlagBits::eShaderDeviceAddress
+	                                                                  : vk::BufferUsageFlags {}),
+	                                       size);
+	if (reuse && m_indirect_snapshots.size() < KeptMax) {
+		m_indirect_snapshots.push_back(buffer);
+	}
+	return buffer;
+}
+
 bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
                                       NativeIndirectDraw& source) {
 	const auto& graphics = m_context.GetGraphics();
@@ -2805,10 +2934,7 @@ bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	const bool snapshot_bda = source.prep || state.vertex_info[0].native_draw.Enabled() ||
 	                          (state.vertex_info[0].stage.program != nullptr &&
 	                           state.vertex_info[0].stage.program->info.native_draw);
-	source.snapshot = std::make_shared<Buffer>(m_context.GetGraphics(), scheduler,
-	    MemoryUsage::Download, 0, AllFlags | (snapshot_bda
-	        ? vk::BufferUsageFlagBits::eShaderDeviceAddress : vk::BufferUsageFlags {}),
-	    source.ArgsSize() + sizeof(uint32_t));
+	source.snapshot = AcquireIndirectSnapshot(snapshot_bda, source.ArgsSize() + sizeof(uint32_t));
 	// The scheduler retains ownership even if SET_NUM_INSTANCES discards the CPU snapshot early.
 
 	DrawEmitInfo emit {};
