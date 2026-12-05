@@ -1628,10 +1628,18 @@ void CommandScheduler::Wait(uint64_t tick) {
 	}
 }
 
-void CommandScheduler::PopPendingOperations() {
+void CommandScheduler::PopPendingOperations(bool wait_priority) {
 	// Every draw and dispatch comes here: only query the timeline semaphore (a driver call) when
 	// the oldest operation is not already known to be free.
 	bool refreshed = false;
+	// KYTY_DRAW_PRIO_NOWAIT (default on since the v0.55 A0-A3 laps, =0 turns it off): draws and dispatches do not wait for the priority
+	// thread (its downloads) before a completed pending operation; the operation stays queued, in
+	// order, for a later call (pengui07 02ad9580: the execution thread waited there 1.5 % in play).
+	static const bool no_wait_enabled = [] {
+		const char* value = std::getenv("KYTY_DRAW_PRIO_NOWAIT");
+		return value == nullptr || value[0] != '0';
+	}();
+	const bool skip_priority_wait = !wait_priority && no_wait_enabled;
 	// Without the lock: nothing pending, or the oldest operation is not done and the timeline
 	// was queried a few calls ago. Pending operations only free resources and complete host
 	// work, so finding them some microseconds later costs nothing, while a query per draw is a
@@ -1669,6 +1677,13 @@ void CommandScheduler::PopPendingOperations() {
 				m_master.Refresh();
 				refreshed = true;
 				if (!m_master.IsFree(m_pending_operations.front().tick)) {
+					return;
+				}
+			}
+			if (skip_priority_wait) {
+				const auto tick = m_pending_operations.front().tick;
+				if ((m_priority_active && m_priority_active_tick <= tick) ||
+				    (!m_priority_operations.empty() && m_priority_operations.front().tick <= tick)) {
 					return;
 				}
 			}

@@ -245,6 +245,26 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 
 void Image::Transit(vk::ImageLayout destination_layout, vk::AccessFlags2 destination_access,
                     std::optional<ImageSubresourceRange> range, CommandRecorder command_buffer) {
+	// KYTY_TRANSIT_FAST (default on since the v0.55 A0-A3 laps, =0 turns it off; port of pengui07 02ad9580): most transitions find the whole
+	// image in that state already (textures sampled draw after draw, about 880,000 a second in play).
+	// GetBarriers() would take its whole-image path, return no barrier and change nothing (its state
+	// is set only with a barrier), so return before it builds the Barriers object. Same conditions
+	// as there: no per-subresource states, a whole-image range (volumes excluded), equal layout and
+	// access, and no write access (a repeated write always needs a barrier).
+	static const bool transit_fast = [] {
+		const char* value = std::getenv("KYTY_TRANSIT_FAST");
+		return value == nullptr || value[0] != '0';
+	}();
+	if (transit_fast) {
+		constexpr auto write_access = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eShaderWrite |
+		                              vk::AccessFlagBits2::eMemoryWrite;
+		if (backing.subresource_states.empty() && backing.state.layout == destination_layout &&
+		    backing.state.access_mask == destination_access && !(destination_access & write_access) &&
+		    (!range || (!info.IsVolume() && range->base_level == 0 && range->base_layer == 0 &&
+		                range->level_count >= info.HostLevels() && range->layer_count == info.resources.layers))) {
+			return;
+		}
+	}
 	const auto transfer_access =
 	    vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
 	vk::PipelineStageFlags2 destination_stage {};

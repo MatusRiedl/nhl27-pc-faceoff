@@ -73,7 +73,10 @@ public:
 	// the priority runner cannot join itself.
 	void                      Shutdown();
 	void                      Wait(uint64_t tick);
-	void                      PopPendingOperations();
+	// Runs the pending operations whose ticks completed. Each waits for the priority operations of
+	// its tick or earlier; with `wait_priority` false (draws and dispatches) and KYTY_DRAW_PRIO_NOWAIT=1,
+	// one that would wait stays queued for a later call instead (port of pengui07 02ad9580).
+	void                      PopPendingOperations(bool wait_priority = true);
 	void                      DrainPriorityOperations();
 	// Whether a deferred or priority operation that may write guest memory in
 	// [address, address + size) is queued or running.
