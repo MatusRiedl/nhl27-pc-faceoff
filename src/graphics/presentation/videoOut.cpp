@@ -976,8 +976,9 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	std::printf("NHL27FPSLIMIT: play=%u menu=%u Hz (0 = the game's own 60 in play, 30 in menus)\n", PlayVblankHz(),
 	            MenuVblankHz());
 	// KYTY_PRESENT_PRIORITY (nhl24pc idea): 1 = this thread (vblank, flips, present) at "highest", 2 = also the
-	// process at "above normal", 0 = as before v0.55. Default 2 since the v0.55 P0-P3 laps (A/B/B/A, uncapped):
-	// fps median +14 %, 1 % low +14 %, frames >= 22 ms 0.8 and 0.7 per 1000 against 2.4 and 20.7 with 0.
+	// process at "above normal", 0 = as before v0.55. Default 2: on 6 cores at the 60 fps cap (v0.55 K0-K5 laps,
+	// A/B/C/C/B/A) the 1 % low was 56.0 / 57.4 fps with 2 against 52.7 / 50.5 with 0, at the same thread CPU time.
+	// Uncapped on 16 threads the fps did not change (the +14 % of the P0-P3 laps came from slow laps; withdrawn).
 	static const int present_priority = [] {
 		const char* value = std::getenv("KYTY_PRESENT_PRIORITY");
 		return value != nullptr && value[0] >= '0' && value[0] <= '2' ? value[0] - '0' : 2;
