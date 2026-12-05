@@ -24,6 +24,10 @@ Newest first. Download: [the release page](../../releases/latest).
   clock, goals and the team stats (score, shots, hits, blocked shots, passes, faceoffs, time on attack, penalty
   minutes, power plays) from the game and sends them to the online server twice a second, so the match can be watched
   live on the server's Matches page. Only game state is sent; nothing in offline play. (Pull request by wololo-wololo.)
+- 📡 **Currently online on the Multiplayer tab.** Players online now, players so far, games and goals, and up to two
+  live games on a moving rink seen from above (players, puck, clock, score, goals). Faceoff reads them from the online
+  server's public page, only while the tab shows and no game runs; nothing about you is sent. The rink is tested with
+  made-up positions only: no live game was on the server yet.
 
 ## v0.50.0
 

@@ -39,7 +39,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   section. **Use recommended settings** picks settings for a card with 8 GB or less. Trophy pop-ups on the Play tab.
 - 📁 **Game folder check.** Faceoff names the missing or wrong-size files in your game folder before you play.
 - 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
-  [How to play online](docs/online.md).
+  The tab also shows who plays now and the live games on a moving rink. [How to play online](docs/online.md).
 - 🔄 **Updates itself.** Faceoff checks for a new release at every start and every 30 minutes, then installs it and restarts by itself.
 - 🔒 **Your saves stay put.** Saves, trophies and the shader cache live next to `Faceoff.exe`, shared by every build.
   Updates never touch them.
