@@ -37,6 +37,8 @@ public:
 	// Current thread: raises its priority to "highest", and restricts it to one logical
 	// processor (when `logical_cpu` is not negative). No-ops where unsupported.
 	static void RaiseCurrentPriority();
+	// The whole process: priority class "above normal". No-op where unsupported.
+	static void RaiseProcessPriority();
 	// logical_cpu: the thread's ideal CPU. allowed_cpus: the CPUs it may run on (a bit for each), 0 = all.
 	// A CPU that the process may not use changes nothing.
 	static void PinCurrent(int logical_cpu, uint64_t allowed_cpus);

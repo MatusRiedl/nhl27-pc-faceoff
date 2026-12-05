@@ -971,6 +971,21 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	const auto frequency = Common::Timer::QueryPerformanceFrequency();
 	EXIT_IF(frequency == 0);
 
+	// One line per run with the frame-rate switches in effect. Faceoff's Frame rate setting (v0.55) looks for this
+	// line's name in the exe before it sends KYTY_PLAY_VBLANK_HZ / KYTY_MENU_VBLANK_HZ.
+	std::printf("NHL27FPSLIMIT: play=%u menu=%u Hz (0 = the game's own 60 in play, 30 in menus)\n", PlayVblankHz(),
+	            MenuVblankHz());
+	// KYTY_PRESENT_PRIORITY (test switch, nhl24pc idea): 1 = this thread (vblank, flips, present) at "highest",
+	// 2 = also the process at "above normal". 0 (default) = as before.
+	static const int present_priority = [] {
+		const char* value = std::getenv("KYTY_PRESENT_PRIORITY");
+		return value != nullptr && value[0] >= '1' && value[0] <= '2' ? value[0] - '0' : 0;
+	}();
+	if (present_priority >= 1) Common::Thread::RaiseCurrentPriority();
+	if (present_priority >= 2) Common::Thread::RaiseProcessPriority();
+	std::printf("NHL27PRESENTPRIO: %d\n", present_priority);
+	std::fflush(stdout);
+
 	int64_t  total_wait = 0;
 	uint64_t period     = 0;
 	while (!token.stop_requested()) {

@@ -220,6 +220,12 @@ void Thread::RaiseCurrentPriority() {
 #endif
 }
 
+void Thread::RaiseProcessPriority() {
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	::SetPriorityClass(::GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+#endif
+}
+
 const Thread::CpuTopology& Thread::GetCpuTopology() {
 	static const CpuTopology topology = [] {
 		CpuTopology result;
