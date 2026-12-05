@@ -28,14 +28,15 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   v0.20 added a retrained speed profile, lazy shared writes at every frame rate and pipelines built at start-up;
   v0.30 compiles the shaders on screen first and builds pipelines in the background; v0.40 fixes the full-match
   GPU hang and commits about 5 GB less memory; v0.50 is for weaker PCs: less video memory, a 1080p game output and
-  recommended settings.
+  recommended settings; v0.55 adds a frame rate setting up to Unlimited, steadier frames on weaker PCs and no shader
+  rebuild in play after an update.
 - 🔀 **Pick your build.** A dropdown on the Play tab lists the newest build and the builds on your PC. Every update
   selects the new build; older ones stay so you can switch back. Downloads are checked against their SHA-256.
 - 🎛 **Graphics tab.** Resolution (720p to 4K; the game renders a share of it, so lower is faster), windowed or
   fullscreen, Keep 16:9 or Stretch on an ultrawide or 4:3 screen, the upscaler (the game's own FSR 2, NVIDIA DLSS or
   Intel XeSS) with quality presets, DLSS frame generation 2x/3x/4x (experimental, RTX 40/50), DLSS 5 (experimental,
-  any RTX card), sharpening, and an Advanced section. **Use recommended settings** picks settings for a card with 8 GB
-  or less. Trophy pop-ups on the Play tab.
+  any RTX card), sharpening, **Frame rate** (60, 120, 144 or Unlimited; menus at 60 if you want), and an Advanced
+  section. **Use recommended settings** picks settings for a card with 8 GB or less. Trophy pop-ups on the Play tab.
 - 📁 **Game folder check.** Faceoff names the missing or wrong-size files in your game folder before you play.
 - 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
   [How to play online](docs/online.md).
@@ -53,7 +54,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.50.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
+1. Download `Faceoff-v0.55.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
    to (not inside `Program Files`, at least 2 GB free).
 2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
    **Run anyway**.
@@ -98,6 +99,8 @@ Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not b
 - **Frame generation** (experimental): input lag goes up a little, the HUD can smear in fast moves, and VSync is
   off from its first turn-on until you close the game. 3x, 4x and DLSS 5 together with frame generation had little testing.
 - **A broken intro picture** now and then.
+- **Unlimited frame rate:** the frame rate goes up and down with the scene (50-120 fps on the test PC). Use 60 if you
+  want even frames.
 - If your profile shows "Sign in required", press OK. Offline modes work; online play is ALPHA (Multiplayer tab, see
   [docs/online.md](docs/online.md)).
 - The upstream known bugs (jersey cloth, some skin tones, facial hair, bright pixels, logos) are unchanged.
