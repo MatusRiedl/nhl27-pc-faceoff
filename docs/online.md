@@ -51,11 +51,11 @@ that the name is yours.
   server's, in memory. The game files do not change. No private key is included.
 - The online code does nothing in offline play.
 
-## Live rink on crosscrease.com
+## Live rink
 
 During an online match, Faceoff reads where the puck and the skaters are, the game clock and the period from the
-game (NHL 27 1.003.001 only), about 30 times a second. Twice a second it sends them to the CrossCrease server, which shows
-the match live on the Matches page of crosscrease.com as a rink seen from above. It also reports a goal when the puck
+game (NHL 27 1.003.001 only), about 30 times a second. Twice a second it sends them to the online server, which shows
+the match live on its Matches page as a rink seen from above. It also reports a goal when the puck
 enters a net just before the clock stops, and the team stats from the game's own table (score, shots, hits, blocked shots,
 passes, faceoffs, time on attack, penalty minutes, power plays) whenever they change. To find that table, Faceoff searches
 the game's memory once per match, which takes about a second on its own thread.

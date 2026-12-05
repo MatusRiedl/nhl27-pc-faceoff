@@ -20,11 +20,10 @@ Newest first. Download: [the release page](../../releases/latest).
   weak PC.
 - ⚙️ **Less draw-thread work:** 6-13 % less CPU time a frame (four speed-ups from pengui07's fork; a memo that never
   hit is off). On the test PC this frees CPU time but does not raise the frame rate: the game's own threads set it there.
-- 🏒 **Live rink on crosscrease.com (CrossCrease online, NHL 27 1.003.001).** In an online match Faceoff reads the
-  puck, the skaters, the clock, goals and the team stats (score, shots, hits, blocked shots, passes, faceoffs, time on
-  attack, penalty minutes, power plays) from the game and sends them to the CrossCrease server twice a second, so the
-  match can be watched live on the Matches page. Only game state is sent; nothing in offline play. (Pull request by
-  wololo-wololo.)
+- 🏒 **Live rink for online matches (NHL 27 1.003.001).** In an online match Faceoff reads the puck, the skaters, the
+  clock, goals and the team stats (score, shots, hits, blocked shots, passes, faceoffs, time on attack, penalty
+  minutes, power plays) from the game and sends them to the online server twice a second, so the match can be watched
+  live on the server's Matches page. Only game state is sent; nothing in offline play. (Pull request by wololo-wololo.)
 
 ## v0.50.0
 
