@@ -1241,10 +1241,11 @@ void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
 	// it was stored reuses its resolved image + description, skipping FindImage. Every hit is
 	// revalidated (words, resource, generation log, image state) and RebindImages re-validates
 	// the image again before its view is acquired, so a stale hit can only cost a re-resolve,
-	// never a wrong image. Gated by the flag (default on); KYTY_DRAWPREP_DELTA=0 restores the
+	// never a wrong image. Gated by the flag (default off since v0.55: it never hit in play and cost the execution thread
+	// about 15 % of its busy time; KYTY_DRAWPREP_DELTA=1 turns it on); off restores the
 	// previous behaviour exactly. Samplers are not memoized here: NativeSampler already has a
 	// lock-free memo, so a second one would add nothing.
-	const bool delta_on = Common::RuntimeFlags::Current().drawprep_delta;
+	const bool delta_on = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitDrawprepDelta);
 	const bool delta_verify = delta_on && DrawPrepDeltaVerifyEnabled();
 	auto& delta_texture_cache = m_context.GetTextureCache();
 	StageBindingMemo* delta_memo = nullptr;
@@ -1632,7 +1633,7 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 	prepared.buffer_memos.resize(prepared.buffers.size());
 	// Plain reads (most slots) whose range found the same buffer the draw before skip the lookup
 	// while no buffer was registered and the range stayed CPU-clean.
-	const bool slot_memo = Common::RuntimeFlags::Current().buffer_fast;
+	const bool slot_memo = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitBufferFast);
 	for (const auto& resource: program.info.buffers) {
 		const auto index = resource.descriptor_index;
 		if (index == UINT32_MAX) continue;

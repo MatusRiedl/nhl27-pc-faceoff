@@ -411,7 +411,7 @@ std::pair<Buffer*, uint64_t> UploadMemory(GraphicContext& graphics, CommandSched
 } // namespace
 
 bool BufferCache::GuestSyncOnly() {
-	return Common::RuntimeFlags::Current().guest_sync;
+	return Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitGuestSync);
 }
 
 bool BufferCache::PerfNoSyncReadback() {
@@ -3258,7 +3258,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uint64_t size,
                                                              bool is_written, bool is_texel_buffer,
                                                              BufferId id) {
-	if (is_written || is_texel_buffer || !Common::RuntimeFlags::Current().buffer_fast) {
+	if (is_written || is_texel_buffer || !Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitBufferFast)) {
 		return ObtainBuffer(vaddr, size, is_written, is_texel_buffer, id);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of

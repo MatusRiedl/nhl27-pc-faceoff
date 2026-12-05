@@ -2286,7 +2286,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// VkCommandBuffer handle never matches; every other graphics bind in the renderer (blit helper) bumps
 	// g_graphics_pipeline_epoch. While the same pipeline is still the bound one, binding it again is a no-op.
 	static GfxBindState gfx_bound;
-	const bool pipeline_memo = Common::RuntimeFlags::Current().pipeline_memo;
+	const bool pipeline_memo = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo);
 	const uint64_t gfx_tick  = m_context.GetCommandScheduler().CurrentTick();
 	const uint64_t gfx_epoch = g_graphics_pipeline_epoch.load(std::memory_order_relaxed);
 	const bool same_bound = gfx_bound.cmd == vk_buffer.Key() && gfx_bound.tick == gfx_tick &&

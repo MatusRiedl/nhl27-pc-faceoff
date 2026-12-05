@@ -3693,7 +3693,7 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 		FrameBreakdown::VAdd(FrameBreakdown::g_pl.lookups);
 		// A key equal to the previous call's key maps to the previous call's pipeline (the map never changes an
 		// existing entry), so the hash + lookup can be skipped. The compare also feeds the key_repeat counter.
-		const bool memo_on = Common::RuntimeFlags::Current().pipeline_memo;
+		const bool memo_on = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo);
 		if (m_last_pipeline != nullptr && (memo_on || FrameBreakdown::Verbose()) && key == m_last_key) {
 			FrameBreakdown::VAdd(FrameBreakdown::g_pl.key_repeats);
 			if (memo_on) {
@@ -4053,7 +4053,7 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
 	auto [iter, inserted] = m_graphics_pipelines.emplace(std::move(key), std::move(pipeline));
 	EXIT_IF(!inserted);
 	CheckpointDriverCache();
-	if (Common::RuntimeFlags::Current().pipeline_memo || FrameBreakdown::Verbose()) {
+	if (Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo) || FrameBreakdown::Verbose()) {
 		m_last_key      = iter->first;
 		m_last_pipeline = iter->second.get();
 	}
