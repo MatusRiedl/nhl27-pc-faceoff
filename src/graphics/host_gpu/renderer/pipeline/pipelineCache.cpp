@@ -2349,6 +2349,48 @@ struct PipelineCache::ProgramCache {
 
 };
 
+// KYTY_STORE_SEED (default on, "0" = off): the first start of a build with a new store name (a new
+// shader tree, e.g. after an update) begins with a copy of the newest older store of the title
+// (programs and their pipelines), so the programs played before are compiled at start, not in play.
+// Safe by construction: the running build recompiles each record, LoadStore drops a record whose
+// input does not give its stored key, a draw uses a stored permutation only when its own
+// specialization is equal, and a prebuilt pipeline only when the draw brings the same inputs.
+// A record the new build never matches is only a wasted compile at start. A file with another
+// record layout (header) is started anew by ProgramStore / OpenPipelineStore as before.
+static void SeedStore(const std::filesystem::path& directory, const std::string& programs_name,
+                      const std::string&                                                              pipelines_name,
+                      const std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>>& stores) {
+	std::error_code error;
+	if (const char* seed = std::getenv("KYTY_STORE_SEED"); seed != nullptr && seed[0] == '0') {
+		return;
+	}
+	if (std::filesystem::exists(directory / programs_name, error) ||
+	    std::filesystem::exists(directory / pipelines_name, error)) {
+		return;
+	}
+	const std::filesystem::path*      newest = nullptr;
+	std::filesystem::file_time_type newest_time {};
+	for (const auto& [time, path]: stores) {
+		if (std::filesystem::exists(path, error) && (newest == nullptr || time > newest_time)) {
+			newest      = &path;
+			newest_time = time;
+		}
+	}
+	if (newest == nullptr) {
+		return;
+	}
+	auto from_pipelines = *newest;
+	from_pipelines.replace_extension(".pipelines");
+	const bool programs_ok = std::filesystem::copy_file(*newest, directory / programs_name, error) && !error;
+	const bool pipelines_ok =
+	    programs_ok && std::filesystem::exists(from_pipelines, error) &&
+	    std::filesystem::copy_file(from_pipelines, directory / pipelines_name, error) && !error;
+	std::printf("NHL27STORESEED: %s from %s (programs %s, pipelines %s)\n", programs_name.c_str(),
+	            newest->filename().string().c_str(), programs_ok ? "copied" : "failed",
+	            pipelines_ok ? "copied" : "none");
+	std::fflush(stdout);
+}
+
 PipelineCache::PipelineCache(GraphicContext&                         graphics,
                              ShaderRecompiler::IR::ImageHeapSource* image_heap)
     : m_graphics(graphics), m_program_cache(std::make_unique<ProgramCache>(graphics, image_heap)),
@@ -2410,6 +2452,7 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 				std::filesystem::remove(pipelines, error);
 			}
 		}
+		SeedStore(directory, name, fmt::format("{}.{}.pipelines", title_id, build), stores);
 		m_program_cache->LoadStore(directory / name);
 		stored_pipelines =
 		    OpenPipelineStore(directory / fmt::format("{}.{}.pipelines", title_id, build));
