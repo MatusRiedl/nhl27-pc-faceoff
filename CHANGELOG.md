@@ -2,6 +2,13 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🏒 **Live rink on crosscrease.com (CrossCrease online, NHL 27 1.003.001).** In an online match Faceoff reads the
+  puck, the skaters, the clock, goals and the team stats (score, shots, hits, blocked shots, passes, faceoffs, time on
+  attack, penalty minutes, power plays) from the game and sends them to the CrossCrease server twice a second, so the
+  match can be watched live on the Matches page. Only game state is sent; nothing in offline play.
+
 ## v0.50.0
 
 - 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files
