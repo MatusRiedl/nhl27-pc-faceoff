@@ -82,7 +82,8 @@ inline void SetOperation(uint64_t sequence) {
 // resolve that read the bytes before them had seen at most the completion of an operation before
 // that one. Off, they raise their pages to "always check", so no read ahead on those pages is ever
 // skipped again (all of a dispatch's reads and five of a draw's 35 in pengui07's count).
-// v0.55 laps Q0-Q3: "written later" checks per draw 1.18 -> 0.37, fps +4.6 %; KYTY_DBG_VERIFY_SKIPS: 0 bad.
+// v0.55 laps Q0-Q3: "written later" checks per draw 1.18 -> 0.37; KYTY_DBG_VERIFY_SKIPS: 0 bad. Cost per draw
+// and fps: no clear change (inside the lap-to-lap spread).
 [[nodiscard]] inline bool OtherWritesNext() {
 	static const bool on = [] {
 		const char* value = std::getenv("KYTY_PAGE_SEQ_NEXT");
