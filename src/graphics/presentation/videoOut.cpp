@@ -975,11 +975,12 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	// line's name in the exe before it sends KYTY_PLAY_VBLANK_HZ / KYTY_MENU_VBLANK_HZ.
 	std::printf("NHL27FPSLIMIT: play=%u menu=%u Hz (0 = the game's own 60 in play, 30 in menus)\n", PlayVblankHz(),
 	            MenuVblankHz());
-	// KYTY_PRESENT_PRIORITY (test switch, nhl24pc idea): 1 = this thread (vblank, flips, present) at "highest",
-	// 2 = also the process at "above normal". 0 (default) = as before.
+	// KYTY_PRESENT_PRIORITY (nhl24pc idea): 1 = this thread (vblank, flips, present) at "highest", 2 = also the
+	// process at "above normal", 0 = as before v0.55. Default 2 since the v0.55 P0-P3 laps (A/B/B/A, uncapped):
+	// fps median +14 %, 1 % low +14 %, frames >= 22 ms 0.8 and 0.7 per 1000 against 2.4 and 20.7 with 0.
 	static const int present_priority = [] {
 		const char* value = std::getenv("KYTY_PRESENT_PRIORITY");
-		return value != nullptr && value[0] >= '1' && value[0] <= '2' ? value[0] - '0' : 0;
+		return value != nullptr && value[0] >= '0' && value[0] <= '2' ? value[0] - '0' : 2;
 	}();
 	if (present_priority >= 1) Common::Thread::RaiseCurrentPriority();
 	if (present_priority >= 2) Common::Thread::RaiseProcessPriority();
