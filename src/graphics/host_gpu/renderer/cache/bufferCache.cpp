@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <string>
@@ -410,7 +411,7 @@ std::pair<Buffer*, uint64_t> UploadMemory(GraphicContext& graphics, CommandSched
 } // namespace
 
 bool BufferCache::GuestSyncOnly() {
-	return Common::RuntimeFlags::Current().guest_sync;
+	return Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitGuestSync);
 }
 
 bool BufferCache::PerfNoSyncReadback() {
@@ -2831,6 +2832,22 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 
 bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t size, bool is_written,
                                     ImageId image) {
+	// KYTY_UPLOAD_DEFER_PROTECT (default on since the v0.55 A0-A3 laps, =0 turns it off; port of pengui07 71a468ac): as for BDA
+	// (SynchronizeBuffersInRangesBefore()), the pages this upload watches again are protected by the
+	// host copy thread, before the upload's copies, which it makes as well (coherent staging only).
+	// Only when no outer scope defers already. pengui07: protect calls 1.9 -> 0.6 % of the
+	// execution thread in play.
+	static const bool defer_protect = [] {
+		const char* value = std::getenv("KYTY_UPLOAD_DEFER_PROTECT");
+		return value == nullptr || value[0] != '0';
+	}();
+	std::optional<PageManager::DeferredProtectionScope> deferred;
+	if (defer_protect) {
+		if (auto* const host_copies = m_scheduler.HostCopies(); host_copies != nullptr &&
+		    !PageManager::DeferringProtection() && m_staging_buffer.IsCoherent() && GuestGpu::IsGpuThread()) {
+			deferred.emplace(host_copies);
+		}
+	}
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size = 0;
 	vk::Buffer                  source;
@@ -2901,6 +2918,7 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		                       vk::DependencyFlagBits::eByRegion, 0, nullptr, 1, &after, 0, nullptr);
 	}
 	if (image) {
+		deferred.reset(); // the image path keeps its own (not deferred) protections, as before
 		FrameBreakdown::Timer image_timer(bs.sb_image_ns[bi], bon);
 		return SynchronizeBufferFromImage(buffer, image);
 	}
@@ -3240,7 +3258,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uint64_t size,
                                                              bool is_written, bool is_texel_buffer,
                                                              BufferId id) {
-	if (is_written || is_texel_buffer || !Common::RuntimeFlags::Current().buffer_fast) {
+	if (is_written || is_texel_buffer || !Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitBufferFast)) {
 		return ObtainBuffer(vaddr, size, is_written, is_texel_buffer, id);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of

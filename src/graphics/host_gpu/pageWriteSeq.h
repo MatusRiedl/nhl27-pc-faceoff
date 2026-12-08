@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 
 // Per guest page (4 KiB), the sequence of the last GPU operation that writes it from the emulator's
@@ -72,13 +73,32 @@ inline std::atomic<uint64_t> g_operation {0};
 
 inline void SetOperation(uint64_t sequence) {
 	t_operation = sequence;
-	g_operation.store(sequence, std::memory_order_relaxed);
+	// Stored before the operation's completion is published (GuestGpu's executed counter).
+	g_operation.store(sequence, std::memory_order_release);
+}
+
+// KYTY_PAGE_SEQ_NEXT (default on, =0 turns it off; pengui07 93953e58): writes of other threads (labels the copy
+// thread writes, download publishes) belong after the operation the execution thread runs now: a
+// resolve that read the bytes before them had seen at most the completion of an operation before
+// that one. Off, they raise their pages to "always check", so no read ahead on those pages is ever
+// skipped again (all of a dispatch's reads and five of a draw's 35 in pengui07's count).
+// v0.55 laps Q0-Q3: "written later" checks per draw 1.18 -> 0.37; KYTY_DBG_VERIFY_SKIPS: 0 bad. Cost per draw
+// and fps: no clear change (inside the lap-to-lap spread).
+[[nodiscard]] inline bool OtherWritesNext() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_PAGE_SEQ_NEXT");
+		return value == nullptr || value[0] != '0';
+	}();
+	return on;
 }
 
 [[nodiscard]] inline uint64_t CurrentOperation() {
-	// Writes of other threads (completions, guest calls) are not ordered with the operations: those
-	// pages are checked from then on.
-	return t_operation != 0 ? t_operation : ~uint64_t {0};
+	if (t_operation != 0) {
+		return t_operation;
+	}
+	// Off: writes of other threads (completions, guest calls) are not ordered with the operations:
+	// those pages are checked from then on.
+	return OtherWritesNext() ? g_operation.load(std::memory_order_acquire) + 1 : ~uint64_t {0};
 }
 
 // Records that operation `sequence` writes [vaddr, vaddr + size).

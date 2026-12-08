@@ -2,6 +2,33 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.55.0
+
+- 🎚️ **Frame rate setting.** Graphics tab → **Frame rate**: 60 (as before), 120, 144 or Unlimited, and **Menus at 60**
+  (menus at 60 fps, before 30). The game keeps its own clock, so more frames do not make it run faster: the score clock
+  counts the same game seconds per minute at 60 fps and unlocked. Without frame generation, Unlimited gave about
+  80 fps in play on the test PC (RTX 5080, 16 threads; 50-120 by scene). On a 60 Hz screen the extra frames are dropped,
+  not queued. Needs this build (older builds grey the choice out).
+- 🧊 **No shader rebuild in play after an update.** Each new build used to compile its shaders again during the first
+  match: about 1050 pipelines in play on the test PC, with stops. Now the first start copies the shader cache of the
+  build before it and compiles it while the game loads: 0 pipelines built in play, no frame over 50 ms in that test.
+  The first start takes about 6 s longer.
+- ⚡ **Weaker PCs: steadier frames.** Test PC limited to 6 cores and an imitation of an 8 GB card, 60 fps cap, 2 runs
+  each: the slowest 1 % of frames came 10 % faster and frames over 50 ms went from 9 to 0 (v0.55 source against the
+  v0.50 source, built the same way). The thread that shows the frames now runs at a higher priority (an idea from
+  HajDEO's NHL 24 PC port): on 6 cores the slowest 1 % of frames held 56-57 fps, before 50-53. Not tested on a real
+  weak PC.
+- ⚙️ **Less draw-thread work:** 6-13 % less CPU time a frame (four speed-ups from pengui07's fork; a memo that never
+  hit is off). On the test PC this frees CPU time but does not raise the frame rate: the game's own threads set it there.
+- 🏒 **Live rink for online matches (NHL 27 1.003.001).** In an online match Faceoff reads the puck, the skaters, the
+  clock, goals and the team stats (score, shots, hits, blocked shots, passes, faceoffs, time on attack, penalty
+  minutes, power plays) from the game and sends them to the online server twice a second, so the match can be watched
+  live on the server's Matches page. Only game state is sent; nothing in offline play. (Pull request by wololo-wololo.)
+- 📡 **Currently online on the Multiplayer tab.** Players online now, players so far, games and goals, and up to two
+  live games on a moving rink seen from above (players, puck, clock, score, goals). Faceoff reads them from the online
+  server's public page, only while the tab shows and no game runs; nothing about you is sent. The rink is tested with
+  made-up positions only: no live game was on the server yet.
+
 ## v0.50.0
 
 - 📁 **"The game closes after 15 seconds" has a name now.** On the test PC, a game folder with missing or cut-off files

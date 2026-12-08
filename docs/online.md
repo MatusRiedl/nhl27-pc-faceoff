@@ -50,3 +50,17 @@ that the name is yours.
 - For this one start, the emulator replaces the key of the certificate authority that the game trusts with the
   server's, in memory. The game files do not change. No private key is included.
 - The online code does nothing in offline play.
+
+## Live rink
+
+During an online match, Faceoff reads where the puck and the skaters are, the game clock and the period from the
+game (NHL 27 1.003.001 only), about 30 times a second. Twice a second it sends them to the online server, which shows
+the match live on its Matches page as a rink seen from above. It also reports a goal when the puck
+enters a net just before the clock stops, and the team stats from the game's own table (score, shots, hits, blocked shots,
+passes, faceoffs, time on attack, penalty minutes, power plays) whenever they change. To find that table, Faceoff searches
+the game's memory once per match, which takes about a second on its own thread.
+
+- It is always on in online matches and needs no setting. One player in a match is enough for the match to show.
+- Only game state is sent: positions, clock, period, goals and team stats. Each report is signed with your sign-in secret, which
+  itself never leaves the PC. The server accepts reports only from players in a running online match.
+- Nothing is read or sent in offline play, in menus, or for other games and versions.

@@ -41,7 +41,7 @@ struct FlagSet {
  bool srt_source_reuse = true;
  bool dispatch_fast = true;
  bool buffer_fast = true;
- bool drawprep_delta = true;
+ bool drawprep_delta = false;  // off since v0.55 (D0-D3 laps: 0 hits, draw thread -15 % CPU without it)
  bool srt_compiled = true;
  bool pipeline_memo = true;
  bool guest_sync = true;
@@ -148,6 +148,14 @@ inline constexpr unsigned kBitReadbackQueue = 29;
 inline constexpr unsigned kBitDirectEopInterrupts = 30;
 inline constexpr unsigned kBitFaultCoalesce = 31;
 inline constexpr unsigned kBitSparseBufferGc = 32;
+inline constexpr unsigned kBitBufferFast = 19;
+inline constexpr unsigned kBitDrawprepDelta = 20;
+inline constexpr unsigned kBitPipelineMemo = 22;
+inline constexpr unsigned kBitGuestSync = 23;
+static_assert(Bits(FlagSet{.buffer_fast=true}) >> kBitBufferFast & 1, "kBitBufferFast");
+static_assert(Bits(FlagSet{.drawprep_delta=true}) >> kBitDrawprepDelta & 1, "kBitDrawprepDelta");
+static_assert(Bits(FlagSet{.pipeline_memo=true}) >> kBitPipelineMemo & 1, "kBitPipelineMemo");
+static_assert(Bits(FlagSet{.guest_sync=true}) >> kBitGuestSync & 1, "kBitGuestSync");
 inline constexpr unsigned kBitWriteCoverSkip = 33;
 static_assert(Bits(FlagSet{.idle_trace=true}) >> kBitIdleTrace & 1, "kBitIdleTrace");
 static_assert(Bits(FlagSet{.srt_source_reuse=true}) >> kBitSrtSourceReuse & 1, "kBitSrtSourceReuse");
@@ -220,6 +228,12 @@ inline FlagSet Current() {
  f.compute_resolve_ahead=(bits>>35&1u)!=0;
  f.fsr1=(bits>>36&1u)!=0;
  return f;
+}
+// One flag, with the same pinning as Current(). Current() decodes every flag on each call (1.65 % of
+// the execution thread in the v0.55 Z2 profile); hot per-draw call sites test their one bit with this.
+inline bool CurrentBit(unsigned bit) {
+ const auto bits = g_evaluation_bits!=kUnpinnedBits ? g_evaluation_bits : g_published.load(std::memory_order_relaxed);
+ return (bits>>bit&1u)!=0;
 }
 inline uint64_t Revision() { return g_published.load(std::memory_order_relaxed)>>kRevisionShift; }
 inline int64_t NowMs() {

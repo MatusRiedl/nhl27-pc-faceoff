@@ -25,6 +25,7 @@
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
 #include "graphics/host_gpu/renderer/frameDump.h"
 #include "graphics/presentation/fsr/frameGen.h"
+#include <xmmintrin.h>
 #include <chrono>
 #include <fmt/format.h>
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
@@ -509,6 +510,26 @@ struct RenderExecutor::ResolvedDrawRing {
 	std::array<ResolvedDraw, Size> draws;
 	size_t                         next = 0;
 };
+
+void RenderExecutor::PrefetchResolvedDraw(const ResolvedDraw* resolved, int step) {
+	resolved->programs.Prefetch(step);
+	if (step != 0) {
+		return;
+	}
+	// The parts of the draw state the execution thread reads first (the state is about 36 KB).
+	const auto lines = [](const void* data, size_t bytes) {
+		const auto* p = static_cast<const char*>(data);
+		for (size_t at = 0; at < bytes; at += 64) {
+			_mm_prefetch(p + at, _MM_HINT_T0);
+		}
+	};
+	const auto& state = resolved->storage.state;
+	lines(&state.programs, sizeof(state.programs));
+	lines(&state.depth_info, sizeof(state.depth_info));
+	lines(&state.color_info[0], std::min(sizeof(state.color_info), size_t {1024}));
+	lines(&state.vertex_info[0], std::min(sizeof(state.vertex_info[0]), size_t {1024}));
+	lines(&state.ps_input_info, std::min(sizeof(state.ps_input_info), size_t {512}));
+}
 
 void RenderExecutor::ReleaseResolvedDraw(ResolvedDraw* resolved) noexcept {
 	resolved->busy.store(false, std::memory_order_release);
@@ -2265,7 +2286,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// VkCommandBuffer handle never matches; every other graphics bind in the renderer (blit helper) bumps
 	// g_graphics_pipeline_epoch. While the same pipeline is still the bound one, binding it again is a no-op.
 	static GfxBindState gfx_bound;
-	const bool pipeline_memo = Common::RuntimeFlags::Current().pipeline_memo;
+	const bool pipeline_memo = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo);
 	const uint64_t gfx_tick  = m_context.GetCommandScheduler().CurrentTick();
 	const uint64_t gfx_epoch = g_graphics_pipeline_epoch.load(std::memory_order_relaxed);
 	const bool same_bound = gfx_bound.cmd == vk_buffer.Key() && gfx_bound.tick == gfx_tick &&
@@ -2628,7 +2649,7 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 
 	EXIT_IF(buffer.IsInvalid());
 	EXIT_IF(args.offset_source == DrawOffsetSource::DrawState && args.first_instance != 0);
-	m_context.GetCommandScheduler().PopPendingOperations();
+	m_context.GetCommandScheduler().PopPendingOperations(false);
 	auto& ucfg   = buffer.GetUserConfig();
 	auto& sh_ctx = buffer.GetShaders();
 
@@ -2746,7 +2767,7 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 
 	EXIT_IF(buffer.IsInvalid());
 	EXIT_IF(args.offset_source == DrawOffsetSource::DrawState && args.first_instance != 0);
-	m_context.GetCommandScheduler().PopPendingOperations();
+	m_context.GetCommandScheduler().PopPendingOperations(false);
 	auto& ucfg   = buffer.GetUserConfig();
 	auto& sh_ctx = buffer.GetShaders();
 
@@ -2882,7 +2903,7 @@ bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	    (source.args_addr & 3u) != 0 || (source.count_addr & 3u) != 0 ||
 	    !m_context.IsMapped(source.args_addr, source.ArgsSize()) ||
 	    (source.count_addr != 0 && !m_context.IsMapped(source.count_addr, sizeof(uint32_t)))) return false;
-	m_context.GetCommandScheduler().PopPendingOperations();
+	m_context.GetCommandScheduler().PopPendingOperations(false);
 	Common::LockGuard lock(m_context.GetMutex());
 	auto& ucfg = buffer.GetUserConfig();
 	const auto& ctx = buffer.GetRegisters();

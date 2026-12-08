@@ -35,6 +35,7 @@
 #include "kytyGitVersion.h"
 #include "loader/systemContent.h"
 
+#include <xmmintrin.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -497,6 +498,43 @@ static bool SameGuestBytes(const void* guest, const uint8_t* recorded, uint32_t 
 			        (load(guest, 24, uint64_t {}) ^ load(recorded, 24, uint64_t {}))) == 0;
 		default: return std::memcmp(guest, recorded, size) == 0;
 	}
+}
+
+// KYTY_EXEC_PREFETCH (port of pengui07 666766ce): the execution thread pulls the next resolutions in.
+void GuestReadLog::Prefetch() const {
+	const auto lines = [](const void* data, size_t bytes) {
+		const auto* p = static_cast<const char*>(data);
+		for (size_t at = 0; at < bytes && at < 4096; at += 64) {
+			_mm_prefetch(p + at, _MM_HINT_T0);
+		}
+	};
+	lines(m_entries.data(), m_entries.size() * sizeof(Entry));
+	lines(m_bytes.data(), m_bytes.size());
+}
+
+void ProgramResolution::Prefetch(int step) const {
+	if (step == 0) {
+		const auto* p = reinterpret_cast<const char*>(this);
+		for (size_t at = 0; at < sizeof(ProgramResolution); at += 64) {
+			_mm_prefetch(p + at, _MM_HINT_T0);
+		}
+		return;
+	}
+	const auto lines = [](const void* data, size_t bytes) {
+		const auto* p = static_cast<const char*>(data);
+		for (size_t at = 0; at < bytes && at < 2048; at += 64) {
+			_mm_prefetch(p + at, _MM_HINT_T0);
+		}
+	};
+	for (uint32_t i = 0; i < stages && i < MaxStages; i++) {
+		const auto& snapshot = resources[i];
+		lines(snapshot.buffers.data(), snapshot.buffers.size() * sizeof(snapshot.buffers[0]));
+		lines(snapshot.images.data(), snapshot.images.size() * sizeof(snapshot.images[0]));
+		lines(snapshot.samplers.data(), snapshot.samplers.size() * sizeof(snapshot.samplers[0]));
+		lines(snapshot.user_data.data(), snapshot.user_data.size() * sizeof(uint32_t));
+		lines(snapshot.flattened_srt.data(), snapshot.flattened_srt.size() * sizeof(uint32_t));
+	}
+	reads.Prefetch();
 }
 
 bool GuestReadLog::StillValid(bool without_faults) const {
@@ -2349,6 +2387,48 @@ struct PipelineCache::ProgramCache {
 
 };
 
+// KYTY_STORE_SEED (default on, "0" = off): the first start of a build with a new store name (a new
+// shader tree, e.g. after an update) begins with a copy of the newest older store of the title
+// (programs and their pipelines), so the programs played before are compiled at start, not in play.
+// Safe by construction: the running build recompiles each record, LoadStore drops a record whose
+// input does not give its stored key, a draw uses a stored permutation only when its own
+// specialization is equal, and a prebuilt pipeline only when the draw brings the same inputs.
+// A record the new build never matches is only a wasted compile at start. A file with another
+// record layout (header) is started anew by ProgramStore / OpenPipelineStore as before.
+static void SeedStore(const std::filesystem::path& directory, const std::string& programs_name,
+                      const std::string&                                                              pipelines_name,
+                      const std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>>& stores) {
+	std::error_code error;
+	if (const char* seed = std::getenv("KYTY_STORE_SEED"); seed != nullptr && seed[0] == '0') {
+		return;
+	}
+	if (std::filesystem::exists(directory / programs_name, error) ||
+	    std::filesystem::exists(directory / pipelines_name, error)) {
+		return;
+	}
+	const std::filesystem::path*      newest = nullptr;
+	std::filesystem::file_time_type newest_time {};
+	for (const auto& [time, path]: stores) {
+		if (std::filesystem::exists(path, error) && (newest == nullptr || time > newest_time)) {
+			newest      = &path;
+			newest_time = time;
+		}
+	}
+	if (newest == nullptr) {
+		return;
+	}
+	auto from_pipelines = *newest;
+	from_pipelines.replace_extension(".pipelines");
+	const bool programs_ok = std::filesystem::copy_file(*newest, directory / programs_name, error) && !error;
+	const bool pipelines_ok =
+	    programs_ok && std::filesystem::exists(from_pipelines, error) &&
+	    std::filesystem::copy_file(from_pipelines, directory / pipelines_name, error) && !error;
+	std::printf("NHL27STORESEED: %s from %s (programs %s, pipelines %s)\n", programs_name.c_str(),
+	            newest->filename().string().c_str(), programs_ok ? "copied" : "failed",
+	            pipelines_ok ? "copied" : "none");
+	std::fflush(stdout);
+}
+
 PipelineCache::PipelineCache(GraphicContext&                         graphics,
                              ShaderRecompiler::IR::ImageHeapSource* image_heap)
     : m_graphics(graphics), m_program_cache(std::make_unique<ProgramCache>(graphics, image_heap)),
@@ -2410,6 +2490,7 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 				std::filesystem::remove(pipelines, error);
 			}
 		}
+		SeedStore(directory, name, fmt::format("{}.{}.pipelines", title_id, build), stores);
 		m_program_cache->LoadStore(directory / name);
 		stored_pipelines =
 		    OpenPipelineStore(directory / fmt::format("{}.{}.pipelines", title_id, build));
@@ -3612,7 +3693,7 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 		FrameBreakdown::VAdd(FrameBreakdown::g_pl.lookups);
 		// A key equal to the previous call's key maps to the previous call's pipeline (the map never changes an
 		// existing entry), so the hash + lookup can be skipped. The compare also feeds the key_repeat counter.
-		const bool memo_on = Common::RuntimeFlags::Current().pipeline_memo;
+		const bool memo_on = Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo);
 		if (m_last_pipeline != nullptr && (memo_on || FrameBreakdown::Verbose()) && key == m_last_key) {
 			FrameBreakdown::VAdd(FrameBreakdown::g_pl.key_repeats);
 			if (memo_on) {
@@ -3972,7 +4053,7 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
 	auto [iter, inserted] = m_graphics_pipelines.emplace(std::move(key), std::move(pipeline));
 	EXIT_IF(!inserted);
 	CheckpointDriverCache();
-	if (Common::RuntimeFlags::Current().pipeline_memo || FrameBreakdown::Verbose()) {
+	if (Common::RuntimeFlags::CurrentBit(Common::RuntimeFlags::kBitPipelineMemo) || FrameBreakdown::Verbose()) {
 		m_last_key      = iter->first;
 		m_last_pipeline = iter->second.get();
 	}

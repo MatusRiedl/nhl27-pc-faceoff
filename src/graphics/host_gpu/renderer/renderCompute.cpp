@@ -988,6 +988,10 @@ void Fsr3CaptureDispatch(const Program& program, const PreparedBindings& binding
 
 } // namespace
 
+void RenderExecutor::PrefetchResolvedDispatch(const ResolvedDispatch* resolved, int step) {
+	resolved->programs.Prefetch(step);
+}
+
 // As for draws: more resolutions than operations can wait between the two threads.
 struct RenderExecutor::ResolvedDispatchRing {
 	static constexpr size_t Size = 320;
@@ -1104,7 +1108,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
                                     ResolvedDispatch* resolved) {
 	BufferCache::PerfTimerScope phase_timer(BufferCache::PerfTimer::Dispatch);
 	EXIT_IF(buffer.IsInvalid());
-	m_context.GetCommandScheduler().PopPendingOperations();
+	m_context.GetCommandScheduler().PopPendingOperations(false);
 	auto& ctx    = buffer.GetRegisters();
 	auto& sh_ctx = buffer.GetShaders();
 
@@ -1697,7 +1701,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	EXIT_IF(buffer.IsInvalid() || args_addr == 0 || (args_addr & 3u) != 0 ||
 	        (mode & Pm4::COMPUTE_DISPATCH_INITIATOR_USE_THREAD_DIMENSIONS) != 0);
 	BufferCache::PerfTimerScope phase_timer(BufferCache::PerfTimer::Dispatch);
-	m_context.GetCommandScheduler().PopPendingOperations();
+	m_context.GetCommandScheduler().PopPendingOperations(false);
 	buffer.SetDebugInfo(static_cast<uint32_t>(CommandBufferDebugOp::DispatchIndirect), submit_id,
 	                    static_cast<uint32_t>(args_addr), static_cast<uint32_t>(args_addr >> 32u),
 	                    0, mode, buffer.GetShaders().GetCs().cs_regs.data_addr);
