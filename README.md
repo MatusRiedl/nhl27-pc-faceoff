@@ -54,7 +54,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.55.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
+1. Download `Faceoff-v0.55.1.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
    to (not inside `Program Files`, at least 2 GB free).
 2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
    **Run anyway**.

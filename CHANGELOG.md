@@ -2,6 +2,19 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.55.1
+
+- 📡 **Live games play smoothly, with the puck.** The live rinks on the Multiplayer tab used to move for a few seconds,
+  then stop, then move again, and the puck was missing (Faceoff read the puck data in the wrong order). Now Faceoff
+  asks for new positions twice a second and stays a little behind the live game, about 1.6 s on the test PC, so the
+  players and the puck move without stops. In a 2-minute test on a real online game the rink stood still only when
+  the game itself stood still.
+- 🔍 **Game view.** Click a live rink to open a big view: the rink with a short puck trail, the score, period and
+  clock, the goals with the time, and 8 team stats side by side (shots, hits, blocked shots, passing, faceoffs won,
+  time on attack, penalty minutes, power plays). When the online server sends no stats yet, it says so. It fits the
+  smallest Faceoff window.
+- Same emulator build as v0.55.0: only Faceoff.exe and the texts change.
+
 ## v0.55.0
 
 - 🎚️ **Frame rate setting.** Graphics tab → **Frame rate**: 60 (as before), 120, 144 or Unlimited, and **Menus at 60**
