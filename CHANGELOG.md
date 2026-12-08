@@ -2,6 +2,12 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is
+  (build name, release or commit, game version, Windows version, Wine version on Wine/Proton), after sign-in and then
+  hourly, so problems can be matched to the build a player runs. See [online](docs/online.md#build-info).
+
 ## v0.55.0
 
 - 🎚️ **Frame rate setting.** Graphics tab → **Frame rate**: 60 (as before), 120, 144 or Unlimited, and **Menus at 60**
