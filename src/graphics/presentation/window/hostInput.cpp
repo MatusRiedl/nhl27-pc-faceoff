@@ -1,5 +1,6 @@
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/inputPipe.h"
+#include "libs/crosscreaseSocial.h"
 
 #include <SDL3/SDL.h>
 
@@ -1100,6 +1101,10 @@ HostInputTouchPadVisualState GetHostInputTouchPadVisualState() {
 	return state;
 }
 
+bool HostInputMouseToJoystickEnabled() {
+	return g_mouse.enabled;
+}
+
 void HostInputToggleMouseToJoystick() {
 	if (g_mouse.enabled) {
 		SetRelativeMouseMode(false);
@@ -1151,7 +1156,7 @@ bool HostInputWaitEvent(SDL_Event* event, int max_wait_ms) {
 		    SDL_GetWindowFromEvent(event) == g_mouse_window) {
 			SDL_ShowCursor();
 			g_cursor_hide_at = now_ms + CURSOR_IDLE_HIDE_MS;
-		} else if (g_cursor_hide_at != 0 && now_ms >= g_cursor_hide_at) {
+		} else if (g_cursor_hide_at != 0 && now_ms >= g_cursor_hide_at && !CrossCreaseSocial::Capturing()) {
 			SDL_HideCursor();
 			g_cursor_hide_at = 0;
 		}
