@@ -543,7 +543,13 @@ void TestModeSequencer() {
 
 void TestSwitchWithoutRecreate() {
 	using State = ModeSequencer::State;
-	// The default: the first switch-on recreates as before ...
+	// The default: no recreate for a switch (v0.6). The first switch-on of v0.55 lost a card.
+	static_assert(SwitchRecreateFor("") == SwitchRecreate::Never);
+	static_assert(SwitchRecreateFor("0") == SwitchRecreate::Never);
+	static_assert(SwitchRecreateFor("first") == SwitchRecreate::FirstOn);
+	static_assert(SwitchRecreateFor("1") == SwitchRecreate::Always);
+	static_assert(SwitchRecreateFor("2") == SwitchRecreate::Never);
+	// FirstOn (v0.50 - v0.55, now a test switch): the first switch-on recreates ...
 	ModeSequencer seq(3, SwitchRecreate::FirstOn);
 	seq.SwapchainCreated(false); // created with VSync
 	CHECK(!seq.FrameGenPresentMode());
@@ -604,14 +610,32 @@ void TestSwitchWithoutRecreate() {
 	CHECK(!early.FrameGenPresentMode());
 	CHECK(early.BeforePresent(true).request_recreate);
 
-	// Never: the present mode from the start, no recreate at all.
+	// Never (the default): the present mode from the start, no recreate at all.
 	ModeSequencer never(3, SwitchRecreate::Never);
 	CHECK(never.FrameGenPresentMode());
 	never.SwapchainCreated(true);
+	for (int i = 0; i < 5; i++) {
+		out = never.BeforePresent(true);
+		CHECK(out.set_options && out.options_on && !out.request_recreate && never.Current() == State::On);
+		CHECK(!never.BeforePresent(true).set_options);
+		out = never.BeforePresent(false);
+		CHECK(out.set_options && !out.options_on && !out.request_recreate && never.Current() == State::Off);
+		CHECK(never.FrameGenPresentMode());
+	}
+	// A resize while on: options off, the present mode stays, the cooldown, options on; no recreate of its own.
+	never.BeforePresent(true);
+	out = never.OutsideRecreate();
+	CHECK(out.set_options && !out.options_on && never.FrameGenPresentMode());
+	never.SwapchainCreated(true);
+	CHECK(!never.BeforePresent(true).set_options);
+	CHECK(!never.BeforePresent(true).set_options);
 	out = never.BeforePresent(true);
 	CHECK(out.set_options && out.options_on && !out.request_recreate);
-	out = never.BeforePresent(false);
-	CHECK(out.set_options && !out.options_on && !out.request_recreate);
+	// The gate comes on and goes off before anything else: nothing is pending.
+	ModeSequencer brief(3, SwitchRecreate::Never);
+	brief.SwapchainCreated(true);
+	CHECK(brief.BeforePresent(true).options_on);
+	CHECK(!brief.Recreated(false).request_recreate);
 	// A swapchain from before Streamline was ready: one recreate.
 	ModeSequencer late(3, SwitchRecreate::Never);
 	CHECK(late.BeforePresent(true).request_recreate);

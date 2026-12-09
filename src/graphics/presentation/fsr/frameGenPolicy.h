@@ -216,10 +216,23 @@ private:
 // mode; a pause or a menu is a plain options call (DLSS-G guide 6.4). One recreate beside a working
 // render thread ended in a lost device (RTX 5060 Ti, second switch-on), so as few as possible.
 enum class SwitchRecreate : uint8_t {
-	Never,   // 0: the swapchain has a frame-generation present mode from the start
-	FirstOn, // the default: at the first switch-on; the present mode stays after it
+	Never,   // the default (0): the swapchain has a frame-generation present mode from the start
+	FirstOn, // first: at the first switch-on; the present mode stays after it (v0.50 - v0.55)
 	Always,  // 1: at each switch on and off (before v0.50)
 };
+
+// KYTY_DLSSG_RECREATE. The first switch-on of v0.55 recreated the swapchain beside a working render
+// thread and Streamline's create of the feature, also when the present mode stayed the same; a card
+// was lost right there (RTX 5060 Ti, 4x). So no recreate for a switch, unless a test asks for one.
+[[nodiscard]] constexpr SwitchRecreate SwitchRecreateFor(std::string_view value) {
+	if (value == "1") {
+		return SwitchRecreate::Always;
+	}
+	if (value == "first") {
+		return SwitchRecreate::FirstOn;
+	}
+	return SwitchRecreate::Never;
+}
 
 // Turning frame generation on and off (present thread). Always: on = recreate in a frame-generation
 // present mode, then switch Streamline's mode on; off = switch the mode off (it takes effect at the
