@@ -5,11 +5,10 @@ Newest first. Download: [the release page](../../releases/latest).
 ## Unreleased
 
 - 👥 **Friends panel (F3).** A slim panel on the right of the game: find players, friend requests, what your friends are
-  doing, private chat with unread counts, and the match or party chat. Mouse and keyboard work; while it is open, the game
-  gets no input. Notices for new messages, requests and challenges in the top right corner. Needs a CrossCrease server.
-- ⚔️ **Challenge a friend to Online Versus.** VS on a friend sends a Casual or Competitive challenge. Once accepted, both of
-  Faceoff takes both of you from the main menu
-  straight to Online Versus team selection; pick a team, search that mode, and you are matched only with each other.
+  doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the right under
+  "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets no input. Notices for new messages, requests and challenges in the top right corner. Needs a CrossCrease server.
+- ⚔️ **Challenge a friend to Online Versus.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
+  Faceoff takes both of you from the main menu straight to Online Versus team selection; pick a team, search that mode, and you are matched only with each other.
 
 ## v0.55.1
 

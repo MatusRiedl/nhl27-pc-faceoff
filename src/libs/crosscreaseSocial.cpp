@@ -71,7 +71,7 @@ const ImU32 COL_WORKS   = Rgba(76, 201, 127);
 const ImU32 COL_AMBER   = Rgba(232, 176, 74);
 const ImU32 COL_RED     = Rgba(229, 72, 79);
 const ImU32 COL_DARK    = Rgba(10, 12, 14);
-const ImU32 COL_MINE    = Rgba(140, 192, 242, 46);
+const ImU32 COL_MINE    = Rgba(140, 192, 242, 72);
 
 ImVec4 Vec(ImU32 colour) {
 	return ImGui::ColorConvertU32ToFloat4(colour);
@@ -1125,19 +1125,25 @@ void DrawList(Model& model, float width) {
 	}
 }
 
-void DrawBubbles(const std::vector<Message>& messages, float width, bool names) {
+// Messages grouped by sender: each run starts with the sender's name ("You" on the right, the
+// other player on the left), own bubbles are accent-filled on the right, theirs outlined on the left.
+void DrawBubbles(const std::vector<Message>& messages, float width, const std::string& other) {
 	auto*       draw = ImGui::GetWindowDrawList();
-	const float size = S(13.5f), pad_x = S(9), pad_y = S(6), max_w = width * 0.8f;
+	const float size = S(13.5f), pad_x = S(9), pad_y = S(6), max_w = width * 0.8f, label = S(11.5f);
 	std::string previous;
+	bool        first = true;
 	for (const auto& m: messages) {
-		const bool  show_name = names && !m.mine && m.name != previous;
-		previous              = m.mine ? std::string() : m.name;
-		if (show_name) {
-			ImGui::Dummy({0, S(2)});
-			const ImVec2 p = ImGui::GetCursorScreenPos();
-			Text(draw, S(11.5f), {p.x + S(4), p.y}, COL_MUTED, m.name);
-			ImGui::Dummy({0, S(14)});
+		const std::string sender = m.mine ? std::string("") : m.name.empty() ? other : m.name;
+		if (sender != previous) {
+			ImGui::Dummy({0, first ? S(2) : S(8)});
+			const ImVec2      p    = ImGui::GetCursorScreenPos();
+			const std::string name = m.mine ? std::string("You") : Fit(label, sender, max_w);
+			const float       x    = m.mine ? p.x + width - Measure(label, name).x - S(4) : p.x + S(4);
+			Text(draw, label, {x, p.y}, m.mine ? COL_CREASE : COL_MUTED, name);
+			ImGui::Dummy({0, S(15)});
 		}
+		previous = sender;
+		first    = false;
 		const ImVec2 box  = Measure(size, m.text, max_w - pad_x * 2);
 		const float  w    = box.x + pad_x * 2;
 		const float  h    = box.y + pad_y * 2;
@@ -1145,8 +1151,9 @@ void DrawBubbles(const std::vector<Message>& messages, float width, bool names) 
 		const float  left = m.mine ? p.x + width - w : p.x;
 		const ImU32  fill = m.failed ? Rgba(229, 72, 79, 60) : m.mine ? COL_MINE : COL_SURFACE;
 		draw->AddRectFilled({left, p.y}, {left + w, p.y + h}, fill, S(10));
+		if (!m.mine && !m.failed) draw->AddRect({left, p.y}, {left + w, p.y + h}, COL_LINE, S(10), 0, S(1));
 		Text(draw, size, {left + pad_x, p.y + pad_y}, m.pending && !m.sent ? COL_MUTED : COL_TEXT, m.text, max_w - pad_x * 2);
-		ImGui::Dummy({width, h + S(4)});
+		ImGui::Dummy({width, h + S(3)});
 		if (m.failed) {
 			const ImVec2 q = ImGui::GetCursorScreenPos();
 			Text(draw, S(11), {q.x + width - Measure(S(11), "Not sent").x, q.y - S(3)}, COL_RED, "Not sent");
@@ -1194,14 +1201,14 @@ void DrawChat(Model& model, float width, float height) {
 	const auto& messages = room ? model.room_messages : model.messages;
 	const float input_h  = ImGui::GetFrameHeight() + S(8);
 	const float list_h   = std::max(S(80), height - (ImGui::GetCursorScreenPos().y - ImGui::GetWindowPos().y) - input_h -
-	                                              ImGui::GetStyle().WindowPadding.y - S(18));
+	                                              ImGui::GetStyle().WindowPadding.y - S(26));
 	ImGui::BeginChild("messages", {width, list_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
 	if (messages.empty()) {
 		ImGui::PushStyleColor(ImGuiCol_Text, Vec(COL_MUTED));
 		ImGui::TextUnformatted(room ? "Say hi to everyone here." : "No messages yet.");
 		ImGui::PopStyleColor();
 	}
-	DrawBubbles(messages, width - S(2), room);
+	DrawBubbles(messages, width - S(2), room ? std::string() : f->name);
 	if (g_ui.scroll_end || messages.size() != g_ui.shown_messages) {
 		const bool at_end = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - S(40);
 		if (g_ui.scroll_end || at_end || (!messages.empty() && messages.back().mine)) ImGui::SetScrollHereY(1.0f);
@@ -1274,7 +1281,9 @@ void DrawAdd(Model& model, float width) {
 		Queue({{"op", "search"}, {"query", query}});
 	}
 	ImGui::Dummy({0, S(4)});
+	// The search result and the sent-request list can show the same player: separate ID scopes.
 	if (!query.empty() && model.search_for == query) {
+		ImGui::PushID("search");
 		if (model.search.empty()) {
 			ImGui::TextColored(Vec(COL_MUTED), "No player with that name.");
 		}
@@ -1299,10 +1308,12 @@ void DrawAdd(Model& model, float width) {
 			}
 			ImGui::PopID();
 		}
+		ImGui::PopID();
 	}
 	if (!model.outgoing.empty()) {
 		ImGui::Dummy({0, S(6)});
 		SectionLabel("Sent requests");
+		ImGui::PushID("sent");
 		for (const auto& p: model.outgoing) {
 			ImGui::PushID(p.id.c_str());
 			ImGui::AlignTextToFramePadding();
@@ -1312,6 +1323,7 @@ void DrawAdd(Model& model, float width) {
 			if (Button("Cancel", false, false, button_w)) Queue({{"op", "cancel_request"}, {"peer", p.id}});
 			ImGui::PopID();
 		}
+		ImGui::PopID();
 	}
 }
 
