@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <utility>
 
 namespace Libs::Graphics::ShaderRecompiler::Spirv::Emitter {
@@ -2131,6 +2132,43 @@ void EmitStoreMemory(ValueEmitContext& ctx, const IR::Inst& inst) {
 		StoreSubword(ctx, inst, mem, 16);
 	else
 		StoreWord(ctx, inst, mem);
+}
+
+// NHL 27 light-list shader 0x0d5af17fcd6f6392 hands data between its 64 guest lanes through LDS (lane 0 writes a
+// list base, every lane reads it; every lane adds to a counter, lane 0 reads the total) and has no S_BARRIER: it relies
+// on wave64 lockstep. A 32-lane NVIDIA host runs the two lane slots as independent threads without that guarantee, so
+// the hand-offs raced and the light list came out wrong (white sparkles on the ice in cutscenes). A workgroup barrier
+// before every 32-bit shared load and shared IAdd of that program restores the order.
+// KYTY_DBG_LDS_BARRIER: unset = that program only, 0 = off, 1 = every program (breaks cloth: the barrier is not valid
+// where only some threads reach it), <hex hash> = that program only.
+static bool LdsBarrierEnabled(const EmitterState& state) {
+	constexpr uint64_t LightListShader = 0x0d5af17fcd6f6392ull;
+	static const std::string value = [] {
+		const char* v = std::getenv("KYTY_DBG_LDS_BARRIER");
+		return std::string(v != nullptr ? v : "");
+	}();
+	if (value == "0") {
+		return false;
+	}
+	if (value == "1") {
+		return true;
+	}
+	const uint64_t hash = value.empty() ? LightListShader : std::strtoull(value.c_str(), nullptr, 16);
+	return state.program.stage == ShaderType::Compute && state.program.shader_hash == hash;
+}
+
+void EmitLoadSharedU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	if (LdsBarrierEnabled(ctx.state)) {
+		EmitBarrier(ctx.state);
+	}
+	EmitLoadMemory(ctx, inst);
+}
+
+uint32_t EmitSharedAtomicIAdd32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	if (LdsBarrierEnabled(ctx.state)) {
+		EmitBarrier(ctx.state);
+	}
+	return EmitAtomic32(ctx, inst);
 }
 
 uint32_t EmitSharedIncDec(ValueEmitContext& ctx, const IR::Inst& inst) {
