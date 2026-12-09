@@ -2855,7 +2855,24 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         for (const auto& permutation: entry.permutations)
             compiled[permutation.handle.id] = {.program = &permutation.program,
                                               .resources = &entry.resources};
-    size_t graphics_count = 0, compute_count = 0;
+    // The pipelines are prepared here, one after another; then several threads create them (the
+    // driver compiles in the calling thread: 74.6 s for these on one thread with a cold driver
+    // cache, 2026-12-10); then they go into the maps here again. A create touches only its own
+    // record and pipeline. KYTY_WARMUP_THREADS=1: one thread, as before.
+    struct GraphicsJob {
+        decltype(records.graphics.data()) record = nullptr;
+        GraphicsPipelineKey key;
+        GraphicsPrograms programs;
+        bool ps_active = false;
+        std::unique_ptr<Pipeline> pipeline;
+    };
+    struct ComputeJob {
+        decltype(records.compute.data()) record = nullptr;
+        ShaderProgram program;
+        std::unique_ptr<Pipeline> pipeline;
+    };
+    std::vector<GraphicsJob> graphics_jobs;
+    std::vector<ComputeJob> compute_jobs;
     for (auto& record: records.graphics) {
         const auto vertex = handles[record.vertex_program];
         const bool ps_active = record.pixel_program != PipelineRecord::NoProgram;
@@ -2866,24 +2883,56 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         key.ps_shader_id = pixel.id; key.vertex_input = record.vertex_input;
         key.static_params = record.static_params;
         if (m_graphics_pipelines.contains(key)) continue;
+        if (std::ranges::any_of(graphics_jobs, [&key](const auto& job) { return job.key == key; })) continue;
         GraphicsPrograms programs; programs.vertex[0] = vertex; programs.pixel = pixel;
         record.vertex.stage = compiled.at(vertex.id);
         if (ps_active) record.pixel.stage = compiled.at(pixel.id);
-        auto pipeline = std::make_unique<Pipeline>();
-        CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input,
-            std::span<const ShaderVertexInputInfo>(&record.vertex, 1),
-            ps_active ? &record.pixel : nullptr, programs, key.static_params, m_driver_cache);
-        m_graphics_pipelines.emplace(std::move(key), std::move(pipeline)); ++graphics_count;
+        graphics_jobs.push_back({&record, std::move(key), programs, ps_active, std::make_unique<Pipeline>()});
     }
+    std::unordered_set<uint64_t> compute_queued;
     for (auto& record: records.compute) {
         const auto program = handles[record.program];
         if (!program || m_compute_pipelines.contains(program.id)) continue;
+        if (!compute_queued.insert(program.id).second) continue;
         record.compute.stage = compiled.at(program.id);
         record.compute.host_subgroup_size = records.programs[record.program].compute.host_subgroup_size;
         record.compute.lds_storage = records.programs[record.program].compute.lds_storage;
-        auto pipeline = std::make_unique<Pipeline>();
-        CreatePipelineInternal(m_graphics, *pipeline, record.compute, program.module, m_driver_cache);
-        m_compute_pipelines.emplace(program.id, std::move(pipeline)); ++compute_count;
+        compute_jobs.push_back({&record, program, std::make_unique<Pipeline>()});
+    }
+    const size_t job_count = graphics_jobs.size() + compute_jobs.size();
+    uint32_t warm_threads = Common::Thread::CompileWorkerCount(Common::Thread::GetCpuTopology(),
+                                                               std::getenv("KYTY_COMPILE_WORKERS"));
+    if (const char* value = std::getenv("KYTY_WARMUP_THREADS"); value != nullptr && value[0] != 0) {
+        warm_threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
+    }
+    warm_threads = static_cast<uint32_t>(std::clamp<size_t>(job_count, 1, std::max<uint32_t>(warm_threads, 1)));
+    {
+        std::atomic_size_t next {0};
+        const auto create = [&] {
+            for (size_t i = next.fetch_add(1); i < job_count; i = next.fetch_add(1)) {
+                if (i < graphics_jobs.size()) {
+                    auto& job = graphics_jobs[i];
+                    CreatePipelineInternal(m_graphics, *job.pipeline, job.key.rendering, job.key.vertex_input,
+                        std::span<const ShaderVertexInputInfo>(&job.record->vertex, 1),
+                        job.ps_active ? &job.record->pixel : nullptr, job.programs, job.key.static_params,
+                        m_driver_cache);
+                } else {
+                    auto& job = compute_jobs[i - graphics_jobs.size()];
+                    CreatePipelineInternal(m_graphics, *job.pipeline, job.record->compute, job.program.module,
+                                           m_driver_cache);
+                }
+            }
+        };
+        std::vector<std::jthread> helpers;
+        for (uint32_t thread = 1; thread < warm_threads; ++thread) helpers.emplace_back(create);
+        create();
+    }
+    size_t graphics_count = 0, compute_count = 0;
+    for (auto& job: graphics_jobs) {
+        m_graphics_pipelines.emplace(std::move(job.key), std::move(job.pipeline)); ++graphics_count;
+    }
+    for (auto& job: compute_jobs) {
+        m_compute_pipelines.emplace(job.program.id, std::move(job.pipeline)); ++compute_count;
     }
     const auto built = std::chrono::steady_clock::now();
     if (m_driver_cache != nullptr) {
@@ -2894,11 +2943,11 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         graphics_count, compute_count,
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
     // Where a slow first start goes (78.5 s on a player's PC after a driver update, 2026-12-09).
-    PipelineCacheLog("Shader warm-up split: programs {:.1f}s, pipelines {:.1f}s, cache write {:.1f}s, driver cache {}",
+    PipelineCacheLog("Shader warm-up split: programs {:.1f}s, pipelines {:.1f}s, cache write {:.1f}s, driver cache {}, {} threads",
         std::chrono::duration<double>(translated - start).count(),
         std::chrono::duration<double>(built - translated).count(),
         std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
-        m_driver_cache_cold ? "cold" : "warm");
+        m_driver_cache_cold ? "cold" : "warm", warm_threads);
 }
 
 std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesystem::path& path) {
