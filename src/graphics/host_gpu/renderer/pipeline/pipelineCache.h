@@ -309,6 +309,7 @@ private:
 	std::atomic_flag              m_program_lock;
 	vk::PipelineCache             m_driver_cache = nullptr;
 	std::filesystem::path         m_driver_cache_path;
+	bool                          m_driver_cache_cold = true; // no data of this driver was loaded (first start, driver update)
 	// Pipelines created since the driver cache was last written; a background thread writes
 	// the cache periodically so a crash does not lose the pipelines compiled until then.
 	std::atomic_uint64_t          m_unsaved_pipelines {0};

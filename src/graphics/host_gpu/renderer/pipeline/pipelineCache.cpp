@@ -2635,6 +2635,7 @@ void PipelineCache::InitializeDriverCache() {
 		m_driver_cache = nullptr;
 		return;
 	}
+	m_driver_cache_cold = initial_data.empty();
 	if (!initial_data.empty()) {
 		PipelineCacheLog("Vulkan pipeline cache: loaded {:.2f} MB from {}",
 		                 static_cast<double>(initial_data.size()) / 1'000'000.0, path);
@@ -2846,6 +2847,7 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         }
         if (handles[index]) m_program_cache->ordinals[handles[index].id] = static_cast<uint32_t>(index);
     }
+    const auto translated = std::chrono::steady_clock::now();
     // Replay records omit runtime pointers. Rebind both parts of the stage after
     // all permutations have been inserted, since insertion can move their programs.
     std::unordered_map<uint64_t, ShaderStageRuntime> compiled;
@@ -2883,6 +2885,7 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         CreatePipelineInternal(m_graphics, *pipeline, record.compute, program.module, m_driver_cache);
         m_compute_pipelines.emplace(program.id, std::move(pipeline)); ++compute_count;
     }
+    const auto built = std::chrono::steady_clock::now();
     if (m_driver_cache != nullptr) {
         WriteDriverCache();
     }
@@ -2890,6 +2893,12 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         std::ranges::count_if(handles, [](const auto& handle) { return bool(handle); }),
         graphics_count, compute_count,
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    // Where a slow first start goes (78.5 s on a player's PC after a driver update, 2026-12-09).
+    PipelineCacheLog("Shader warm-up split: programs {:.1f}s, pipelines {:.1f}s, cache write {:.1f}s, driver cache {}",
+        std::chrono::duration<double>(translated - start).count(),
+        std::chrono::duration<double>(built - translated).count(),
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
+        m_driver_cache_cold ? "cold" : "warm");
 }
 
 std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesystem::path& path) {
