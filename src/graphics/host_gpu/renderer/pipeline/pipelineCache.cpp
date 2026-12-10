@@ -2796,6 +2796,17 @@ void PipelineCache::InitializeShaderRecord() {
 }
 
 
+// Threads that create pipelines at start-up (the warm-up and the stored pipelines): the compile
+// worker count, or KYTY_WARMUP_THREADS, and never more than there are pipelines to create.
+static uint32_t StartupPipelineThreads(size_t jobs) {
+	uint32_t threads = Common::Thread::CompileWorkerCount(Common::Thread::GetCpuTopology(),
+	                                                      std::getenv("KYTY_COMPILE_WORKERS"));
+	if (const char* value = std::getenv("KYTY_WARMUP_THREADS"); value != nullptr && value[0] != 0) {
+		threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
+	}
+	return static_cast<uint32_t>(std::clamp<size_t>(jobs, 1, std::max<uint32_t>(threads, 1)));
+}
+
 void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     if (records.programs.empty()) {
         PipelineCacheLog("Shader warm-up: no records yet; recording during play");
@@ -2900,12 +2911,7 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         compute_jobs.push_back({&record, program, std::make_unique<Pipeline>()});
     }
     const size_t job_count = graphics_jobs.size() + compute_jobs.size();
-    uint32_t warm_threads = Common::Thread::CompileWorkerCount(Common::Thread::GetCpuTopology(),
-                                                               std::getenv("KYTY_COMPILE_WORKERS"));
-    if (const char* value = std::getenv("KYTY_WARMUP_THREADS"); value != nullptr && value[0] != 0) {
-        warm_threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
-    }
-    warm_threads = static_cast<uint32_t>(std::clamp<size_t>(job_count, 1, std::max<uint32_t>(warm_threads, 1)));
+    const uint32_t warm_threads = StartupPipelineThreads(job_count);
     {
         std::atomic_size_t next {0};
         const auto create = [&] {
@@ -3094,108 +3100,176 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 	}
 	const auto& limits = m_graphics.GetPhysicalDeviceProperties().limits;
 	size_t      built = 0, present = 0, unresolved = 0, failed = 0, late = 0;
-	m_pipeline_store->BeginPrebuild();
-	for (auto& record: records) {
-		if (std::chrono::steady_clock::now() - start > budget) {
-			late++;
-			// KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
-			if (m_async_graphics && !record.compute) {
-				m_late_records.push_back(std::move(record));
-			}
-			continue;
-		}
+	// One job per stored record, in the stored order. The checks and the inserts run on this
+	// thread; only the creation runs on several threads. On a cold driver cache the creation is
+	// the slow part: one thread built 430 of 1600 pipelines in the time limit (2026-12-10).
+	struct Job {
+		enum class State { Unresolved, Present, Failed, Waiting, Built, Late };
+		StoredPipeline*                        record  = nullptr;
+		const Resolved*                        program = nullptr;
+		const Resolved*                        pixel   = nullptr;
+		GraphicsPipelineKey                    key;
+		std::unique_ptr<ShaderVertexInputInfo> vertex;
+		std::unique_ptr<ShaderPixelInputInfo>  pixel_info;
+		std::unique_ptr<Pipeline>              pipeline;
+		State                                  state = State::Unresolved;
+	};
+	std::vector<Job> jobs(records.size());
+	std::unordered_set<GraphicsPipelineKey, GraphicsPipelineKeyHash> graphics_queued;
+	std::unordered_set<uint64_t>                                     compute_queued;
+	size_t                                                           waiting = 0;
+	for (size_t index = 0; index < records.size(); index++) {
+		auto& record = records[index];
+		auto& job    = jobs[index];
+		job.record   = &record;
 		const auto program = resolved.find(record.program_uid);
 		const auto pixel   = record.pixel ? resolved.find(record.pixel_uid) : resolved.end();
 		if (program == resolved.end() || (record.pixel && pixel == resolved.end())) {
-			unresolved++;
 			// Its programs may still be compiling: the background thread tries again.
-			if (m_async_graphics && !record.compute) {
-				m_late_records.push_back(std::move(record));
-			}
 			continue;
 		}
 		// The pipeline is built from the handles the names resolve to and stored under a key
 		// made of the same handles, exactly as a first use would.
-		const auto& handle = program->second.handle;
-		enum class Result { Built, Present, Failed } result = Result::Failed;
-		auto pipeline = std::make_unique<Pipeline>();
+		job.program        = &program->second;
+		job.pixel          = record.pixel ? &pixel->second : nullptr;
+		const auto& handle = job.program->handle;
+		job.state          = Job::State::Failed;
 		try {
 			const Common::SoftExitScope soft_exit(true);
 			if (record.compute) {
-				if (program->second.stage.program->stage != ShaderType::Compute) {
-					result = Result::Failed;
-				} else if (m_compute_pipelines.contains(handle.id)) {
-					result = Result::Present;
-				} else {
-					ShaderComputeInputInfo info;
-					std::memcpy(&info, record.input_info.data(), sizeof(info));
-					info.stage              = program->second.stage;
-					info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
-					info.lds_storage = info.lds_size_dwords * 4u > limits.maxComputeSharedMemorySize;
-					CreatePipelineInternal(m_graphics, *pipeline, info, handle.module, m_driver_cache);
-					if (pipeline->pipeline != nullptr && pipeline->pipeline_layout != nullptr) {
-						pipeline->prebuilt = true;
-						m_compute_pipelines.emplace(handle.id, std::move(pipeline));
-						result = Result::Built;
-					}
+				if (job.program->stage.program->stage != ShaderType::Compute) {
+					continue;
+				}
+				// A second record of one pipeline counts as present.
+				if (m_compute_pipelines.contains(handle.id) || !compute_queued.insert(handle.id).second) {
+					job.state = Job::State::Present;
+					continue;
 				}
 			} else {
-				auto vertex = std::make_unique<ShaderVertexInputInfo>();
-				std::memcpy(vertex.get(), record.input_info.data(), sizeof(ShaderVertexInputInfo));
-				std::unique_ptr<ShaderPixelInputInfo> pixel_info;
+				job.vertex = std::make_unique<ShaderVertexInputInfo>();
+				std::memcpy(job.vertex.get(), record.input_info.data(), sizeof(ShaderVertexInputInfo));
 				if (record.pixel) {
-					pixel_info = std::make_unique<ShaderPixelInputInfo>();
-					std::memcpy(pixel_info.get(), record.pixel_info.data(), sizeof(ShaderPixelInputInfo));
+					job.pixel_info = std::make_unique<ShaderPixelInputInfo>();
+					std::memcpy(job.pixel_info.get(), record.pixel_info.data(), sizeof(ShaderPixelInputInfo));
 				}
-				const auto vertex_stage = program->second.stage.program->stage;
-				const bool usable =
+				const auto& vertex       = job.vertex;
+				const auto  vertex_stage = job.program->stage.program->stage;
+				const bool  usable =
 				    vertex->logical_stage == ShaderType::Vertex && vertex->resources_num >= 0 &&
 				    vertex->resources_num <= ShaderVertexInputInfo::RES_MAX && vertex->buffers_num >= 0 &&
 				    vertex->buffers_num <= ShaderVertexInputInfo::RES_MAX &&
 				    vertex_stage != ShaderType::Pixel && vertex_stage != ShaderType::Compute &&
 				    (!record.pixel ||
-				     (pixel_info->input_num <= std::size(pixel_info->interpolator_settings) &&
-				      pixel->second.stage.program->stage == ShaderType::Pixel));
-				GraphicsPipelineKey key;
-				key.rendering            = record.rendering;
-				key.vertex_shader_ids[0] = handle.id;
-				key.ps_shader_id         = record.pixel ? pixel->second.handle.id : 0;
-				key.vertex_input         = record.vertex_input;
-				key.static_params        = record.static_params;
+				     (job.pixel_info->input_num <= std::size(job.pixel_info->interpolator_settings) &&
+				      job.pixel->stage.program->stage == ShaderType::Pixel));
+				job.key.rendering            = record.rendering;
+				job.key.vertex_shader_ids[0] = handle.id;
+				job.key.ps_shader_id         = record.pixel ? job.pixel->handle.id : 0;
+				job.key.vertex_input         = record.vertex_input;
+				job.key.static_params        = record.static_params;
 				if (!usable) {
-					result = Result::Failed;
-				} else if (m_graphics_pipelines.contains(key)) {
-					result = Result::Present;
-				} else {
-					vertex->stage = program->second.stage;
-					GraphicsPrograms programs;
-					programs.vertex[0] = handle;
-					if (record.pixel) {
-						pixel_info->stage = pixel->second.stage;
-						programs.pixel    = pixel->second.handle;
-					}
-					CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input,
-					                       std::span<const ShaderVertexInputInfo>(vertex.get(), 1),
-					                       pixel_info.get(), programs, key.static_params, m_driver_cache);
-					if (pipeline->pipeline != nullptr && pipeline->pipeline_layout != nullptr) {
-						pipeline->prebuilt    = true;
-						pipeline->input_check =
-						    GraphicsInputCheck(key.vertex_input, key.static_params, *vertex, pixel_info.get());
-						m_graphics_pipelines.emplace(std::move(key), std::move(pipeline));
-						result = Result::Built;
-					}
+					continue;
+				}
+				if (m_graphics_pipelines.contains(job.key) || !graphics_queued.insert(job.key).second) {
+					job.state = Job::State::Present;
+					continue;
+				}
+				job.vertex->stage = job.program->stage;
+				if (record.pixel) {
+					job.pixel_info->stage = job.pixel->stage;
 				}
 			}
+			job.pipeline = std::make_unique<Pipeline>();
+			job.state    = Job::State::Waiting;
+			waiting++;
 		} catch (const Common::SoftExitError&) {
-			result = Result::Failed;
+			job.state = Job::State::Failed;
 		}
-		if (pipeline != nullptr) {
+	}
+	const uint32_t threads = StartupPipelineThreads(waiting);
+	m_pipeline_store->BeginPrebuild();
+	{
+		std::atomic_size_t next {0};
+		const auto         create = [&] {
+            for (size_t i = next.fetch_add(1); i < jobs.size(); i = next.fetch_add(1)) {
+                auto& job = jobs[i];
+                if (job.state != Job::State::Waiting) {
+                    continue;
+                }
+                if (std::chrono::steady_clock::now() - start > budget) {
+                    // KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
+                    job.state = Job::State::Late;
+                    continue;
+                }
+                const auto& record = *job.record;
+                const auto& handle = job.program->handle;
+                job.state          = Job::State::Failed;
+                try {
+                    // The scope counts per thread.
+                    const Common::SoftExitScope soft_exit(true);
+                    if (record.compute) {
+                        ShaderComputeInputInfo info;
+                        std::memcpy(&info, record.input_info.data(), sizeof(info));
+                        info.stage              = job.program->stage;
+                        info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
+                        info.lds_storage = info.lds_size_dwords * 4u > limits.maxComputeSharedMemorySize;
+                        CreatePipelineInternal(m_graphics, *job.pipeline, info, handle.module, m_driver_cache);
+                    } else {
+                        GraphicsPrograms programs;
+                        programs.vertex[0] = handle;
+                        if (record.pixel) {
+                            programs.pixel = job.pixel->handle;
+                        }
+                        CreatePipelineInternal(m_graphics, *job.pipeline, job.key.rendering, job.key.vertex_input,
+                                               std::span<const ShaderVertexInputInfo>(job.vertex.get(), 1),
+                                               job.pixel_info.get(), programs, job.key.static_params,
+                                               m_driver_cache);
+                    }
+                    if (job.pipeline->pipeline != nullptr && job.pipeline->pipeline_layout != nullptr) {
+                        job.state = Job::State::Built;
+                    }
+                } catch (const Common::SoftExitError&) {
+                    job.state = Job::State::Failed;
+                }
+            }
+		};
+		std::vector<std::jthread> helpers;
+		for (uint32_t thread = 1; thread < threads; ++thread) {
+			helpers.emplace_back(create);
+		}
+		create();
+	}
+	for (auto& job: jobs) {
+		auto& record = *job.record;
+		switch (job.state) {
+			case Job::State::Built:
+				job.pipeline->prebuilt = true;
+				if (record.compute) {
+					m_compute_pipelines.emplace(job.program->handle.id, std::move(job.pipeline));
+				} else {
+					job.pipeline->input_check = GraphicsInputCheck(job.key.vertex_input, job.key.static_params,
+					                                               *job.vertex, job.pixel_info.get());
+					m_graphics_pipelines.emplace(std::move(job.key), std::move(job.pipeline));
+				}
+				built++;
+				break;
+			case Job::State::Present: present++; break;
+			case Job::State::Failed: failed++; break;
+			case Job::State::Unresolved:
+			case Job::State::Waiting:
+			case Job::State::Late:
+				unresolved += job.state == Job::State::Unresolved ? 1 : 0;
+				late += job.state == Job::State::Unresolved ? 0 : 1;
+				// KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
+				if (m_async_graphics && !record.compute) {
+					m_late_records.push_back(std::move(record));
+				}
+				break;
+		}
+		if (job.pipeline != nullptr) {
 			// Not taken: what a failed creation left behind is freed.
-			DestroyPipeline(*pipeline);
+			DestroyPipeline(*job.pipeline);
 		}
-		built += result == Result::Built ? 1 : 0;
-		present += result == Result::Present ? 1 : 0;
-		failed += result == Result::Failed ? 1 : 0;
 	}
 	m_pipeline_store->EndPrebuild();
 	m_prebuilt.store(built, std::memory_order_relaxed);
@@ -3204,9 +3278,10 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 		m_unsaved_pipelines.fetch_add(built, std::memory_order_relaxed);
 	}
 	PipelineCacheLog("Pipeline store: {} stored; built {} in {:.1f}s after {:.1f}s for the programs{}; "
-	                 "{} were built already, {} without their programs, {} failed, {} past the time limit",
+	                 "{} were built already, {} without their programs, {} failed, {} past the time limit, "
+	                 "{} threads",
 	                 records.size(), built, seconds() - waited, waited,
-	                 compiled ? "" : " (not all compiled)", present, unresolved, failed, late);
+	                 compiled ? "" : " (not all compiled)", present, unresolved, failed, late, threads);
 }
 
 void PipelineCache::StoreGraphicsPipeline(const GraphicsPipelineKey&             key,
