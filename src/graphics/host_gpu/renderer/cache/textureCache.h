@@ -243,6 +243,10 @@ private:
 	void                      UntrackImage(ImageId id);
 	void                      UntrackImageHead(ImageId id);
 	void                      UntrackImageTail(ImageId id);
+	// KYTY_IMAGE_EDGE_HASH: keeps a hash of the image's bytes on an edge page that leaves the watch,
+	// and marks the image CPU dirty when the guest rewrote those bytes since.
+	void                      EdgeHashKeep(Image& image, bool head);
+	void                      EdgeHashCheck(Image& image, bool reset);
 	void                      MarkAsMaybeDirty(ImageId id, Image& image);
 	void                      TrackImageDownload(ImageId id, Image& image, bool storage);
 	void TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept;

@@ -1043,6 +1043,10 @@ if(BUILD_TESTING)
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --buffer-cache-gc-only)
 	add_test(NAME texture_cache_imageless_invalidation
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --imageless-invalidation-only)
+	add_test(NAME texture_cache_image_edge_writes
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --image-edge-only)
+	add_test(NAME texture_cache_large_image_download
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --large-download-only)
 	add_test(NAME indirect_write_tables
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --indirect-write-tables-only)
 	add_test(NAME color_render_target_1d

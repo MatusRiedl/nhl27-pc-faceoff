@@ -39,6 +39,7 @@
 #include <tuple>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
+#include <xxhash.h>
 
 namespace Libs::Graphics {
 
@@ -763,6 +764,94 @@ void TextureCache::MarkAsMaybeDirty(ImageId id, Image& image) {
 	UntrackImage(id);
 }
 
+// KYTY_IMAGE_EDGE_HASH (upstream 37122fc3). When the guest writes beside an image on the image's first
+// or last page, that page leaves the page watch. A later write to the image's own bytes on that page
+// makes no fault, so the cached copy stays old. With the switch on, a hash of those bytes is kept when
+// the page leaves the watch, and compared when the image is tracked again or is about to be freed.
+// 0 = off (default), 1 = on, 2 = count only (prints NHL27EDGEHASH, changes nothing).
+static int EdgeHashMode() {
+	static const int mode = [] {
+		const char* value = std::getenv("KYTY_IMAGE_EDGE_HASH");
+		if (value == nullptr || value[0] < '0' || value[0] > '2' || value[1] != 0) return 0;
+		return value[0] - '0';
+	}();
+	return mode;
+}
+
+// Hash of at most one tracker page of guest memory; 0 when there is nothing to read.
+static uint64_t EdgeHash(uint64_t address, uint64_t size) {
+	std::array<uint8_t, TRACKER_PAGE_SIZE> bytes;
+	if (size == 0 || size > bytes.size() ||
+	    !LibKernel::Memory::TryReadBacking(address, bytes.data(), size)) {
+		return 0;
+	}
+	const uint64_t hash = XXH3_64bits(bytes.data(), size);
+	return hash == 0 ? 1 : hash;
+}
+
+// Both stay out of line: their callers keep the control flow that the PGO profile was made with.
+[[gnu::noinline]] void TextureCache::EdgeHashKeep(Image& image, bool head) {
+	if (EdgeHashMode() == 0) {
+		return;
+	}
+	const auto begin = image.info.data.address;
+	const auto end   = image.info.data.End();
+	if (head) {
+		const auto head_end =
+		    std::min(end, Common::AlignDown(begin + TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE));
+		image.head_hash = EdgeHash(begin, head_end - begin);
+	} else {
+		const auto tail_begin = std::max(begin, Common::AlignDown(end, TRACKER_PAGE_SIZE));
+		image.tail_hash       = EdgeHash(tail_begin, end - tail_begin);
+	}
+}
+
+[[gnu::noinline]] void TextureCache::EdgeHashCheck(Image& image, bool reset) {
+	if ((image.head_hash | image.tail_hash) == 0) {
+		return;
+	}
+	// A read-back writes a card-written image's own bytes over its edge pages without a fault.
+	const bool readback =
+	    image.IsGpuModified() && (m_readback_linear_images || m_readback_tiled_images);
+	bool changed = false;
+	if (!readback) {
+		const auto begin = image.info.data.address;
+		const auto end   = image.info.data.End();
+		if (image.head_hash != 0) {
+			const auto head_end =
+			    std::min(end, Common::AlignDown(begin + TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE));
+			const auto now = EdgeHash(begin, head_end - begin);
+			changed |= now != 0 && now != image.head_hash;
+		}
+		if (image.tail_hash != 0) {
+			const auto tail_begin = std::max(begin, Common::AlignDown(end, TRACKER_PAGE_SIZE));
+			const auto now        = EdgeHash(tail_begin, end - tail_begin);
+			changed |= now != 0 && now != image.tail_hash;
+		}
+	}
+	if (changed) {
+		static std::atomic<uint32_t> count {0};
+		const uint32_t n = count.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (n <= 4 || (n & (n - 1)) == 0) {
+			std::printf("NHL27EDGEHASH: the guest rewrote an unwatched edge page of an image "
+			            "addr=0x%llx size=%llu %ux%u fmt=%s card_written=%d mode=%d n=%u\n",
+			            static_cast<unsigned long long>(image.info.data.address),
+			            static_cast<unsigned long long>(image.info.data.size),
+			            image.info.extent.width, image.info.extent.height,
+			            vk::to_string(image.backing.format).c_str(), image.IsGpuModified() ? 1 : 0,
+			            EdgeHashMode(), n);
+			std::fflush(stdout);
+		}
+		if (EdgeHashMode() == 1) {
+			image.MarkCpuDirty();
+		}
+	}
+	if (reset || changed) {
+		image.head_hash = 0;
+		image.tail_hash = 0;
+	}
+}
+
 void TextureCache::TrackImage(ImageId id) {
 	auto& image = m_slot_images[id];
 	if (!image.registered) {
@@ -773,6 +862,7 @@ void TextureCache::TrackImage(ImageId id) {
 	if (image_begin == image.track_addr && image_end == image.track_addr_end) {
 		return;
 	}
+	EdgeHashCheck(image, true);
 	if (!image.IsTracked()) {
 		image.track_addr     = image_begin;
 		image.track_addr_end = image_end;
@@ -848,6 +938,7 @@ void TextureCache::UntrackImageHead(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_untrack_skipped);
 	const auto address = Common::AlignDown(begin + TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE);
 	const auto size    = address - begin;
+	EdgeHashKeep(image, true);
 	image.track_addr   = address;
 	image.HeapChanged();
 	if (image.track_addr == image.track_addr_end) {
@@ -868,6 +959,7 @@ void TextureCache::UntrackImageTail(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_untrack_skipped);
 	const auto address   = Common::AlignDown(end, TRACKER_PAGE_SIZE);
 	const auto size      = end - address;
+	EdgeHashKeep(image, false);
 	image.track_addr_end = address;
 	image.HeapChanged();
 	if (image.track_addr == image.track_addr_end) {
@@ -3359,6 +3451,8 @@ void TextureCache::RunGarbageCollector() {
 				TouchImage(*owner);
 				continue;
 			}
+			// An edge write means the guest reused the memory: the image is freed without a download.
+			EdgeHashCheck(*owner, false);
 			if (owner->IsGpuModified()) {
 				const bool safe = owner->SafeToDownload();
 				// Tiled downloads are costly: only under critical pressure.
