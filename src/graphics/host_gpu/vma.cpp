@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
@@ -558,6 +559,124 @@ void GraphicContext::DestroyAllocator() {
 	allocator = nullptr;
 }
 
+// NHL27VMASPLIT (KYTY_MEM_REPORT=1): where the allocator's memory is, per memory type. "VMA heap" gives only block
+// bytes against bytes in use, and a dedicated allocation counts there as a block with no unused space. Here: the
+// shared blocks alone (count, bytes, unused bytes, how many are empty or half empty, the largest free range, images
+// and buffers in them), and the dedicated allocations (count, bytes, images and buffers). Read from the allocator's
+// own statistics text, so it follows what the allocator has, not what this file counted.
+[[gnu::noinline]] static void PrintAllocatorSplit(VmaAllocator allocator, const vk::PhysicalDeviceMemoryProperties& properties) {
+	char* text = nullptr;
+	vmaBuildStatsString(allocator, &text, VK_TRUE);
+	if (text == nullptr) {
+		return;
+	}
+	struct Split {
+		uint32_t blocks = 0, empty = 0, half_empty = 0, dedicated = 0;
+		uint64_t block_bytes = 0, unused = 0, largest_free = 0, pooled_image = 0, pooled_buffer = 0;
+		uint64_t dedicated_bytes = 0, dedicated_image = 0, dedicated_buffer = 0;
+	};
+	Split    types[VK_MAX_MEMORY_TYPES] {};
+	enum class Mode { None, Blocks, Dedicated };
+	Mode     mode        = Mode::None;
+	uint32_t type        = VK_MAX_MEMORY_TYPES;
+	uint64_t block_total = 0, block_unused = 0;
+	char     kind[24] {};
+	const auto is_key = [](const char* key, size_t length, const char* name) {
+		return std::strlen(name) == length && std::memcmp(key, name, length) == 0;
+	};
+	for (const char* p = text; *p != '\0';) {
+		if (*p != '"') {
+			p++;
+			continue;
+		}
+		const char* key = ++p;
+		while (*p != '\0' && *p != '"') {
+			p += (*p == '\\' && p[1] != '\0') ? 2 : 1;
+		}
+		const auto length = static_cast<size_t>(p - key);
+		if (*p == '"') p++;
+		while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+		if (*p != ':') {
+			continue; // a string that is not a key
+		}
+		p++;
+		while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+		if (length > 5 && std::memcmp(key, "Type ", 5) == 0 && *p == '{') {
+			type = static_cast<uint32_t>(std::strtoul(key + 5, nullptr, 10));
+			mode = Mode::None;
+			continue;
+		}
+		if (is_key(key, length, "Blocks")) {
+			mode = Mode::Blocks;
+			continue;
+		}
+		if (is_key(key, length, "DedicatedAllocations")) {
+			mode = Mode::Dedicated;
+			continue;
+		}
+		if (is_key(key, length, "CustomPools") || is_key(key, length, "DefaultPools")) {
+			mode = Mode::None;
+			type = VK_MAX_MEMORY_TYPES;
+			continue;
+		}
+		if (type >= VK_MAX_MEMORY_TYPES || mode == Mode::None) {
+			continue;
+		}
+		auto& split = types[type];
+		if (*p == '"') {
+			if (is_key(key, length, "Type")) {
+				size_t n = 0;
+				for (const char* v = p + 1; *v != '\0' && *v != '"' && n + 1 < sizeof(kind); v++) kind[n++] = *v;
+				kind[n] = '\0';
+			}
+			continue;
+		}
+		if (*p < '0' || *p > '9') {
+			continue;
+		}
+		const uint64_t value = std::strtoull(p, nullptr, 10);
+		if (mode == Mode::Blocks) {
+			if (is_key(key, length, "TotalBytes")) {
+				block_total = value;
+			} else if (is_key(key, length, "UnusedBytes")) {
+				block_unused = value;
+			} else if (is_key(key, length, "Allocations")) {
+				split.blocks++;
+				split.block_bytes += block_total;
+				split.unused += block_unused;
+				split.empty += value == 0 ? 1u : 0u;
+				split.half_empty += value != 0 && block_unused * 2 >= block_total ? 1u : 0u;
+			} else if (is_key(key, length, "Size")) {
+				if (std::strcmp(kind, "FREE") == 0) {
+					split.largest_free = std::max(split.largest_free, value);
+				} else if (std::strncmp(kind, "IMAGE", 5) == 0) {
+					split.pooled_image += value;
+				} else {
+					split.pooled_buffer += value;
+				}
+			}
+		} else if (is_key(key, length, "Size")) {
+			split.dedicated++;
+			split.dedicated_bytes += value;
+			(std::strncmp(kind, "IMAGE", 5) == 0 ? split.dedicated_image : split.dedicated_buffer) += value;
+		}
+	}
+	vmaFreeStatsString(allocator, text);
+	const auto mb = [](uint64_t bytes) { return static_cast<unsigned long long>(bytes >> 20u); };
+	for (uint32_t i = 0; i < properties.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; i++) {
+		const auto& t = types[i];
+		if (t.blocks == 0 && t.dedicated == 0) {
+			continue;
+		}
+		std::printf("NHL27VMASPLIT type=%u heap=%u blocks=%u block_mb=%llu unused_mb=%llu empty=%u half_empty=%u "
+		            "largest_free_mb=%llu pooled_image_mb=%llu pooled_buffer_mb=%llu dedicated=%u dedicated_mb=%llu "
+		            "dedicated_image_mb=%llu dedicated_buffer_mb=%llu\n",
+		            i, properties.memoryTypes[i].heapIndex, t.blocks, mb(t.block_bytes), mb(t.unused), t.empty, t.half_empty,
+		            mb(t.largest_free), mb(t.pooled_image), mb(t.pooled_buffer), t.dedicated, mb(t.dedicated_bytes),
+		            mb(t.dedicated_image), mb(t.dedicated_buffer));
+	}
+}
+
 void GraphicContext::LogMemoryBudget() const {
 	if (allocator == nullptr || physical_device == nullptr) {
 		return;
@@ -597,6 +716,7 @@ void GraphicContext::LogMemoryBudget() const {
 	       recycled_count, recycled_bytes >> 20u, g_image_spills.load(std::memory_order_relaxed), recycled_stats[0],
 	       recycled_stats[1], recycled_stats[2]);
 	if (MemoryReportEnabled()) {
+		PrintAllocatorSplit(allocator, properties);
 		PrintMemoryReport();
 	}
 }
