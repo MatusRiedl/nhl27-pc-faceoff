@@ -400,8 +400,24 @@ static bool ImageChurnLogLine() {
 	return lines.fetch_add(1, std::memory_order_relaxed) < 4000;
 }
 
+// KYTY_MEM_REPORT=1 (diagnostic): one line for each image of 32 MiB or more (guest size) that is
+// made or freed. Out of line: the callers keep their control flow.
+[[gnu::noinline]] static void BigImageLog(const char* what, const ImageInfo& info) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	if (!report || info.data.size < (32ull << 20u)) {
+		return;
+	}
+	std::printf("NHL27BIGIMG: %s addr=0x%llx size=0x%llx mb=%llu fmt=%s %ux%u layers=%u\n", what,
+	            static_cast<unsigned long long>(info.data.address),
+	            static_cast<unsigned long long>(info.data.size),
+	            static_cast<unsigned long long>(info.data.size >> 20u),
+	            vk::to_string(info.pixel_format).c_str(), info.extent.width, info.extent.height,
+	            info.resources.layers);
+}
+
 ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	const Common::HitchWhy::Span span(Common::HitchWhy::Cause::Image);
+	BigImageLog("insert", info);
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageInsert);
 	if (ImageChurnLogLine()) {
 		std::printf("NHL27IMAGE: insert addr=0x%llx size=0x%llx fmt=%s %ux%ux%u levels=%u layers=%u "
@@ -694,6 +710,7 @@ bool TextureCache::WriteBackAliasedImage(ImageId id) {
 void TextureCache::FreeImage(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_free);  // DeleteImage -> UnregisterImage logs the range
 	auto& image = m_slot_images[id];
+	BigImageLog("free", image.info);
 	if (ImageChurnLogLine()) {
 		std::printf("NHL27IMAGE: free addr=0x%llx size=0x%llx fmt=%s %ux%u gpu_modified=%d frame=%llu\n",
 		            static_cast<unsigned long long>(image.info.data.address),

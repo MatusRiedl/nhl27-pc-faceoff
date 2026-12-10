@@ -109,6 +109,19 @@ std::atomic<uint64_t> g_mem_bytes {0};
 std::atomic<uint64_t> g_mem_largest {0};
 std::atomic<uint64_t> g_mem_retries {0};
 
+// KYTY_MEM_REPORT=1 (diagnostic): one line for each game buffer of 32 MiB or more that is made or
+// deleted, with the kind of card write that asked for it. Out of line: the callers keep their
+// control flow.
+[[gnu::noinline]] static void BigBufferLog(const char* what, uint64_t vaddr, uint64_t size, const char* writer) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	if (!report || size < (32ull << 20u)) {
+		return;
+	}
+	std::printf("NHL27BIGBUF: %s addr=0x%llx size=0x%llx mb=%llu writer=%s\n", what,
+	            static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(size),
+	            static_cast<unsigned long long>(size >> 20u), writer != nullptr ? writer : "-");
+}
+
 void NoteBufferCreated(uint64_t size) {
 	g_mem_buffers.fetch_add(1, std::memory_order_relaxed);
 	g_mem_bytes.fetch_add(size, std::memory_order_relaxed);
@@ -995,6 +1008,7 @@ void BufferCache::DeleteBuffer(BufferId id) {
 		WaitAsyncReadbacksOf(id);
 	}
 	PerfCount(PerfEvent::BufferDelete);
+	BigBufferLog("delete", m_slot_buffers[id].CpuAddress(), m_slot_buffers[id].Size(), nullptr);
 	NoteBufferDeleted(m_slot_buffers[id].Size());
 	Unregister(id);
 	if (m_scheduler.Active()) {
@@ -2828,6 +2842,7 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 	}
 	const auto& buffer = m_slot_buffers[id];
 	NoteBufferCreated(buffer.Size());
+	BigBufferLog("create", overlap.begin, buffer.Size(), m_writer_kind);
 	SetVulkanObjectNameF(m_graphics.device, buffer.Handle(),
 	                     "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", overlap.begin,
 	                     overlap.end - overlap.begin);
