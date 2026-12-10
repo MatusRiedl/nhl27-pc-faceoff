@@ -111,6 +111,9 @@ void MasterSemaphore::Refresh() {
 // to finish when the wait began (about 33 submissions are one frame): a small number with a long wait
 // means the card or the operating system stood still, a big number means the emulator ran far ahead.
 // Out of line: MasterSemaphore::Wait keeps its control flow.
+// commandScheduler.cpp: the card's own times for the waited submission (KYTY_LONGWAIT_GPU=1).
+void GpuLongWaitReport(uint64_t tick);
+
 [[gnu::noinline]] static void LongWaitLog(uint64_t tick, uint64_t known, std::chrono::steady_clock::time_point start,
                                           const GraphicContext& graphics, bool gpu_thread) {
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -121,6 +124,7 @@ void MasterSemaphore::Refresh() {
 	            static_cast<unsigned long long>(tick), static_cast<unsigned long long>(tick - std::min(tick, known)),
 	            gpu_thread ? "draw" : "other",
 	            static_cast<unsigned long long>(graphics.GetDeviceMemoryUsage() >> 20u));
+	GpuLongWaitReport(tick);
 }
 
 // KYTY_WAIT_SLICE_US=N (test switch, 0 = off = default): the wait for the card is a row of waits of N microseconds

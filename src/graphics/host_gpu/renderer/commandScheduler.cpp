@@ -785,6 +785,42 @@ struct GpuTraceState {
 
 GpuTraceState g_gtrace;
 
+// KYTY_LONGWAIT_GPU=1 (test switch, off by default): every command buffer gets its two card timestamps also outside
+// a capture, and the last submissions keep them. A NHL27LONGWAIT line is then followed by NHL27LONGWAITGPU lines for
+// the waited submission and the seven before it (GpuLongWaitReport): when it was recorded, and when the card began
+// and ended it, in ms before the end of the wait. It answers one question: did the card work on that submission for
+// the whole wait (begin early, end late), did it begin late (held before the card), or did the signal come late
+// (end early)? Both schedulers' submissions share the list; the presenter's few ticks can hide a render tick.
+struct LongWaitGpuEntry {
+	uint64_t tick     = 0;
+	int64_t  recorded = 0; // steady_clock ns when the execution thread recorded the submission
+	uint64_t begin    = 0; // card clock
+	uint64_t end      = 0;
+	bool     done     = false;
+};
+constexpr size_t LongWaitGpuRing = 256;
+std::array<LongWaitGpuEntry, LongWaitGpuRing> g_lwgpu {};
+const bool g_lwgpu_on = [] {
+	const char* value = std::getenv("KYTY_LONGWAIT_GPU");
+	return value != nullptr && std::atoi(value) == 1;
+}();
+
+// Both with g_gtrace.mutex held. Out of line and called without a branch: the callers keep their control flow.
+[[gnu::noinline]] void LongWaitGpuRecorded(uint64_t tick) noexcept {
+	if (g_lwgpu_on) {
+		g_lwgpu[tick % LongWaitGpuRing] = {tick, Common::EventTrace::NowNs(), 0, 0, false};
+	}
+}
+
+[[gnu::noinline]] void LongWaitGpuDone(uint64_t tick, uint64_t begin, uint64_t end) noexcept {
+	auto& entry = g_lwgpu[tick % LongWaitGpuRing];
+	if (g_lwgpu_on && entry.tick == tick) {
+		entry.begin = begin;
+		entry.end   = end;
+		entry.done  = true;
+	}
+}
+
 int64_t GpuTraceSignedDelta(uint64_t now, uint64_t ref) {
 	uint64_t d = (now - ref) & g_gtrace.valid_mask;
 	if (g_gtrace.valid_bits < 64 && (d & (1ull << (g_gtrace.valid_bits - 1u))) != 0) {
@@ -1047,6 +1083,7 @@ void GpuTracePollLocked() {
 			break;
 		}
 		g_gtrace.free_slots.push_back(p.slot);
+		LongWaitGpuDone(p.tick, v[0] & g_gtrace.valid_mask, v[2] & g_gtrace.valid_mask);
 		if (!Common::EventTrace::g_capturing.load(std::memory_order_relaxed) ||
 		    g_gtrace.mapped_start_ns != Common::EventTrace::g_start_ns) {
 			continue; // Capture over: just recycle.
@@ -1073,7 +1110,9 @@ void GpuTracePollLocked() {
 
 // Called right after vkBeginCommandBuffer. Returns slot + 1, or 0 when not tracing.
 uint32_t GpuTraceBegin(GraphicContext& graphics, const CommandRecorder& cmd) {
-	if (!Common::EventTrace::g_capturing.load(std::memory_order_relaxed)) {
+	// One test as before (no second branch): a capture, or the KYTY_LONGWAIT_GPU test switch.
+	if ((static_cast<unsigned>(Common::EventTrace::g_capturing.load(std::memory_order_relaxed)) |
+	     static_cast<unsigned>(g_lwgpu_on)) == 0) {
 		return 0;
 	}
 	std::lock_guard lock(g_gtrace.mutex);
@@ -1117,8 +1156,52 @@ void GpuTraceSubmitted(uint32_t slot_plus_one, uint64_t tick) {
 	g_gtrace.cmd_open_count = 0;
 	if (slot_plus_one != 0) {
 		g_gtrace.pending.push_back({tick, slot_plus_one - 1u});
+		LongWaitGpuRecorded(tick);
 	}
 }
+
+} // namespace
+
+// See g_lwgpu. Any thread, after its wait for `tick` returned.
+void GpuLongWaitReport(uint64_t tick) {
+	if (!g_lwgpu_on || !g_gtrace.available) {
+		return;
+	}
+	std::lock_guard lock(g_gtrace.mutex);
+	GpuTracePollLocked();
+	uint64_t      card_now   = 0;
+	int64_t       cpu_then   = 0;
+	const bool    calibrated = GpuTraceCalibrate(card_now, cpu_then);
+	const int64_t now        = Common::EventTrace::NowNs();
+	for (uint64_t t = tick - std::min<uint64_t>(tick, 7); t <= tick; t++) {
+		const auto& entry = g_lwgpu[t % LongWaitGpuRing];
+		if (entry.tick != t) {
+			continue;
+		}
+		const double recorded = static_cast<double>(entry.recorded - now) / 1e6;
+		if (!entry.done) {
+			std::printf("NHL27LONGWAITGPU: tick=%llu rec=%.1f timestamps not read back\n",
+			            static_cast<unsigned long long>(t), recorded);
+			continue;
+		}
+		const double work = static_cast<double>(GpuTraceSignedDelta(entry.end, entry.begin)) * g_gtrace.period_ns / 1e6;
+		if (calibrated) {
+			const auto before_now = [&](uint64_t card) {
+				return (static_cast<double>(GpuTraceSignedDelta(card, card_now)) * g_gtrace.period_ns +
+				        static_cast<double>(cpu_then - now)) / 1e6;
+			};
+			std::printf("NHL27LONGWAITGPU: tick=%llu rec=%.1f begin=%.1f end=%.1f work=%.1f\n",
+			            static_cast<unsigned long long>(t), recorded, before_now(entry.begin), before_now(entry.end),
+			            work);
+		} else {
+			std::printf("NHL27LONGWAITGPU: tick=%llu rec=%.1f work=%.1f (no calibrated clock)\n",
+			            static_cast<unsigned long long>(t), recorded, work);
+		}
+	}
+	std::fflush(stdout);
+}
+
+namespace {
 
 // Cheap when idle: one relaxed-load check plus a mutex only if something is pending.
 void GpuTracePoll() {
