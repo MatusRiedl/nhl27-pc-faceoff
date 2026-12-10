@@ -20,6 +20,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -109,7 +110,7 @@ struct Message {
 	bool        pending = false, sent = false, failed = false;
 };
 
-enum class ToastKind { Message, Room, Request, Challenge, Info };
+enum class ToastKind { Message, Room, Request, Challenge, Info, Go };
 
 struct Toast {
 	ToastKind         kind = ToastKind::Info;
@@ -117,6 +118,7 @@ struct Toast {
 	Clock::time_point born;
 	Clock::duration   life = TOAST_SHORT;
 	bool              sticky = false;
+	std::string       mode, name; // ToastKind::Go: the challenge's game type and the friend's name
 };
 
 enum class Reach { Starting, Ok, Offline, SignIn, Unsupported };
@@ -308,6 +310,34 @@ constexpr auto     TAB_SETTLE        = std::chrono::milliseconds(1300);
 uint64_t          g_eboot_base = 0; // 0: navigation not supported for this game version
 std::atomic<bool> g_nav_busy {false};
 
+// Faceoff fix for v0.6 ALPHA: the presses start only after a click of this player: Accept on a friend's challenge
+// (remembered here, id -> when) or Go on a friend's accept. A server reply or a friend's click alone never starts them.
+std::map<std::string, Clock::time_point> g_local_accepts; // g_mutex
+std::optional<Challenge>                 g_go_pending;    // g_mutex: a Go click, started after the notices are drawn
+// The player's own key and pad presses (ProcessInput). A navigation stops at the first one after it started.
+std::atomic<uint64_t> g_player_input {0};
+std::atomic<uint64_t> g_nav_mark {0};
+// Server text has no length limit (chat, names): at most this many bytes are kept.
+constexpr size_t MAX_SERVER_TEXT = 1000;
+
+std::string Capped(std::string text) {
+	if (text.size() <= MAX_SERVER_TEXT) return text;
+	size_t end = MAX_SERVER_TEXT;
+	while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0u) == 0x80u) end--; // a whole UTF-8 character
+	text.resize(end);
+	return text;
+}
+
+// Called with g_mutex held: Accept on an incoming challenge.
+void AcceptChallenge(const std::string& id) {
+	g_local_accepts[id] = Clock::now();
+	Queue({{"op", "challenge_respond"}, {"id", id}, {"accept", true}});
+}
+
+bool NavCancelled() {
+	return g_player_input.load(std::memory_order_relaxed) != g_nav_mark.load(std::memory_order_relaxed);
+}
+
 using Fields = std::array<uint32_t, UI_FIELDS>;
 
 bool ReadSafe(uint64_t address, void* out, size_t size) {
@@ -348,11 +378,14 @@ std::vector<Fields> Snapshot(const std::vector<uint64_t>& objects) {
 	return out;
 }
 
-void Press(uint32_t button, std::chrono::milliseconds after) {
+// False when the player pressed a key or a pad button since the navigation started: then nothing more is pressed.
+bool Press(uint32_t button, std::chrono::milliseconds after) {
+	if (NavCancelled()) return false;
 	Controller::SetButton(Controller::HOST_INPUT_CONTROLLER_ID, button, true);
 	std::this_thread::sleep_for(std::chrono::milliseconds(120));
 	Controller::SetButton(Controller::HOST_INPUT_CONTROLLER_ID, button, false);
 	std::this_thread::sleep_for(after);
+	return !NavCancelled();
 }
 
 // The selected main-menu tab and where the game keeps it; false when the main menu is not shown.
@@ -362,7 +395,7 @@ bool FindTab(uint32_t* tab, uint64_t* where) {
 	std::vector<std::vector<Fields>> seen;
 	seen.push_back(Snapshot(objects));
 	for (uint32_t i = 0; i < TAB_COUNT; i++) {
-		Press(Controller::PAD_BUTTON_R1, TAB_SETTLE);
+		if (!Press(Controller::PAD_BUTTON_R1, TAB_SETTLE)) return false;
 		seen.push_back(Snapshot(objects));
 	}
 	bool found = false;
@@ -394,20 +427,23 @@ bool WalkToOnlineVersus() {
 	if (!FindTab(&tab, &where)) return false;
 	// Changing the tab puts the list cursor on its first row, so arrive from another tab.
 	if (tab == TAB_ONLINE) {
-		Press(Controller::PAD_BUTTON_R1, TAB_SETTLE);
+		if (!Press(Controller::PAD_BUTTON_R1, TAB_SETTLE)) return false;
 		tab = (tab + 1) % TAB_COUNT;
 	}
 	const uint32_t right = (TAB_ONLINE + TAB_COUNT - tab) % TAB_COUNT;
 	const uint32_t steps = right <= 2 ? right : TAB_COUNT - right;
 	for (uint32_t i = 0; i < steps; i++) {
-		Press(right <= 2 ? Controller::PAD_BUTTON_R1 : Controller::PAD_BUTTON_L1, TAB_SETTLE);
+		if (!Press(right <= 2 ? Controller::PAD_BUTTON_R1 : Controller::PAD_BUTTON_L1, TAB_SETTLE)) return false;
 	}
 	uint32_t now = 0;
 	if (!ReadSafe(where, &now, sizeof(now)) || now != TAB_ONLINE) return false;
-	for (int i = 0; i < ONLINE_VERSUS_ROW; i++) Press(Controller::PAD_BUTTON_DOWN, std::chrono::milliseconds(350));
+	for (int i = 0; i < ONLINE_VERSUS_ROW; i++) {
+		if (!Press(Controller::PAD_BUTTON_DOWN, std::chrono::milliseconds(350))) return false;
+	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(300));
-	Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(3500)); // Online Versus
-	Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(500));  // Play Online Versus: team selection
+	if (NavCancelled()) return false;
+	if (!Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(3500))) return false; // Online Versus
+	if (!Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(500))) return false;  // Play Online Versus
 	// The server reports the Online Versus lobby within a few seconds.
 	for (int i = 0; i < 24; i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -422,6 +458,8 @@ bool WalkToOnlineVersus() {
 void IntoOnlineVersus(std::string mode) {
 	if (WalkToOnlineVersus()) {
 		ShowInfo("Pick your team", "Then choose " + mode + " and search. You will only meet your friend.");
+	} else if (NavCancelled()) {
+		ShowInfo("Stopped", "You used the controls. Open Online Versus, pick a team, choose " + mode + " and search.");
 	} else {
 		ShowInfo("Go to Online Versus", "Open Online Versus, pick a team, choose " + mode + " and search.");
 	}
@@ -431,6 +469,7 @@ void IntoOnlineVersus(std::string mode) {
 // Called with g_mutex held when a challenge has just been accepted.
 bool StartIntoOnlineVersus(Model& model, const Challenge& c) {
 	if (g_eboot_base == 0 || model.self_status != "online" || g_nav_busy.exchange(true)) return false;
+	g_nav_mark.store(g_player_input.load(std::memory_order_relaxed), std::memory_order_relaxed);
 	g_open.store(false, std::memory_order_release); // show the game
 	AddToast(model, {ToastKind::Info, c.incoming ? "Challenge accepted" : c.name + " accepted",
 	                 "Taking you to Online Versus. Please wait a few seconds.", c.peer, {}, {}, TOAST_SHORT, false});
@@ -509,7 +548,17 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 				AddToast(model, {ToastKind::Challenge, c.name + " challenges you", "Online Versus \xC2\xB7 " + mode, c.peer, c.id,
 				                 {}, TOAST_SHORT, true});
 			} else if (!seen.first && c.state == "accepted" && before == "pending") {
-				if (!StartIntoOnlineVersus(model, c)) {
+				const auto local = g_local_accepts.find(c.id);
+				const bool mine  = c.incoming && local != g_local_accepts.end() &&
+				                  Clock::now() - local->second < std::chrono::minutes(2);
+				if (local != g_local_accepts.end()) g_local_accepts.erase(local);
+				if (!c.incoming && g_eboot_base != 0 && model.self_status == "online") {
+					Toast go {ToastKind::Go, c.name + " accepted", "Go to Online Versus now? Faceoff presses the buttons for you.",
+					          c.peer, c.id, {}, TOAST_LONG, true};
+					go.mode = c.mode;
+					go.name = c.name;
+					AddToast(model, std::move(go));
+				} else if (!mine || !StartIntoOnlineVersus(model, c)) {
 					AddToast(model, {ToastKind::Info, c.incoming ? "Challenge accepted" : c.name + " accepted",
 					                 "Open Online Versus, pick a team, choose " + mode + " and search.", c.peer, {}, {},
 					                 TOAST_LONG, false});
@@ -527,12 +576,12 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 	}
 	seen.challenges = std::move(states);
 	model.challenges = std::move(challenges);
-	// A challenge notice stays only while the challenge waits for an answer.
+	// A challenge notice stays only while the challenge waits for an answer; a Go notice only while it is accepted.
 	std::erase_if(model.toasts, [&](const Toast& t) {
-		if (t.kind != ToastKind::Challenge) return false;
+		if (t.kind != ToastKind::Challenge && t.kind != ToastKind::Go) return false;
 		const auto c = std::find_if(model.challenges.begin(), model.challenges.end(),
 		                            [&](const Challenge& x) { return x.id == t.challenge; });
-		return c == model.challenges.end() || c->state != "pending";
+		return c == model.challenges.end() || c->state != (t.kind == ToastKind::Go ? "accepted" : "pending");
 	});
 
 	// The open conversation (only if it is still the one this reply was asked for).
@@ -542,7 +591,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			if (!item.is_object()) continue;
 			const int64_t id = Int(item, "id");
 			if (id <= model.cursor) continue;
-			model.messages.push_back({id, Bool(item, "mine"), {}, Str(item, "text"), {}, false, false, false});
+			model.messages.push_back({id, Bool(item, "mine"), {}, Capped(Str(item, "text")), {}, false, false, false});
 		}
 		model.cursor = std::max(model.cursor, Int(body, "cursor"));
 		if (model.messages.size() > MAX_MESSAGES) {
@@ -576,7 +625,7 @@ void ApplyState(Model& model, Seen& seen, const Json& body, const std::string& a
 			if (!item.is_object()) continue;
 			const int64_t id_value = Int(item, "id");
 			if (id_value <= model.room_cursor) continue;
-			Message m {id_value, Str(item, "from") == model.self_id, Str(item, "name"), Str(item, "text"), {}, false, false,
+			Message m {id_value, Str(item, "from") == model.self_id, Capped(Str(item, "name")), Capped(Str(item, "text")), {}, false, false,
 			           false};
 			if (!m.mine && !quiet && !watching) {
 				model.room_unread++;
@@ -748,6 +797,9 @@ void ApplyCapture(SDL_Window* window) {
 		}
 		Push({InputKind::Focus, 0, 0, 0, true, {}});
 	} else {
+		// Key-ups were swallowed while the panel was open: release everything, or a key stays down in the game.
+		// Not while the Online Versus presses run: the reset would cut a press short.
+		if (!g_nav_busy.load()) Controller::ResetInputState();
 		if (g_text_started && SDL_TextInputActive(window)) SDL_StopTextInput(window);
 		g_text_started = false;
 		if (g_mouse_stick_was_on && !Graphics::HostInputMouseToJoystickEnabled()) {
@@ -966,7 +1018,7 @@ void DrawChallengeCard(Model& model, float width) {
 	ImGui::SetCursorScreenPos({start.x + pad, start.y + height - buttons + S(2)});
 	ImGui::PushID(c.id.c_str());
 	if (c.incoming && c.state == "pending") {
-		if (Button("Accept", true)) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", true}});
+		if (Button("Accept", true)) AcceptChallenge(c.id);
 		ImGui::SameLine();
 		if (Button("Decline")) Queue({{"op", "challenge_respond"}, {"id", c.id}, {"accept", false}});
 	} else {
@@ -1428,7 +1480,7 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 		const float  age     = std::chrono::duration<float>(now - t.born).count();
 		const float  left    = std::chrono::duration<float>(t.life).count() - age;
 		const float  alpha   = t.sticky ? std::min(1.0f, age * 5) : std::clamp(std::min(age * 5, left * 2), 0.0f, 1.0f);
-		const bool   buttons = t.kind == ToastKind::Request || t.kind == ToastKind::Challenge;
+		const bool   buttons = t.kind == ToastKind::Request || t.kind == ToastKind::Challenge || t.kind == ToastKind::Go;
 		const float  wrap    = toast_w - pad * 2;
 		const float  body_h  = std::min(Measure(S(12.5f), t.body, wrap).y, S(12.5f) * 2.6f);
 		const float  height  = pad + S(17) + body_h + (buttons ? S(32) : 0.0f) + pad;
@@ -1465,16 +1517,27 @@ std::vector<ImVec4> DrawToasts(Model& model, float width, float top) {
 			const auto answer = [&](bool accept) {
 				if (t.kind == ToastKind::Request) {
 					Queue({{"op", "respond"}, {"peer", t.peer}, {"accept", accept}});
+				} else if (t.kind == ToastKind::Go) {
+					if (accept) {
+						Challenge go;
+						go.id   = t.challenge;
+						go.peer = t.peer;
+						go.mode = t.mode;
+						go.name = t.name;
+						g_go_pending = go; // started after the loop: it adds a notice to the list being drawn
+					}
+				} else if (accept) {
+					AcceptChallenge(t.challenge);
 				} else {
-					Queue({{"op", "challenge_respond"}, {"id", t.challenge}, {"accept", accept}});
+					Queue({{"op", "challenge_respond"}, {"id", t.challenge}, {"accept", false}});
 				}
 				t.sticky = false;
 				t.life   = std::chrono::duration_cast<Clock::duration>(now - t.born);
 				handled  = true;
 			};
-			if (Button("Accept", true)) answer(true);
+			if (Button(t.kind == ToastKind::Go ? "Go" : "Accept", true)) answer(true);
 			ImGui::SameLine();
-			if (Button("Decline")) answer(false);
+			if (Button(t.kind == ToastKind::Go ? "Not now" : "Decline")) answer(false);
 		}
 		ImGui::SetCursorPos({0, 0});
 		const float open_h = buttons ? height - pad - ImGui::GetFrameHeight() - S(4) : height;
@@ -1566,6 +1629,10 @@ ImVec2 ToPixels(SDL_Window* window, float x, float y) {
 
 bool ProcessInput(SDL_Window* window, const SDL_Event& event) {
 	if (!g_enabled.load(std::memory_order_acquire)) return false;
+	if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ||
+	    (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !(event.key.key >= SDLK_F1 && event.key.key <= SDLK_F12))) {
+		g_player_input.fetch_add(1, std::memory_order_relaxed);
+	}
 	ApplyCapture(window);
 	const bool open = g_open.load(std::memory_order_acquire);
 	switch (event.type) {
@@ -1720,6 +1787,15 @@ void Draw(float width, float height, float top) {
 		} else {
 			DrawChallengePill(g_model, width, top);
 			rects = DrawToasts(g_model, width, top + (OpenOutgoingOrAccepted(g_model) != nullptr ? S(32) : 0.0f));
+			if (g_go_pending) {
+				const Challenge go = *g_go_pending;
+				g_go_pending.reset();
+				if (!StartIntoOnlineVersus(g_model, go)) {
+					AddToast(g_model, {ToastKind::Info, "Go to Online Versus",
+					                   "Open Online Versus, pick a team, choose " + ModeLabel(go.mode) + " and search.", go.peer,
+					                   {}, {}, TOAST_LONG, false});
+				}
+			}
 		}
 		poke   = g_poke;
 		g_poke = false;

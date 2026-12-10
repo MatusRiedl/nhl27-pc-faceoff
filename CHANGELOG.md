@@ -9,8 +9,8 @@ Newest first. Download: [the release page](../../releases/latest).
   "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets no input.
   Notices for new messages, requests and challenges in the top right corner. Needs a CrossCrease server.
 - ⚔️ **Challenge a friend to Online Versus.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
-  Faceoff takes both of you from the main menu straight to Online Versus team selection; pick a team, search that mode,
-  and you are matched only with each other.
+  Faceoff takes you from the main menu straight to Online Versus team selection (the sender clicks **Go** first; a key or
+  pad press stops it); pick a team, search that mode, and you are matched only with each other.
 - 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is
   (build name, release or commit, game version, Windows version, Wine version on Wine/Proton), after sign-in and then
   hourly, so problems can be matched to the build a player runs. See [online](docs/online.md#build-info).

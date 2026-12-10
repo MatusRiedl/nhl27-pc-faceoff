@@ -39,8 +39,9 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
 - Chat: click a friend, type, Enter sends. Unread messages show as a count. During a match or in a CHEL party, the panel
   also has the match or party chat.
 - **Challenge a friend.** NHL 27 has no way to invite one player into Online Versus. So **VS** sends a challenge
-  (Casual or Competitive). When your friend accepts, Faceoff takes both of you from the main menu to Online Versus team
-  selection (it presses the buttons for you, about 15 seconds; keep your hands off the controller meanwhile). Pick your
+  (Casual or Competitive). When you accept a challenge, Faceoff takes you from the main menu to Online Versus team
+  selection (it presses the buttons for you, about 15 seconds). The friend who sent it gets a notice with **Go**: Faceoff
+  presses the buttons only after that click. A key or pad press of yours stops the presses at once. Pick your
   team, choose the same game type and search: the server keeps you two for each other and nobody else, for ten minutes.
   If you are not in the main menu (or in another mode), Faceoff presses nothing and a notice tells you to go there
   yourself. A small bar at the top of the screen reminds you of the challenge.
