@@ -829,6 +829,9 @@ const int g_lwgpu_level = [] {
 const bool g_lwgpu_on   = g_lwgpu_level >= 1;
 const bool g_lwgpu_cmds = g_lwgpu_level >= 2;
 
+// Level 2 also times the emulator's own commands (HostTiming scopes: copies, clears, detile: kinds "h-...").
+void LongWaitGpuInstallHooks();
+
 // Both with g_gtrace.mutex held. Out of line and called without a branch: the callers keep their control flow.
 [[gnu::noinline]] void LongWaitGpuRecorded(uint64_t tick, uint32_t debug_op) noexcept {
 	if (g_lwgpu_on) {
@@ -1008,6 +1011,7 @@ bool GpuTraceInitLocked(GraphicContext& graphics) {
 		}
 	}
 	g_gtrace.available = true;
+	LongWaitGpuInstallHooks();
 	return true;
 }
 
@@ -1341,6 +1345,43 @@ void GpuTraceCmdEnd(const CommandRecorder& cmd, uint32_t slot_plus_one) {
 		cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, g_gtrace.cmd_pool,
 		                   (slot_plus_one - 1u) * 2u + 1u);
 	}
+}
+
+// KYTY_LONGWAIT_GPU=2: one of the emulator's own commands, timed as a draw is. identity = the caller's tag (for an
+// image copy: width << 32 | height), size = its bytes or pixels. The command belongs to the next submission that
+// is recorded, as the draws do.
+uint32_t LongWaitHostBegin(const CommandRecorder& cmd, const char* kind, uint64_t tag, uint64_t bytes) {
+	std::lock_guard lock(g_gtrace.mutex);
+	if (!g_gtrace.available || g_gtrace.cmd_pool == nullptr) {
+		return 0;
+	}
+	const uint32_t index = g_gtrace.cmd_open_count++;
+	if (g_gtrace.cmd_free.empty()) {
+		GpuTracePollLocked();
+		if (g_gtrace.cmd_free.empty()) {
+			g_gtrace.cmd_skipped++;
+			return 0;
+		}
+	}
+	const uint32_t slot = g_gtrace.cmd_free.back();
+	g_gtrace.cmd_free.pop_back();
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkResetQueryPool(static_cast<VkDevice>(g_gtrace.device),
+	                                               static_cast<VkQueryPool>(g_gtrace.cmd_pool), slot * 2u, 2u);
+	g_gtrace.cmd_open.push_back({slot, index, false, tag, bytes, kind});
+	cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, g_gtrace.cmd_pool, slot * 2u);
+	return slot + 1u;
+}
+
+void LongWaitGpuInstallHooks() {
+	if (!g_lwgpu_cmds || g_gtrace.cmd_pool == nullptr ||
+	    g_host_timing_hooks.begin.load(std::memory_order_relaxed) != nullptr) {
+		return;
+	}
+	g_host_timing_hooks.end = [](const CommandRecorder& c, uint32_t slot) { GpuTraceCmdEnd(c, slot); };
+	g_host_timing_hooks.begin.store([](const CommandRecorder& c, const char* name, uint64_t tag,
+	                                   uint64_t bytes) -> uint32_t { return LongWaitHostBegin(c, name, tag, bytes); },
+	                                std::memory_order_release);
+	std::printf("NHL27LONGWAITGPU: level 2, the emulator's own commands are timed too\n");
 }
 
 } // namespace
