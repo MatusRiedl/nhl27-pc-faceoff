@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <limits>
@@ -311,7 +312,12 @@ void TileManager::Record(vk::Buffer source, uint64_t source_offset, uint64_t sou
 	    (groups + limits.maxComputeWorkGroupCount[0] - 1u) / limits.maxComputeWorkGroupCount[0]);
 	const uint32_t groups_x = static_cast<uint32_t>((groups + groups_y - 1u) / groups_y);
 	EXIT_NOT_IMPLEMENTED(groups_y > limits.maxComputeWorkGroupCount[1]);
-	const HostTiming timing(command, "h-tiler", 1u, 0);
+	// KYTY_LONGWAIT_GPU=2: the direction (h-tile = download, h-detile = upload), the pipeline slot
+	// and the texel count.
+	static constexpr const char* direction_names[2] {"h-detile", "h-tile"};
+	const HostTiming timing(
+	    command, direction_names[tiling.pipeline_slot >= FamilyCount * BytesPerElementCount ? 1 : 0],
+	    tiling.pipeline_slot, tiling.num_texels);
 	command.dispatch(groups_x, groups_y, 1);
 
 	barriers[1].srcAccessMask = vk::AccessFlagBits::eShaderWrite;
@@ -340,13 +346,106 @@ TileManager::Result TileManager::Detile(vk::Buffer tiled, uint64_t tiled_offset,
 	return {scratch.buffer, 0, linear_capacity};
 }
 
+// KYTY_TILE_VIA_CARD=1 (test switch): the download of a tiled image tiles into card memory and
+// then copies the result to the download buffer in one piece. Without it the tile job writes
+// each texel straight into the download buffer, which is PC memory.
+[[nodiscard]] static bool TileViaCard() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_TILE_VIA_CARD");
+		return value != nullptr && value[0] == '1';
+	}();
+	return on;
+}
+
+static std::atomic<uint64_t> g_tile_via_card_calls {0};
+
+uint64_t TileManager::ViaCardCalls() noexcept {
+	return g_tile_via_card_calls.load(std::memory_order_relaxed);
+}
+
+void TileManager::RecordViaCard(vk::Buffer source, uint64_t source_offset, uint64_t source_capacity,
+                                vk::Buffer target, uint64_t target_offset, uint64_t target_capacity,
+                                const Tiling& tiling) {
+	g_tile_via_card_calls.fetch_add(1, std::memory_order_relaxed);
+	const uint64_t size = Common::AlignUp(target_capacity, 4);
+	if (!m_tile_out || m_tile_out->Size() < size) {
+		if (m_tile_out) {
+			m_scheduler.DeferHostOperation([old = std::move(m_tile_out)]() mutable { old.reset(); });
+		}
+		m_tile_out = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, 0,
+		    vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc |
+		        vk::BufferUsageFlagBits::eTransferDst, size);
+	}
+	const auto out = m_tile_out->Handle();
+	// The tile job writes only its texels: the bytes between them stay as the caller left them
+	// (the game's own bytes), and a texel smaller than a dword is merged into the dword that is
+	// there. So `out` starts as a copy of the target.
+	m_scheduler.EndRendering();
+	auto                    command = m_scheduler.Current().Handle();
+	vk::BufferMemoryBarrier barriers[2] {};
+	barriers[0].srcAccessMask = vk::AccessFlagBits::eMemoryWrite | vk::AccessFlagBits::eHostWrite;
+	barriers[0].dstAccessMask = vk::AccessFlagBits::eTransferRead;
+	barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barriers[0].buffer              = target;
+	barriers[0].offset              = target_offset;
+	barriers[0].size                = target_capacity;
+	barriers[1]                     = barriers[0];
+	barriers[1].dstAccessMask       = vk::AccessFlagBits::eTransferWrite;
+	barriers[1].buffer              = out;
+	barriers[1].offset              = 0;
+	barriers[1].size                = target_capacity;
+	command.pipelineBarrier(
+	    vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost,
+	    vk::PipelineStageFlagBits::eTransfer, {}, 0, nullptr, 2, barriers, 0, nullptr);
+	{
+		const vk::BufferCopy in_region {target_offset, 0, target_capacity};
+		const HostTiming     timing(command, "h-tilein", 0, target_capacity);
+		command.copyBuffer(target, out, 1, &in_region);
+	}
+	// The tiling was prepared for a target at offset 0. Record leaves `out` readable for a transfer.
+	Record(source, source_offset, source_capacity, out, 0, target_capacity, tiling);
+	vk::BufferMemoryBarrier barrier {};
+	barrier.srcAccessMask       = vk::AccessFlagBits::eTransferRead;
+	barrier.dstAccessMask       = vk::AccessFlagBits::eTransferWrite;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer              = target;
+	barrier.offset              = target_offset;
+	barrier.size                = target_capacity;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+	                        vk::PipelineStageFlagBits::eTransfer, {}, 0, nullptr, 1, &barrier, 0,
+	                        nullptr);
+	const vk::BufferCopy region {0, target_offset, target_capacity};
+	{
+		const HostTiming timing(command, "h-tilecopy", 0, target_capacity);
+		command.copyBuffer(out, target, 1, &region);
+	}
+	barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+	                        vk::PipelineStageFlagBits::eAllCommands, {}, 0, nullptr, 1, &barrier, 0,
+	                        nullptr);
+	// A big one does not stay: at most 64 MiB is kept between downloads.
+	if (m_tile_out->Size() > (64ull << 20u)) {
+		m_scheduler.DeferHostOperation([old = std::move(m_tile_out)]() mutable { old.reset(); });
+	}
+}
+
 void TileManager::Tile(vk::Buffer linear, uint64_t linear_offset, uint64_t linear_capacity,
                        vk::Buffer tiled, uint64_t tiled_offset, uint64_t tiled_capacity,
-                       const ImageInfo& info, uint32_t levels) {
+                       const ImageInfo& info, uint32_t levels, bool host_target) {
 	const auto&    limits = m_graphics.GetPhysicalDeviceProperties().limits;
 	const uint64_t descriptor_alignment =
 	    std::max<uint64_t>(limits.minStorageBufferOffsetAlignment, 4);
 	const uint64_t source_base = linear_offset & (descriptor_alignment - 1);
+	if (host_target && TileViaCard()) {
+		const auto via =
+		    Prepare(true, tiled_capacity, linear_capacity, info, levels, source_base, 0);
+		RecordViaCard(linear, linear_offset, linear_capacity, tiled, tiled_offset, tiled_capacity,
+		              via);
+		return;
+	}
 	const uint64_t target_base = tiled_offset & (descriptor_alignment - 1);
 	const auto     tiling =
 	    Prepare(true, tiled_capacity, linear_capacity, info, levels, source_base, target_base);
@@ -355,8 +454,16 @@ void TileManager::Tile(vk::Buffer linear, uint64_t linear_offset, uint64_t linea
 
 void TileManager::TileImage(Image& image, std::span<const vk::BufferImageCopy> regions,
                             vk::Buffer tiled, uint64_t tiled_offset, uint64_t tiled_capacity,
-                            uint32_t levels) {
+                            uint32_t levels, bool host_target) {
 	EXIT_IF(regions.empty());
+	if (host_target && TileViaCard()) {
+		const auto linear_size = image.info.LinearSize(levels);
+		const auto via = Prepare(true, tiled_capacity, linear_size, image.info, levels, 0, 0);
+		auto       card_linear = GetScratchBuffer(linear_size, tiled);
+		image.Download(regions, card_linear.buffer, 0, card_linear.size);
+		RecordViaCard(card_linear.buffer, 0, linear_size, tiled, tiled_offset, tiled_capacity, via);
+		return;
+	}
 	const auto&    limits = m_graphics.GetPhysicalDeviceProperties().limits;
 	const uint64_t descriptor_alignment =
 	    std::max<uint64_t>(limits.minStorageBufferOffsetAlignment, 4);

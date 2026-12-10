@@ -400,6 +400,34 @@ static bool ImageChurnLogLine() {
 	return lines.fetch_add(1, std::memory_order_relaxed) < 4000;
 }
 
+// Who asks for an image download: each caller sets it just before its call (a plain store, so the
+// callers keep their control flow).
+static const char* g_download_site = "other";
+
+// KYTY_MEM_REPORT=1 (diagnostic): one line for each image download of 256 KiB or more: who asked,
+// what image, and how full the card memory is. Out of line: the caller keeps its control flow.
+[[gnu::noinline]] static void DownloadLog(const ImageInfo& info, uint64_t size, bool host_target,
+                                          uint64_t tick, uint64_t used, uint64_t pressure,
+                                          uint64_t critical) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	static std::atomic<uint32_t> lines {0};
+	if (!report || size < (256ull << 10u) || lines.fetch_add(1, std::memory_order_relaxed) >= 6000) {
+		return;
+	}
+	std::printf("NHL27DL: site=%s tick=%llu addr=0x%llx kb=%llu fmt=%s %ux%u layers=%u levels=%u "
+	            "tiled=%d host=%d used_mb=%llu pressure_mb=%llu critical_mb=%llu flip=%llu\n",
+	            g_download_site, static_cast<unsigned long long>(tick),
+	            static_cast<unsigned long long>(info.data.address),
+	            static_cast<unsigned long long>(size >> 10u), vk::to_string(info.pixel_format).c_str(),
+	            info.extent.width, info.extent.height, info.resources.layers, info.resources.levels,
+	            info.IsTiled() ? 1 : 0, host_target ? 1 : 0,
+	            static_cast<unsigned long long>(used >> 20u),
+	            static_cast<unsigned long long>(pressure >> 20u),
+	            static_cast<unsigned long long>(critical >> 20u),
+	            static_cast<unsigned long long>(BufferCache::PerfFlipCount()));
+	std::fflush(stdout);
+}
+
 // KYTY_MEM_REPORT=1 (diagnostic): one line for each image of 32 MiB or more (guest size) that is
 // made or freed. Out of line: the callers keep their control flow.
 [[gnu::noinline]] static void BigImageLog(const char* what, const ImageInfo& info) {
@@ -699,6 +727,7 @@ bool TextureCache::WriteBackAliasedImage(ImageId id) {
 	const auto  format  = vk::to_string(image.backing.format);
 	// Refused when the guest range is not backed (TryReadBacking fails) or the image cannot download.
 	// The deferred write is tolerant, so an unmap between enqueue and execution is skipped too.
+	g_download_site = "writeback";
 	if (!DownloadImageMemory(id, true)) {
 		AliasLogOnce(AliasAction::WritebackSkipUnmapped, address, size, format.c_str());
 		return false;
@@ -1558,6 +1587,7 @@ bool Publish(TextureCache& cache, Image& image) {
 	// ObtainBuffer preserves padding and records ownership before the GPU-only transfer.
 	auto [buffer, offset] =
 	    cache.m_buffer_cache.ObtainBuffer(image.info.data.address, image.info.data.size, true);
+	g_download_site = "publish";
 	cache.DownloadImage(image, *buffer, offset, image.info.data.size, image.info.resources.levels);
 	image.ClearGpuModified();
 	image.MarkBufferModified();
@@ -2977,6 +3007,7 @@ void TextureCache::InvalidateMemory(uint64_t address, uint64_t size) {
 }
 
 void TextureCache::DownloadDepth(Image& image, Buffer& destination, uint64_t destination_offset) {
+	const bool     host_target      = destination.Usage() == MemoryUsage::Download;
 	const auto&    info             = image.info;
 	const auto     layers           = info.resources.layers;
 	const auto     full_slice_size  = info.linear_slice_stride;
@@ -2997,7 +3028,7 @@ void TextureCache::DownloadDepth(Image& image, Buffer& destination, uint64_t des
 		} else {
 			const auto copies = info.BufferCopies();
 			m_tiler.TileImage(image, copies, destination.Handle(), destination_offset,
-			                  info.data.size);
+			                  info.data.size, 0, host_target);
 		}
 		return;
 	}
@@ -3026,7 +3057,7 @@ void TextureCache::DownloadDepth(Image& image, Buffer& destination, uint64_t des
 	                    .target_slice_stride = full_slice_size});
 	if (tiled) {
 		m_tiler.Tile(guest_linear.buffer, guest_linear.offset, guest_linear.size,
-		             destination.Handle(), destination_offset, info.data.size, info);
+		             destination.Handle(), destination_offset, info.data.size, info, 0, host_target);
 	}
 }
 
@@ -3035,6 +3066,9 @@ void TextureCache::DownloadImage(Image& image, Buffer& destination, uint64_t des
 	if (!CanDownload(image)) {
 		EXIT("TextureCache: invalid image download\n");
 	}
+	const bool host_target = destination.Usage() == MemoryUsage::Download;
+	DownloadLog(image.info, destination_size, host_target, m_scheduler.CurrentTick(),
+	            m_total_used_memory, m_pressure_gc_memory, m_critical_gc_memory);
 	if (UploadBinding(image) == BindingType::DepthTarget) {
 		EXIT_IF(destination_size != image.info.data.size || levels != image.info.resources.levels);
 		DownloadDepth(image, destination, destination_offset);
@@ -3046,7 +3080,7 @@ void TextureCache::DownloadImage(Image& image, Buffer& destination, uint64_t des
 	if (info.IsTiled()) {
 		const auto copies = info.BufferCopies(0, levels);
 		m_tiler.TileImage(image, copies, destination.Handle(), destination_offset, destination_size,
-		                  levels);
+		                  levels, host_target);
 	} else if (transform != ColorTransform::None) {
 		auto       linear = m_tiler.GetScratchBuffer(destination_size);
 		const auto copies = info.BufferCopies(0, levels);
@@ -3103,6 +3137,7 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, ImageId selected) {
 		return false;
 	}
 	ForgetColorMetadataChecks(image.info.data.address, copy_size);
+	g_download_site = "buffer-sync";
 	m_texture_cache.DownloadImage(image, buffer, buf_offset, copy_size, levels);
 	return true;
 }
@@ -3123,8 +3158,13 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 	// of its own, as a large buffer download does (BufferCache). It stopped the program before.
 	std::unique_ptr<Buffer> temporary;
 	if (mapped == nullptr) {
-		temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
-		                                     vk::BufferUsageFlagBits::eTransferDst, range.size);
+		// A tiled image's tile job binds the buffer as storage, and the card-memory path copies
+		// from it: transfer destination alone is not enough.
+		temporary = std::make_unique<Buffer>(
+		    m_graphics, m_scheduler, MemoryUsage::Download, 0,
+		    vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc |
+		        vk::BufferUsageFlagBits::eStorageBuffer,
+		    range.size);
 		mapped = temporary->Mapped().data();
 		if (mapped == nullptr) {
 			EXIT("TextureCache: failed to map a download buffer of %" PRIu64 " bytes\n", range.size);
@@ -3488,6 +3528,8 @@ void TextureCache::RunGarbageCollector() {
 					TouchImage(*owner);
 					continue;
 				}
+				static constexpr const char* gc_sites[2] {"gc-pressure", "gc-critical"};
+				g_download_site = gc_sites[aggressive ? 1 : 0];
 				if (safe && !DownloadImageMemory(id)) {
 					TouchImage(*owner);
 					continue;
@@ -3518,6 +3560,7 @@ void TextureCache::RunGarbageCollector() {
 bool TextureCache::DownloadEnrolledImage(ImageId id, Image& image, const char* site) {
 	const bool cpu_dirty  = image.IsCpuDirty();
 	const bool buffer     = image.IsBufferModified();
+	g_download_site       = site;
 	const bool downloaded = DownloadImageMemory(id);
 	m_rb_downloads++;
 	static uint32_t lines = 0;

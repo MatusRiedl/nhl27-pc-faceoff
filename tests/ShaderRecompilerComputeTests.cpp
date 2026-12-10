@@ -21542,9 +21542,16 @@ public:
           std::vector<u32>(
               static_cast<size_t>((target_offset + padded_tiled) / sizeof(u32)),
               0xabababab));
+      // KYTY_TILE_VIA_CARD=1: every tile call of this test also takes the
+      // card-memory path (tile into card memory, then one copy), so the
+      // comparisons below check its bytes.
+      static const bool via_card = [] {
+        const char *value = std::getenv("KYTY_TILE_VIA_CARD");
+        return value != nullptr && value[0] == '1';
+      }();
       (manager ? *manager : tile_manager)
           .Tile(input.buffer, source_offset, padded_linear, output.buffer,
-                target_offset, padded_tiled, info, levels);
+                target_offset, padded_tiled, info, levels, via_card);
       host_barrier(output.buffer, target_offset + padded_tiled,
                    vk::PipelineStageFlagBits::eComputeShader,
                    vk::AccessFlagBits::eShaderWrite);
@@ -53025,6 +53032,8 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::strcmp(argv[1], "--gpu-tiler-only") == 0) {
     VulkanHarness vulkan;
     vulkan.CheckGpuTilerCpuParity();
+    std::printf("gpu tiler parity: done; tile jobs through card memory: %llu\n",
+                static_cast<unsigned long long>(TileManager::ViaCardCalls()));
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--indirect-register-only") == 0) {
@@ -53426,6 +53435,8 @@ int main(int argc, char **argv) {
     _putenv_s("KYTY_DBG_DOWNLOAD_BUFFER_MB", "1");
     VulkanHarness vulkan;
     vulkan.CheckLargeImageDownload();
+    std::printf("large download: done; tile jobs through card memory: %llu\n",
+                static_cast<unsigned long long>(TileManager::ViaCardCalls()));
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--imageless-invalidation-only") == 0) {

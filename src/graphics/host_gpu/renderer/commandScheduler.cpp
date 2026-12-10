@@ -819,6 +819,13 @@ struct LongWaitGpuEntry {
 	uint32_t    gap_after  = 0;
 	const char* gap_from   = "";
 	const char* gap_to     = "";
+	// Level 2: count and time for each command kind (the first 7 kinds seen; the rest is "other").
+	struct Kind {
+		const char* name  = nullptr;
+		uint32_t    count = 0;
+		uint64_t    ticks = 0;
+	};
+	std::array<Kind, 8> kinds {};
 };
 constexpr size_t LongWaitGpuRing = 256;
 std::array<LongWaitGpuEntry, LongWaitGpuRing> g_lwgpu {};
@@ -1073,6 +1080,18 @@ int64_t GpuTraceToCpuNs(uint64_t gpu) {
 		entry.long_id    = p.cmd.identity;
 		entry.long_size  = p.cmd.size;
 	}
+	for (size_t i = 0; i < entry.kinds.size(); i++) {
+		auto&      kind = entry.kinds[i];
+		const bool rest = i + 1 == entry.kinds.size();
+		if (kind.name == nullptr) {
+			kind.name = rest ? "other" : p.cmd.kind;
+		}
+		if (rest || kind.name == p.cmd.kind || std::strcmp(kind.name, p.cmd.kind) == 0) {
+			kind.count++;
+			kind.ticks += took;
+			break;
+		}
+	}
 	entry.sum       += took;
 	entry.last       = end;
 	entry.last_index = p.cmd.index;
@@ -1280,6 +1299,13 @@ void GpuLongWaitReport(uint64_t tick) {
 			            static_cast<unsigned long long>(entry.long_id), static_cast<unsigned long long>(entry.long_size),
 			            ms(static_cast<int64_t>(entry.gap_ticks)), entry.gap_after, entry.gap_from, entry.gap_to,
 			            static_cast<unsigned long long>(g_gtrace.cmd_skipped));
+			std::printf("NHL27LONGWAITKINDS: tick=%llu", static_cast<unsigned long long>(t));
+			for (const auto& kind: entry.kinds) {
+				if (kind.name != nullptr && kind.count != 0) {
+					std::printf(" %s=%u/%.1f", kind.name, kind.count, ms(static_cast<int64_t>(kind.ticks)));
+				}
+			}
+			std::printf("\n");
 		}
 	}
 	std::fflush(stdout);

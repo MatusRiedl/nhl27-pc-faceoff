@@ -109,6 +109,19 @@ std::atomic<uint64_t> g_mem_bytes {0};
 std::atomic<uint64_t> g_mem_largest {0};
 std::atomic<uint64_t> g_mem_retries {0};
 
+// The fence wait of a read-back on the second queue. A failure means the card is lost: the
+// breadcrumbs and the driver's fault record are printed before the caller stops the program
+// (this path printed nothing before). Out of line: the caller keeps its control flow.
+[[gnu::noinline]] static vk::Result ReadbackFenceWait(GraphicContext& graphics, const vk::Fence& fence) {
+	const auto result = graphics.device.waitForFences(1, &fence, VK_TRUE, UINT64_MAX);
+	if (result != vk::Result::eSuccess) {
+		std::printf("NHL27READBACK: the fence wait failed (%s)\n", vk::to_string(result).c_str());
+		std::fflush(stdout);
+		ReportDeviceLost(graphics);
+	}
+	return result;
+}
+
 // KYTY_MEM_REPORT=1 (diagnostic): one line for each game buffer of 32 MiB or more that is made or
 // deleted, with the kind of card write that asked for it. Out of line: the callers keep their
 // control flow.
@@ -1705,8 +1718,7 @@ bool BufferCache::ReadbackOnSecondQueue(const Buffer& source, const Buffer& dest
 			std::this_thread::yield();
 		}
 	}
-	EXIT_NOT_IMPLEMENTED(graphics.device.waitForFences(1, &readback_fence, VK_TRUE, UINT64_MAX) !=
-	                     vk::Result::eSuccess);
+	EXIT_NOT_IMPLEMENTED(ReadbackFenceWait(graphics, readback_fence) != vk::Result::eSuccess);
 	Common::Timeline::Mark("readback-done", wait_tick);
 	(void)graphics.device.resetFences(1, &readback_fence);
 	(void)readback_buffer.reset({});
