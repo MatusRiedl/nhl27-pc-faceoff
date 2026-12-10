@@ -2981,14 +2981,31 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 	if (!image.SafeToDownload() || !CanDownload(image)) {
 		return false;
 	}
-	const auto range    = image.info.data;
-	auto&      download = m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);
+	const auto range  = image.info.data;
+	auto&      stream = m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);
 	auto [mapped, offset] =
-	    download.Map(range.size, std::max<uint64_t>(image.info.bytes_per_block, 4));
+	    stream.Map(range.size, std::max<uint64_t>(image.info.bytes_per_block, 4));
+	// The reusable buffer cannot hold an image larger than itself: such a download gets a buffer
+	// of its own, as a large buffer download does (BufferCache). It stopped the program before.
+	std::unique_ptr<Buffer> temporary;
 	if (mapped == nullptr) {
-		EXIT("TextureCache: failed to map reusable download buffer\n");
+		temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
+		                                     vk::BufferUsageFlagBits::eTransferDst, range.size);
+		mapped = temporary->Mapped().data();
+		if (mapped == nullptr) {
+			EXIT("TextureCache: failed to map a download buffer of %" PRIu64 " bytes\n", range.size);
+		}
+		static std::atomic<uint32_t> lines {0};
+		if (lines.fetch_add(1, std::memory_order_relaxed) < 20) {
+			std::printf("NHL27DLBIG: image download of %.1f MiB uses its own buffer (reusable: %.1f MiB)\n",
+			            static_cast<double>(range.size) / (1024.0 * 1024.0),
+			            static_cast<double>(stream.Size()) / (1024.0 * 1024.0));
+			std::fflush(stdout);
+		}
+	} else {
+		stream.Commit();
 	}
-	download.Commit();
+	Buffer& download = temporary ? *temporary : static_cast<Buffer&>(stream);
 	if (!LibKernel::Memory::TryReadBacking(range.address, mapped, range.size)) {
 		return false;
 	}
@@ -3014,9 +3031,9 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 	const bool still          = image.download_still;
 	const auto tick           = m_scheduler.CurrentTick();
 	const auto recorded       = std::chrono::steady_clock::now();
-	m_scheduler.DeferPriorityOperation([this, &download, range, mapped, offset, tolerant_write, unmap_sequence,
-	                                    still, tick, recorded] {
-		download.Invalidate(offset, range.size);
+	m_scheduler.DeferPriorityOperation([this, &stream, range, mapped, offset, tolerant_write, unmap_sequence,
+	                                    still, tick, recorded, owner = std::move(temporary)]() mutable {
+		(owner ? *owner : static_cast<Buffer&>(stream)).Invalidate(offset, range.size);
 		uint64_t published = 0;
 		uint32_t pieces    = 0;
 		m_scheduler.Context().WriteUnlessUnmapped(

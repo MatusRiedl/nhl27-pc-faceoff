@@ -51,6 +51,15 @@ namespace Libs::Graphics {
 namespace {
 
 constexpr uint64_t MiB           = 1024 * 1024;
+
+// The reusable download buffer. KYTY_DBG_DOWNLOAD_BUFFER_MB=n (1..1024) is a test switch: a small
+// value sends the larger downloads to buffers of their own.
+uint64_t DownloadBufferSize() {
+	if (const char* value = std::getenv("KYTY_DBG_DOWNLOAD_BUFFER_MB"); value != nullptr && value[0] != 0) {
+		return static_cast<uint64_t>(std::clamp(std::atoi(value), 1, 1024)) * MiB;
+	}
+	return 64 * MiB;
+}
 constexpr uint64_t GdsBufferSize = 64 * 1024;
 
 bool EnvFlag(const char* name) {
@@ -1665,7 +1674,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_memory_tracker(page_manager),
       m_staging_buffer(graphics, scheduler, MemoryUsage::Upload, 512 * MiB),
       m_stream_buffer(graphics, scheduler, MemoryUsage::Stream, 64 * MiB),
-      m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
+      m_download_buffer(graphics, scheduler, MemoryUsage::Download, DownloadBufferSize()),
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
