@@ -2,6 +2,12 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is
+  (build name, release or commit, game version, Windows version, Wine version on Wine/Proton), after sign-in and then
+  hourly, so problems can be matched to the build a player runs. See [online](docs/online.md#build-info).
+
 ## v0.55.1
 
 - 📡 **Live games play smoothly, with the puck.** The live rinks on the Multiplayer tab used to move for a few seconds,

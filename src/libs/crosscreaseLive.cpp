@@ -5,6 +5,8 @@
 #include "libs/crosscreaseOnline.h"
 #include "loader/systemContent.h"
 
+#include "kytyGitVersion.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -36,6 +38,8 @@ using Clock = std::chrono::steady_clock;
 using Json  = nlohmann::json;
 
 constexpr const char* URL = "https://update.layer.ea.com/crosscrease/live/v1";
+// Which Faceoff build a player runs, for troubleshooting (see SendClientInfo).
+constexpr const char* CLIENT_URL = "https://update.layer.ea.com/crosscrease/client/v1";
 
 // Static data of NHL 27 PPSA34063 v01.003.001, as offsets from the main executable's base (vaddr).
 constexpr uint64_t RINK_HALF = 0x104adcb4; // float half width (12.954 m), float half length (30.48 m)
@@ -497,19 +501,91 @@ void SendLoop(std::string auth, Clock::time_point start) {
 	}
 }
 
+// The host system, for troubleshooting: "Windows 10.0.26200", and Wine's version when running on Wine or
+// Proton ("" otherwise).
+void HostSystem(std::string* os, std::string* wine) {
+	*os   = "unknown";
+	*wine = "";
+#if defined(_WIN32)
+	if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"); ntdll != nullptr) {
+		using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+		if (const auto get = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")); get != nullptr) {
+			OSVERSIONINFOW info {};
+			info.dwOSVersionInfoSize = sizeof(info);
+			if (get(&info) == 0) {
+				*os = "Windows " + std::to_string(info.dwMajorVersion) + "." + std::to_string(info.dwMinorVersion) + "." +
+				      std::to_string(info.dwBuildNumber);
+			}
+		}
+		using WineVersionFn = const char*(__cdecl*)();
+		if (const auto wine_version = reinterpret_cast<WineVersionFn>(GetProcAddress(ntdll, "wine_get_version"));
+		    wine_version != nullptr) {
+			const char* text = wine_version();
+			*wine            = text != nullptr && *text != 0 ? std::string(text).substr(0, 40) : "unknown";
+		}
+	}
+#endif
+}
+
+// Tells the CrossCrease server which Faceoff build this player runs (the build label, release tag and
+// commit), with the game's title and version and the host system. Signed like the live reports, sent
+// once a run after sign-in and again every hour. A server without this endpoint answers 404: then it
+// stops. Nothing here is personal: no paths, hardware ids or addresses.
+void SendClientInfo(std::string auth, std::string title, std::string game_version, bool live) {
+	std::string os, wine;
+	HostSystem(&os, &wine);
+	const Json payload = {{"build", KYTY_BUILD_LABEL}, {"version", KYTY_GIT_VERSION}, {"commit", KYTY_GIT_HASH},
+	                      {"game", title},             {"gameVersion", game_version}, {"os", os},
+	                      {"wine", wine},              {"live", live}};
+	const std::string text = payload.dump();
+	int failures = 0;
+	for (;;) {
+		const auto timestamp =
+		    std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+		CrossCreaseOnline::HttpExchange exchange;
+		exchange.method             = "POST";
+		exchange.url                = CLIENT_URL;
+		exchange.headers            = {{"Content-Type", "application/json"}};
+		exchange.body               = Json {{"onlineId", CrossCreaseOnline::OnlineId("")},
+		                                    {"time", timestamp},
+		                                    {"payload", text},
+		                                    {"signature", Sign(auth, "crosscrease-client-v1\n" + std::to_string(timestamp) +
+		                                                                 "\n" + text)}}
+		                    .dump();
+		exchange.connect_timeout_ms = 5000;
+		exchange.recv_timeout_ms    = 5000;
+		CrossCreaseOnline::HttpPerform(&exchange);
+		if (exchange.error == CrossCreaseOnline::HttpExchange::Error::None && exchange.status == 200) {
+			failures = 0;
+			std::this_thread::sleep_for(std::chrono::hours(1));
+		} else if (exchange.error == CrossCreaseOnline::HttpExchange::Error::None && exchange.status != 429 &&
+		           exchange.status < 500) {
+			return; // 404: an older server; 401/400: nothing to retry
+		} else if (++failures > 20) {
+			return;
+		} else {
+			std::this_thread::sleep_for(std::chrono::seconds(30)); // the server is not reachable yet
+		}
+	}
+}
+
 } // namespace
 
 void Start(uint64_t eboot_base) {
 	if (eboot_base == 0 || g_started.exchange(true)) return;
 	std::string title, version;
-	if (!CrossCreaseOnline::Enabled() || !Loader::SystemContentParamSfoGetString("TITLE_ID", &title) ||
-	    title != "PPSA34063" || !Loader::SystemContentParamSfoGetString("APP_VER", &version) ||
-	    version != "01.003.001" || CrossCreaseOnline::HttpRouteFor(URL) != CrossCreaseOnline::HttpRoute::Gateway) {
+	if (!CrossCreaseOnline::Enabled() || CrossCreaseOnline::HttpRouteFor(URL) != CrossCreaseOnline::HttpRoute::Gateway) {
 		return;
 	}
+	Loader::SystemContentParamSfoGetString("TITLE_ID", &title);
+	Loader::SystemContentParamSfoGetString("APP_VER", &version);
 	char auth[257] {};
 	if (!CrossCreaseOnline::AuthorizationCode("crosscrease-live", auth, sizeof(auth), nullptr)) return;
 	if (Sign(auth, "crosscrease-live-signer-check").empty()) return;
+	// The live rink only knows this game and version; the build info is sent for any.
+	const bool live = title == "PPSA34063" && version == "01.003.001";
+	std::thread(SendClientInfo, std::string(auth), title.substr(0, 20), version.substr(0, 20), live).detach();
+	if (!live) return;
 	const auto start = Clock::now();
 	std::thread(SampleLoop, eboot_base, start).detach();
 	std::thread(SendLoop, std::string(auth), start).detach();

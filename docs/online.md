@@ -64,3 +64,12 @@ the game's memory once per match, which takes about a second on its own thread.
 - Only game state is sent: positions, clock, period, goals and team stats. Each report is signed with your sign-in secret, which
   itself never leaves the PC. The server accepts reports only from players in a running online match.
 - Nothing is read or sent in offline play, in menus, or for other games and versions.
+
+## Build info
+
+So the online server's admins can tell which Faceoff a player runs when they look into a problem, Faceoff sends its
+build after sign-in and then once an hour: the build name shown in the window title, the release or commit, the game's
+title ID and version, the Windows version and, on Wine or Proton, Wine's version.
+
+- Nothing else is sent: no paths, hardware IDs or addresses. It is signed like the live rink reports.
+- It is sent only when online is on, for any game played online. Nothing is sent in offline play.
