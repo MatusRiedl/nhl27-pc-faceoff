@@ -71,7 +71,7 @@ enum Bit : uint64_t {
 	DirectGpuReads       = uint64_t {1} << 55u, // KYTY_DIRECT_GPU_READS (default off; downloads of bytes whose GPU writer already finished read the mapped game buffer, needs the same variable at startup; moved from bit 41 in the 2026-10-27 collision fix, was aliased to DispatchResolver)
 	AsyncReadback        = uint64_t {1} << 56u, // KYTY_ASYNC_READBACK (default off; guest and command-processor downloads wait on their own thread, not the execution thread; moved from bit 42 in the 2026-10-27 collision fix, was aliased to BdaLoadGroups)
 	SpeculateStrict      = uint64_t {1} << 57u, // KYTY_SPECULATE_STRICT (default off; with SpeculateDirtyReads, never guess bytes that changed twice or were guessed wrong once; moved from bit 43 in the 2026-10-27 collision fix, was aliased to DrawResolver)
-	AsyncReadDoneSync    = uint64_t {1} << 58u, // KYTY_ASYNC_READ_DONE_SYNC (default on since v0.6; with AsyncGuestReads, a guest read whose writer finished is copied on the second queue, not after the whole main queue)
+	AsyncReadDoneSync    = uint64_t {1} << 58u, // KYTY_ASYNC_READ_DONE_SYNC (default on since v0.6 for budgets of 8 GiB or more; with AsyncGuestReads, a guest read whose writer finished is copied on the second queue, not after the whole main queue)
 	// A/B only (no environment variable): selects the code a pending change replaces.
 	AbLegacy = 1u << 31u,
 	// A/B only, like AbLegacy, for the changes made after it was taken (AbLegacy also turns off
@@ -153,6 +153,10 @@ extern std::atomic<uint64_t> g_mask;
 [[nodiscard]] inline bool Enabled(Bit bit) noexcept {
 	return (Mask() & bit) != 0;
 }
+
+// Called once by the buffer cache at start-up with GraphicContext::GetTotalMemoryBudget(). Under 8 GiB (cards of
+// 8 GB or less) AsyncReadDoneSync goes off: v0.55's path. KYTY_ASYNC_READ_DONE_SYNC=0/1 wins. Prints NHL27READSYNC.
+void SetReadDoneSyncForBudget(uint64_t budget_bytes) noexcept;
 
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.
