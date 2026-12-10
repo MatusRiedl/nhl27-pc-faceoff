@@ -221,8 +221,22 @@ static float StereoMixGain() {
 	return mix;
 }
 
+// Keeps a sample inside the float range without the hard edge of a clamp. Up to 0.8 the sample is
+// unchanged; above that a curve comes close to 1.0 and never passes it. A game volume over 100 % and
+// a loud stereo mix then sound pressed together, not broken.
+static float SoftLimit(float sample) {
+	constexpr float KNEE  = 0.8f;
+	const float     level = std::fabs(sample);
+	if (level <= KNEE) {
+		return sample;
+	}
+	const float limited = KNEE + (1.0f - KNEE) * std::tanh((level - KNEE) / (1.0f - KNEE));
+	return sample < 0.0f ? -limited : limited;
+}
+
 // One frame in SDL's 8-channel order (FL FR FC LFE BL BR SL SR) to stereo. The weights are SDL's
-// 7.1 to stereo weights divided by the front weight, times the front level, and the result is clamped.
+// 7.1 to stereo weights divided by the front weight, times the front level; the result goes through
+// the soft limit.
 static void MixStereoFrame(const float* wide, float front, float* stereo) {
 	static constexpr float SAME[8]  = {1.0f, 0.0f, 0.70925f, 0.31466f, 0.85462f, 0.52423f, 0.91630f, 0.40529f};
 	static constexpr float OTHER[8] = {0.0f, 1.0f, 0.70925f, 0.31466f, 0.52423f, 0.85462f, 0.40529f, 0.91630f};
@@ -231,8 +245,8 @@ static void MixStereoFrame(const float* wide, float front, float* stereo) {
 		left  += wide[ch] * SAME[ch];
 		right += wide[ch] * OTHER[ch];
 	}
-	stereo[0] = std::clamp(left * front, -1.0f, 1.0f);
-	stereo[1] = std::clamp(right * front, -1.0f, 1.0f);
+	stereo[0] = SoftLimit(left * front);
+	stereo[1] = SoftLimit(right * front);
 }
 
 static float MasterGain() {
@@ -529,7 +543,7 @@ const void* Audio::PrepareOutputBuffer(const PortOut& port, const void* data,
 				// The game volume is above 100 %: keep the samples in the float range.
 				for (uint32_t ch = 0; ch < output_channels; ch++) {
 					auto& sample = dst[frame * output_channels + ch];
-					sample       = std::clamp(sample, -1.0f, 1.0f);
+					sample       = SoftLimit(sample);
 				}
 			}
 		}

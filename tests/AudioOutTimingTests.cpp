@@ -469,7 +469,7 @@ void CheckOutputSamples(std::initializer_list<T> expected, const char* message) 
 	          std::memcmp(pcm.data(), expected.begin(), pcm.size()) == 0, message);
 }
 
-// The game volume (KYTY_AUDIO_GAIN, a percentage) on the main output, clamped when above 100 %.
+// The game volume (KYTY_AUDIO_GAIN, a percentage) on the main output, limited when above 100 %.
 void TestGameVolume() {
 	using Libs::Audio::g_master_gain;
 	using Libs::Audio::ParseMasterGain;
@@ -480,13 +480,22 @@ void TestGameVolume() {
 	      "game volume was not kept in 25..400");
 	Check(ParseMasterGain("loud") == 1.0f && ParseMasterGain("150%") == 1.0f, "a bad game volume changed the level");
 
+	using Libs::Audio::SoftLimit;
+	Check(SoftLimit(0.5f) == 0.5f && SoftLimit(-0.8f) == -0.8f && SoftLimit(0.0f) == 0.0f,
+	      "the soft limit changed a sample under its knee");
+	Check(SoftLimit(1.5f) > 0.99f && SoftLimit(1.5f) < 1.0f && SoftLimit(-1.5f) == -SoftLimit(1.5f) &&
+	          SoftLimit(0.9f) > 0.8f && SoftLimit(0.9f) < 0.9f && SoftLimit(0.9f) < SoftLimit(1.0f) &&
+	          SoftLimit(100.0f) <= 1.0f && SoftLimit(-100.0f) >= -1.0f,
+	      "the soft limit is not a rising curve inside the float range");
+
 	Fixture f;
 	const std::array pcm {0.25f, -0.4f, 0.75f, -1.0f};
 	const auto       stereo = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::FloatStereo);
 	Audio::OutputParam output {stereo, pcm.data(), nullptr};
 	g_master_gain = 2.0f;
 	f.audio.AudioOutOutputs(&output, 1, false);
-	CheckOutputSamples({0.5f, -0.8f, 1.0f, -1.0f}, "float game volume was not applied and clamped");
+	CheckOutputSamples({0.5f, -0.8f, SoftLimit(1.5f), SoftLimit(-2.0f)},
+	                   "float game volume was not applied and limited");
 	g_master_gain = 0.5f;
 	f.audio.AudioOutOutputs(&output, 1, false);
 	CheckOutputSamples({0.125f, -0.2f, 0.375f, -0.5f}, "float game volume under 100 % was not applied");
@@ -523,12 +532,12 @@ void TestStereoMix() {
 	Check(streams.back()->spec.channels == 2, "a stereo device did not get a 2-channel stream");
 	CheckOutputSamples({0.5f, 0.0f, 0.4f * 0.70925f, 0.4f * 0.70925f}, "front and centre were not mixed at full level");
 
-	// All channels loud: the mix is clamped, not wrapped.
+	// All channels loud: the mix is limited, not wrapped.
 	std::array<float, 16> loud;
 	loud.fill(0.9f);
 	output.data = loud.data();
 	f.audio.AudioOutOutputs(&output, 1, false);
-	CheckOutputSamples({1.0f, 1.0f, 1.0f, 1.0f}, "a loud stereo mix was not clamped");
+	CheckOutputSamples({1.0f, 1.0f, 1.0f, 1.0f}, "a loud stereo mix was not limited");
 
 	// Half level for the front channels.
 	g_stereo_mix = 0.5f;
