@@ -84,7 +84,10 @@ uint64_t EnvironmentMask() {
 	set("KYTY_GPU_COLOR_CLEAR", GpuColorClear, true);
 	set("KYTY_POOLED_BDA_BUFFERS", PooledBdaBuffers, false);
 	set("KYTY_ASYNC_GUEST_READS", AsyncGuestReads, true);
-	set("KYTY_ASYNC_READ_DONE_SYNC", AsyncReadDoneSync, false);
+	// On: with perf stats off, the game threads no longer wait behind the whole main queue for finished
+	// data (chain 28, A B B A: median 94.2/87.4 against 72.3/76.6 fps, 1 % low 59.4/55.3 against
+	// 44.8/49.4, scene stops of 40 ms or more 1/1 against 107/95). The draw thread pays the copy.
+	set("KYTY_ASYNC_READ_DONE_SYNC", AsyncReadDoneSync, true);
 	set("KYTY_BDA_DIRTY_REGIONS", BdaDirtyRegions, true);
 	// On again: the match-start hang it was suspected of was the label readback race
 	// (WriteDataBuffer), and it cuts the execution thread's readback waits to ~20 ms/s.
