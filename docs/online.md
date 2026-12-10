@@ -43,8 +43,7 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
   selection (it presses the buttons for you, about 15 seconds). The friend who sent it gets a notice with **Go**: Faceoff
   presses the buttons only after that click. A key or pad press of yours stops the presses at once. Pick your
   team, choose the same game type and search: the server keeps you two for each other and nobody else, for ten minutes.
-  If you are not in the main menu (or in another mode), Faceoff presses nothing and a notice tells you to go there
-  yourself. A small bar at the top of the screen reminds you of the challenge.
+  If Faceoff does not find the main menu tabs, it stops and a notice tells you to go there yourself. A small bar at the top of the screen reminds you of the challenge.
 - New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
   their buttons can be clicked.
 
