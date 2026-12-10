@@ -32,6 +32,7 @@ uint32_t                             oversleep = 0, processing = 0;
 std::vector<uint32_t>                sleeps;
 std::vector<std::unique_ptr<Stream>> streams;
 bool                                 fail_open = false, fail_put = false, stalled = false;
+int                                  device_channels = 8; // the playback device of the fake SDL
 bool                                 pad_connected = false, pad_bluetooth = false;
 uint64_t                             pad_queue_us = 0;
 const float*                         queued_pad_gains = nullptr;
@@ -104,6 +105,11 @@ bool PutAudioStreamData(SDL_AudioStream* stream, const void* data, int bytes) {
 	return true;
 }
 
+bool GetAudioDeviceFormat(SDL_AudioDeviceID, SDL_AudioSpec* spec, int*) {
+	*spec = {SDL_AUDIO_F32, device_channels, 48000};
+	return true;
+}
+
 bool GetAudioStreamFormat(SDL_AudioStream* stream, SDL_AudioSpec* source, SDL_AudioSpec* device) {
 	*source = *device = GetStream(stream).spec;
 	return true;
@@ -138,6 +144,7 @@ public:
 #define SDL_PutAudioStreamData      Fake::PutAudioStreamData
 #define SDL_ClearAudioStream        Fake::ClearAudioStream
 #define SDL_GetAudioStreamFormat    Fake::GetAudioStreamFormat
+#define SDL_GetAudioDeviceFormat    Fake::GetAudioDeviceFormat
 #include "libs/audio.cpp"
 #undef Thread
 #undef SDL_InitSubSystem
@@ -149,6 +156,7 @@ public:
 #undef SDL_PutAudioStreamData
 #undef SDL_ClearAudioStream
 #undef SDL_GetAudioStreamFormat
+#undef SDL_GetAudioDeviceFormat
 
 namespace Libs::Controller {
 // Users 1000 and 1001 own host controllers 1 and 2; other users have none.
@@ -493,6 +501,56 @@ void TestGameVolume() {
 	g_master_gain = 1.0f;
 }
 
+// A 2-channel device: we make the stereo mix of an 8- or 12-channel port, with the front channels
+// at the set level, and clamp it. An 8-channel device and a 2-channel port stay as they are.
+void TestStereoMix() {
+	using Libs::Audio::g_stereo_mix;
+	using Libs::Audio::ParseStereoMix;
+	Check(ParseStereoMix(nullptr) == 1.0f && ParseStereoMix("") == 1.0f && ParseStereoMix("x") == 1.0f,
+	      "no stereo mix setting did not give the default");
+	Check(ParseStereoMix("0") == 0.0f && ParseStereoMix("50") == 0.5f && ParseStereoMix("400") == 1.0f,
+	      "the stereo mix setting was not read");
+
+	Fixture f;
+	device_channels = 2;
+	g_stereo_mix    = 1.0f;
+	// Guest order (not STD): FL FR FC LFE SL SR BL BR. Front left alone, then the centre alone.
+	const std::array<float, 16> pcm {0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+	                                 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	const auto surround = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::Float8Ch);
+	Audio::OutputParam output {surround, pcm.data(), nullptr};
+	f.audio.AudioOutOutputs(&output, 1, false);
+	Check(streams.back()->spec.channels == 2, "a stereo device did not get a 2-channel stream");
+	CheckOutputSamples({0.5f, 0.0f, 0.4f * 0.70925f, 0.4f * 0.70925f}, "front and centre were not mixed at full level");
+
+	// All channels loud: the mix is clamped, not wrapped.
+	std::array<float, 16> loud;
+	loud.fill(0.9f);
+	output.data = loud.data();
+	f.audio.AudioOutOutputs(&output, 1, false);
+	CheckOutputSamples({1.0f, 1.0f, 1.0f, 1.0f}, "a loud stereo mix was not clamped");
+
+	// Half level for the front channels.
+	g_stereo_mix = 0.5f;
+	output.data  = pcm.data();
+	f.audio.AudioOutOutputs(&output, 1, false);
+	CheckOutputSamples({0.25f, 0.0f, 0.2f * 0.70925f, 0.2f * 0.70925f}, "the stereo mix level was not applied");
+
+	// Off: SDL gets the 8 channels as before. A stereo port is never mixed.
+	g_stereo_mix = 0.0f;
+	const auto wide = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::Float8Ch);
+	Check(streams.back()->spec.channels == 8, "the stereo mix was not off");
+	g_stereo_mix = 1.0f;
+	const auto stereo = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::FloatStereo);
+	Check(streams.back()->spec.channels == 2, "a stereo port changed its channel count");
+	device_channels = 8;
+	const auto full = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::Float8Ch);
+	Check(streams.back()->spec.channels == 8, "an 8-channel device got a stereo mix");
+	(void)wide;
+	(void)stereo;
+	(void)full;
+}
+
 void TestChannelGains() {
 	Fixture f;
 	const std::array pcm {0.25f, -0.5f, 0.75f, -1.0f};
@@ -563,6 +621,7 @@ int main() {
 	TestZeroOutputFrequency();
 	TestChannelGains();
 	TestGameVolume();
+	TestStereoMix();
 	Check(streams.empty(), "output stream leaked");
 	std::puts("AudioOutTimingTests: all cases passed");
 }
