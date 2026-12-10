@@ -67,6 +67,11 @@ uint64_t g_recycled_bytes_max = 768ull * 1024 * 1024;
 // then act as on a card that has only the rest. Without it the cleaners count the block as game memory and clean harder
 // than on a real small card. 0 when off: the subtractions below change nothing.
 uint64_t g_hidden_vram = 0;
+// The part of the hidden block that is really held: taken out of the usage. The same as g_hidden_vram, but 0
+// with KYTY_DBG_VRAM_RESERVE_NOHOLD=1 (tests only): then no block is held, and only the budget and the card size
+// are made smaller. The cleaners work as on the small card while the card has free memory. It separates the
+// cost of the cleaners' own work from the cost of real memory pressure.
+uint64_t g_hidden_usage = 0;
 
 std::mutex                 g_recycled_mutex;
 std::vector<RecycledImage> g_recycled;
@@ -266,7 +271,7 @@ bool FreeLater(VmaAllocator allocator) {
 			budget  = budgets[i].budget;
 		}
 	}
-	usage -= std::min(usage, g_hidden_vram);
+	usage -= std::min(usage, g_hidden_usage);
 	budget -= std::min(budget, g_hidden_vram);
 	return usage < budget / 100 * 85;
 }
@@ -493,9 +498,17 @@ bool GraphicContext::CreateAllocator() {
 		LOGF("vmaCreateAllocator failed: %s\n", vk::to_string(result).c_str());
 		return false;
 	}
-	const uint64_t held = ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	const char*    no_hold_env = std::getenv("KYTY_DBG_VRAM_RESERVE_NOHOLD");
+	const bool     no_hold     = hidden != 0 && no_hold_env != nullptr && std::atoi(no_hold_env) == 1;
+	const uint64_t held =
+	    no_hold ? 0 : ReserveDebugVram(static_cast<VkDevice>(device), physical_device_memory_properties);
+	if (no_hold) {
+		std::printf("NHL27VRAM: debug reserve not held (NOHOLD): budget and card size without %llu MB, usage as it is\n",
+		            static_cast<unsigned long long>(hidden >> 20u));
+	}
 	if (hidden != 0) {
-		g_hidden_vram = held;
+		g_hidden_vram  = no_hold ? hidden : held;
+		g_hidden_usage = held;
 		std::printf("NHL27VRAM: debug reserve hidden: the emulator sees a %llu MB card, budget and usage without the "
 		            "%llu MB block\n",
 		            static_cast<unsigned long long>(video / MiB), static_cast<unsigned long long>(held / MiB));
@@ -605,7 +618,7 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 			usage += budgets[heap].usage;
 		}
 	}
-	return usage - std::min(usage, g_hidden_vram);
+	return usage - std::min(usage, g_hidden_usage);
 }
 
 // KYTY_GC_SMALL_CARD=1 (test, off by default): the cleaners' limits follow the budget of the operating system in each
@@ -679,7 +692,7 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
 	}
 	budget -= std::min(budget, g_hidden_vram);
 	local -= std::min(local, g_hidden_vram);
-	usage -= std::min(usage, g_hidden_vram);
+	usage -= std::min(usage, g_hidden_usage);
 	if (discrete) {
 		return budget - std::min<uint64_t>(budget / 8, 1024ull * 1024 * 1024);
 	}

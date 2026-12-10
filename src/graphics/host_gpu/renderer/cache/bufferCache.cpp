@@ -133,6 +133,17 @@ std::atomic<uint64_t> g_mem_retries {0};
 	return aggressive && allowed;
 }
 
+// KYTY_GC_DIRTY_AGE=N (test switch): when memory is critical, a card-written buffer is copied back only
+// after N cleaner ticks without use (about 33 ticks are one frame). Default 80, as before: the scan visits
+// only buffers that are idle for 80 ticks. Out of line: RunGarbageCollector keeps its control flow.
+[[gnu::noinline]] static bool GcDirtyOldEnough(bool evict_dirty, uint64_t now, uint64_t last_used) noexcept {
+	static const uint64_t age = [] {
+		const char* value = std::getenv("KYTY_GC_DIRTY_AGE");
+		return value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {80};
+	}();
+	return evict_dirty && now - std::min(now, last_used) >= age;
+}
+
 // One line for each cleaner pass that copied card-written buffers back: how many, how big, how long.
 // scan = the copy commands, card = the wait for the card, publish = the wait for the copies to reach
 // game memory. Printed with KYTY_MEM_REPORT=1, or without it when the pass took 100 ms or more.
@@ -3931,7 +3942,7 @@ void BufferCache::RunGarbageCollector() {
 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
 		                                           buffer.Size(), "garbage collection");
 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
-		if (dirty && !evict_dirty) {
+		if (dirty && !GcDirtyOldEnough(evict_dirty, tick, m_lru_cache.TickOf(buffer.lru_id))) {
 			return false;
 		}
 		if (dirty) {
