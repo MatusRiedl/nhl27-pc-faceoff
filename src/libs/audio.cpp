@@ -176,23 +176,38 @@ static Audio* g_audio = nullptr;
 
 // Faceoff's "Game volume": KYTY_AUDIO_GAIN is a percentage (25..400); unset or 100 = unchanged.
 // It applies to the main output (not the controller speaker or vibration ports).
+static float ParseMasterGain(const char* value) {
+	if (value == nullptr || value[0] == 0) {
+		return 1.0f;
+	}
+	char*      end     = nullptr;
+	const long percent = std::strtol(value, &end, 10);
+	if (end == value || *end != 0) {
+		return 1.0f; // not a number: the game's own level
+	}
+	return static_cast<float>(std::clamp<long>(percent, 25, 400)) / 100.0f;
+}
+
+// Read once; a negative value means "not read yet" (the tests set it back).
+static std::atomic<float> g_master_gain {-1.0f};
+
 static float MasterGain() {
-	static const float gain = [] {
-		const char* value = std::getenv("KYTY_AUDIO_GAIN");
-		if (value == nullptr || value[0] == 0) {
-			return 1.0f;
+	float gain = g_master_gain.load(std::memory_order_relaxed);
+	if (gain < 0.0f) {
+		gain = ParseMasterGain(std::getenv("KYTY_AUDIO_GAIN"));
+		g_master_gain.store(gain, std::memory_order_relaxed);
+		if (gain != 1.0f) {
+			std::printf("NHL27AUDIO: game volume %.0f %%\n", gain * 100.0f);
+			std::fflush(stdout);
 		}
-		const float percent = static_cast<float>(std::clamp(std::atoi(value), 25, 400));
-		std::printf("NHL27AUDIO: game volume %.0f %%\n", percent);
-		std::fflush(stdout);
-		return percent / 100.0f;
-	}();
+	}
 	return gain;
 }
 
 // KYTY_AUDIO_LEVEL_LOG=1: the highest sample level the game sent to the main output, as a
-// fraction of full scale, about every 10 s (before the game volume is applied).
-static void LogOutputLevel(const void* data, uint32_t samples, bool is_float) {
+// fraction of full scale, about every 10 s (before the port volume and the game volume are
+// applied), with the port volume (32768 = full) and the game volume of the last call.
+static void LogOutputLevel(const void* data, uint32_t samples, bool is_float, int port_volume, float gain) {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_AUDIO_LEVEL_LOG");
 		return value != nullptr && value[0] == '1';
@@ -222,8 +237,8 @@ static void LogOutputLevel(const void* data, uint32_t samples, bool is_float) {
 	uint64_t       due   = next.load(std::memory_order_relaxed);
 	if (count >= due && next.compare_exchange_strong(due, count + 48000ull * 2 * 10, std::memory_order_relaxed)) {
 		const float top = peak.exchange(0.0f, std::memory_order_relaxed);
-		std::printf("NHL27AUDIO: level peak=%.3f (%.1f dB)\n", top,
-		            top > 0.0f ? 20.0f * std::log10(top) : -120.0f);
+		std::printf("NHL27AUDIO: level peak=%.3f (%.1f dB) port_volume=%d game_volume=%.2f\n", top,
+		            top > 0.0f ? 20.0f * std::log10(top) : -120.0f, port_volume, gain);
 		std::fflush(stdout);
 	}
 }
@@ -349,6 +364,15 @@ bool Audio::OpenSdlDevice(PortOut* port) {
 
 	LOGF("AudioOut: opened SDL stream (%d Hz, %d ch, format 0x%04x)\n", desired.freq,
 	     desired.channels, static_cast<unsigned>(desired.format));
+	static std::atomic<uint32_t> lines {0};
+	if (lines.fetch_add(1, std::memory_order_relaxed) < 16) {
+		SDL_AudioSpec source {}, device {};
+		const bool    known = SDL_GetAudioStreamFormat(port->stream, &source, &device);
+		std::printf("NHL27AUDIO: output type=%d %d Hz, game %d ch, sent %d ch, device %d ch, %d Hz\n", port->type,
+		            desired.freq, port->channels_num, desired.channels, known ? device.channels : 0,
+		            known ? device.freq : 0);
+		std::fflush(stdout);
+	}
 	return true;
 }
 
@@ -631,7 +655,7 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 		        : MasterGain();
 		if (port.type != AUDIO_OUT_PORT_TYPE_PADSPK && port.type != AUDIO_OUT_PORT_TYPE_VIBRATION) {
 			LogOutputLevel(params[i].data, port.samples_num * static_cast<uint32_t>(port.channels_num),
-			               FormatIsFloat(port.format));
+			               FormatIsFloat(port.format), port.volume[0], gain);
 		}
 
 		uint64_t controller_queued_us = 0;

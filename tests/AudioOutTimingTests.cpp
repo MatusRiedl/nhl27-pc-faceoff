@@ -104,6 +104,11 @@ bool PutAudioStreamData(SDL_AudioStream* stream, const void* data, int bytes) {
 	return true;
 }
 
+bool GetAudioStreamFormat(SDL_AudioStream* stream, SDL_AudioSpec* source, SDL_AudioSpec* device) {
+	*source = *device = GetStream(stream).spec;
+	return true;
+}
+
 bool ClearAudioStream(SDL_AudioStream* stream) {
 	auto& state   = GetStream(stream);
 	state.frames  = 0;
@@ -132,6 +137,7 @@ public:
 #define SDL_GetAudioStreamQueued    Fake::GetAudioStreamQueued
 #define SDL_PutAudioStreamData      Fake::PutAudioStreamData
 #define SDL_ClearAudioStream        Fake::ClearAudioStream
+#define SDL_GetAudioStreamFormat    Fake::GetAudioStreamFormat
 #include "libs/audio.cpp"
 #undef Thread
 #undef SDL_InitSubSystem
@@ -142,6 +148,7 @@ public:
 #undef SDL_GetAudioStreamQueued
 #undef SDL_PutAudioStreamData
 #undef SDL_ClearAudioStream
+#undef SDL_GetAudioStreamFormat
 
 namespace Libs::Controller {
 // Users 1000 and 1001 own host controllers 1 and 2; other users have none.
@@ -454,6 +461,38 @@ void CheckOutputSamples(std::initializer_list<T> expected, const char* message) 
 	          std::memcmp(pcm.data(), expected.begin(), pcm.size()) == 0, message);
 }
 
+// The game volume (KYTY_AUDIO_GAIN, a percentage) on the main output, clamped when above 100 %.
+void TestGameVolume() {
+	using Libs::Audio::g_master_gain;
+	using Libs::Audio::ParseMasterGain;
+	Check(ParseMasterGain(nullptr) == 1.0f && ParseMasterGain("") == 1.0f, "no game volume changed the level");
+	Check(ParseMasterGain("100") == 1.0f && ParseMasterGain("200") == 2.0f && ParseMasterGain("50") == 0.5f,
+	      "game volume percentage was not read");
+	Check(ParseMasterGain("0") == 0.25f && ParseMasterGain("-5") == 0.25f && ParseMasterGain("9999") == 4.0f,
+	      "game volume was not kept in 25..400");
+	Check(ParseMasterGain("loud") == 1.0f && ParseMasterGain("150%") == 1.0f, "a bad game volume changed the level");
+
+	Fixture f;
+	const std::array pcm {0.25f, -0.4f, 0.75f, -1.0f};
+	const auto       stereo = f.audio.AudioOutOpen(1000, 0, 2, 48000, Audio::Format::FloatStereo);
+	Audio::OutputParam output {stereo, pcm.data(), nullptr};
+	g_master_gain = 2.0f;
+	f.audio.AudioOutOutputs(&output, 1, false);
+	CheckOutputSamples({0.5f, -0.8f, 1.0f, -1.0f}, "float game volume was not applied and clamped");
+	g_master_gain = 0.5f;
+	f.audio.AudioOutOutputs(&output, 1, false);
+	CheckOutputSamples({0.125f, -0.2f, 0.375f, -0.5f}, "float game volume under 100 % was not applied");
+
+	const std::array<int16_t, 2> integer_pcm {10000, -20000};
+	const auto integer = f.audio.AudioOutOpen(1000, 0, 1, 48000, Audio::Format::Signed16bitStereo);
+	output             = {integer, integer_pcm.data(), nullptr};
+	g_master_gain      = 2.0f;
+	f.audio.AudioOutOutputs(&output, 1, false);
+	CheckOutputSamples<int16_t>({20000, -32768}, "integer game volume was not applied and clamped");
+
+	g_master_gain = 1.0f;
+}
+
 void TestChannelGains() {
 	Fixture f;
 	const std::array pcm {0.25f, -0.5f, 0.75f, -1.0f};
@@ -523,6 +562,7 @@ int main() {
 	TestInvalidBatchSize();
 	TestZeroOutputFrequency();
 	TestChannelGains();
+	TestGameVolume();
 	Check(streams.empty(), "output stream leaked");
 	std::puts("AudioOutTimingTests: all cases passed");
 }
