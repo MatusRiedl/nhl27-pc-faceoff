@@ -28,6 +28,28 @@ Online play uses the same build, settings, saves and shader cache as offline pla
   router to your PC.
 - VPN programs can stay on: the emulator uses the network card that Windows uses for the Internet.
 
+## Friends and challenges
+
+Press **F3** in the game for the friends panel, a slim column on the right. While it is open, the mouse and keyboard go to
+the panel and not to the game; **Esc** goes back, **F3** closes it.
+
+- **+** finds a player by online ID and sends a friend request. Requests show at the top of the list (Accept or ×).
+- Friends show what they are doing: online, in Online Versus, searching (Casual or Competitive), in a match, in World of
+  CHEL. Hover a friend for **Chat** and **VS**; right-click for more (message, challenge, remove, block).
+- Chat: click a friend, type, Enter sends. Unread messages show as a count. During a match or in a CHEL party, the panel
+  also has the match or party chat.
+- **Challenge a friend.** NHL 27 has no way to invite one player into Online Versus. So **VS** sends a challenge
+  (Casual or Competitive). When your friend accepts, Faceoff takes both of you from the main menu to Online Versus team
+  selection (it presses the buttons for you, about 15 seconds; keep your hands off the controller meanwhile). Pick your
+  team, choose the same game type and search: the server keeps you two for each other and nobody else, for ten minutes.
+  If you are not in the main menu (or in another mode), Faceoff presses nothing and a notice tells you to go there
+  yourself. A small bar at the top of the screen reminds you of the challenge.
+- New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
+  their buttons can be clicked.
+
+The panel needs a CrossCrease server with the friends service. On other servers it says that the server has no friends
+list. Requests are signed with your ID file's secret, which never leaves your PC.
+
 ## Your ID file
 
 The Multiplayer tab shows your ID file (**Change** → **Show my ID file**). It holds your online ID and the secret that proves

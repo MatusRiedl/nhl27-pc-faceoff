@@ -26,6 +26,7 @@
 #include "graphics/presentation/window/windowInternal.h"
 #include "kytyGitVersion.h"
 #include "libs/controller.h"
+#include "libs/crosscreaseSocial.h"
 #include "loader/systemContent.h"
 
 #include <SDL3/SDL.h>
@@ -525,6 +526,10 @@ void WindowContext::ProcessEvent(double time_s) {
 	if (ProcessSystemOverlayInput(*event)) {
 		return;
 	}
+	// CrossCrease friends panel: F3, and the mouse and keyboard while the panel is open.
+	if (CrossCreaseSocial::ProcessInput(window, *event)) {
+		return;
+	}
 	if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST) {
 		ProcessWindowEvent(event->window);
 		return;
@@ -801,6 +806,7 @@ void WindowContext::Run() {
 			title_frames = frames;
 		}
 		const auto wait_ms = static_cast<int>(title_interval_ms - (now - title_time));
+		CrossCreaseSocial::Tick(window);
 		if (!HostInputWaitEvent(&loop.event, wait_ms)) {
 			continue;
 		}
