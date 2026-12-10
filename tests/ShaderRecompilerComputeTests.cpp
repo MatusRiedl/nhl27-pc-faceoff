@@ -53357,6 +53357,27 @@ int main(int argc, char **argv) {
     vulkan.CheckUnifiedTextureCacheFlow();
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "--tiled-download-only") == 0) {
+    // The texture cache flow downloads layered tiled depth images (D32 and
+    // D16) to guest memory and checks every byte, the gaps between texels
+    // included. With KYTY_TILE_VIA_CARD=1 those downloads must take the
+    // card-memory tile path; without it none may.
+    const char *via = std::getenv("KYTY_TILE_VIA_CARD");
+    const bool via_card = via != nullptr && via[0] == '1';
+    VulkanHarness vulkan;
+    vulkan.CheckUnifiedTextureCacheFlow();
+    const auto jobs =
+        static_cast<unsigned long long>(TileManager::ViaCardCalls());
+    std::printf("tiled download: done; tile jobs through card memory: %llu\n",
+                jobs);
+    if (via_card != (jobs != 0)) {
+      std::printf("tiled download: FAILED, the switch is %s but %llu tile "
+                  "jobs took the card-memory path\n",
+                  via_card ? "on" : "off", jobs);
+      return 1;
+    }
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--dcc-clear-only") == 0) {
     VulkanHarness vulkan;
     vulkan.CheckRenderExecutorColorMetadataClear();
