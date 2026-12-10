@@ -847,16 +847,22 @@ static uint64_t EdgeHash(uint64_t address, uint64_t size) {
 		}
 	}
 	if (changed) {
+		// already = the image was going to be uploaded again anyway (a write to one of its watched pages).
+		// missed counts the other case: without this check the image would stay old.
 		static std::atomic<uint32_t> count {0};
-		const uint32_t n = count.fetch_add(1, std::memory_order_relaxed) + 1;
-		if (n <= 4 || (n & (n - 1)) == 0) {
+		static std::atomic<uint32_t> missed_count {0};
+		const bool     already = image.IsDefinitelyCpuDirty() || image.IsBufferModified();
+		const uint32_t n       = count.fetch_add(1, std::memory_order_relaxed) + 1;
+		const uint32_t missed  = missed_count.fetch_add(already ? 0u : 1u, std::memory_order_relaxed) + (already ? 0u : 1u);
+		const uint32_t rank    = already ? n : missed;
+		if (rank <= 4 || (rank & (rank - 1)) == 0) {
 			std::printf("NHL27EDGEHASH: the guest rewrote an unwatched edge page of an image "
-			            "addr=0x%llx size=%llu %ux%u fmt=%s card_written=%d mode=%d n=%u\n",
+			            "addr=0x%llx size=%llu %ux%u fmt=%s card_written=%d already_dirty=%d mode=%d n=%u missed=%u\n",
 			            static_cast<unsigned long long>(image.info.data.address),
 			            static_cast<unsigned long long>(image.info.data.size),
 			            image.info.extent.width, image.info.extent.height,
 			            vk::to_string(image.backing.format).c_str(), image.IsGpuModified() ? 1 : 0,
-			            EdgeHashMode(), n);
+			            already ? 1 : 0, EdgeHashMode(), n, missed);
 			std::fflush(stdout);
 		}
 		if (EdgeHashMode() == 1) {

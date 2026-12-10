@@ -122,6 +122,32 @@ std::atomic<uint64_t> g_mem_retries {0};
 	            static_cast<unsigned long long>(size >> 20u), writer != nullptr ? writer : "-");
 }
 
+// KYTY_GC_EVICT_DIRTY=0 (test switch): the cleaner keeps buffers that the card wrote, also when memory is
+// critical. Default 1: it copies them back to game memory and deletes them (a full wait for the card).
+// Out of line: RunGarbageCollector keeps its control flow.
+[[gnu::noinline]] static bool GcEvictsDirty(bool aggressive) {
+	static const bool allowed = [] {
+		const char* value = std::getenv("KYTY_GC_EVICT_DIRTY");
+		return value == nullptr || value[0] != '0';
+	}();
+	return aggressive && allowed;
+}
+
+// One line for each cleaner pass that copied card-written buffers back: how many, how big, how long.
+// Printed with KYTY_MEM_REPORT=1, or without it when the pass took 100 ms or more.
+[[gnu::noinline]] static void GcDownloadLog(size_t count, uint64_t bytes, uint64_t biggest, uint64_t used,
+                                            std::chrono::steady_clock::time_point start) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	const double      ms     =
+	    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if (!report && ms < 100.0) {
+		return;
+	}
+	std::printf("NHL27BUFGC: copied back n=%zu mb=%.1f biggest_mb=%.1f ms=%.1f used_mb=%llu\n", count,
+	            static_cast<double>(bytes) / 1048576.0, static_cast<double>(biggest) / 1048576.0, ms,
+	            static_cast<unsigned long long>(used >> 20u));
+}
+
 void NoteBufferCreated(uint64_t size) {
 	g_mem_buffers.fetch_add(1, std::memory_order_relaxed);
 	g_mem_bytes.fetch_add(size, std::memory_order_relaxed);
@@ -3887,13 +3913,15 @@ void BufferCache::RunGarbageCollector() {
 
 	std::vector<BufferId> dirty_buffers;
 	size_t                retire_count = 0;
+	const bool            evict_dirty  = GcEvictsDirty(aggressive);
+	const auto            gc_start     = std::chrono::steady_clock::now();
 	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
 		auto& buffer = m_slot_buffers[id];
 		EXIT_IF(buffer.is_deleted);
 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
 		                                           buffer.Size(), "garbage collection");
 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
-		if (dirty && !aggressive) {
+		if (dirty && !evict_dirty) {
 			return false;
 		}
 		if (dirty) {
@@ -3919,8 +3947,12 @@ void BufferCache::RunGarbageCollector() {
 	const auto completion_tick = m_scheduler.CurrentTick();
 	m_scheduler.Wait(completion_tick);
 	m_scheduler.WaitPriorityOperations(completion_tick);
+	uint64_t gc_bytes   = 0;
+	uint64_t gc_biggest = 0;
 	for (const auto id: dirty_buffers) {
 		auto& buffer = m_slot_buffers[id];
+		gc_bytes   += buffer.Size();
+		gc_biggest  = std::max<uint64_t>(gc_biggest, buffer.Size());
 		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
 		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
 		    m_gpu_modified_ranges.Intersects(buffer.CpuAddress(), buffer.Size())) {
@@ -3934,6 +3966,7 @@ void BufferCache::RunGarbageCollector() {
 		Unregister(id);
 		m_slot_buffers.erase(id);
 	}
+	GcDownloadLog(dirty_buffers.size(), gc_bytes, gc_biggest, m_total_used_memory, gc_start);
 }
 
 void BufferCache::ProcessFaultBuffer() {
