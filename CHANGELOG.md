@@ -6,7 +6,7 @@ Newest first. Download: [the release page](../../releases/latest).
 
 - ⚡ **Faster matches.** When the game reads data the graphics card has already finished, it no longer waits behind
   all the other card work. On our PC: about 20 % more frames per second in a match, a higher 1 % low, and almost no
-  short stops in replays and close-ups.
+  short stops in replays and intros.
 - 👥 **Friends panel (F3).** A slim panel on the right of the game: find players, friend requests, what your friends are
   doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the right under
   "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets no input.
