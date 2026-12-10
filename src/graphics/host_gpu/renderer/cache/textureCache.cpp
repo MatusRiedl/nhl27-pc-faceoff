@@ -847,11 +847,12 @@ static uint64_t EdgeHash(uint64_t address, uint64_t size) {
 		}
 	}
 	if (changed) {
-		// already = the image was going to be uploaded again anyway (a write to one of its watched pages).
+		// already = the image was going to be uploaded again anyway: a write to one of its watched pages, or
+		// the maybe-dirty hash (taken when the last page left the watch) will find the change.
 		// missed counts the other case: without this check the image would stay old.
 		static std::atomic<uint32_t> count {0};
 		static std::atomic<uint32_t> missed_count {0};
-		const bool     already = image.IsDefinitelyCpuDirty() || image.IsBufferModified();
+		const bool     already = image.IsDefinitelyCpuDirty() || image.IsBufferModified() || image.MaybeCpuHashChanged();
 		const uint32_t n       = count.fetch_add(1, std::memory_order_relaxed) + 1;
 		const uint32_t missed  = missed_count.fetch_add(already ? 0u : 1u, std::memory_order_relaxed) + (already ? 0u : 1u);
 		const uint32_t rank    = already ? n : missed;

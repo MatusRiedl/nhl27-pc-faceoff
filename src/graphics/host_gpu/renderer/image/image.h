@@ -130,6 +130,8 @@ public:
 			HeapChanged();
 		}
 	}
+	// The maybe-dirty hash will find a change when it is resolved (diagnostics only: it reads guest memory).
+	[[nodiscard]] bool MaybeCpuHashChanged() const { return m_maybe_cpu_dirty && HashGuestEdges() != m_maybe_cpu_hash; }
 	[[nodiscard]] bool ResolveMaybeCpuHash(uint64_t hash) {
 		if (!m_maybe_cpu_dirty || m_cpu_dirty) {
 			EXIT("image cannot resolve maybe-dirty hash\n");

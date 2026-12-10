@@ -453,6 +453,35 @@ bool PriorityEnabled() noexcept {
 
 } // namespace Vram
 
+// Diagnostic, always on: an allocation or a free of video memory that takes 20 ms or more gets a line (at most 400).
+// On a card that is nearly full, Windows may have to move other memory before it can give a new block.
+static void SlowMemoryCallLog(const char* what, std::chrono::steady_clock::time_point start, uint64_t bytes,
+                              uint32_t type) noexcept {
+	const std::chrono::duration<double, std::milli> wall = std::chrono::steady_clock::now() - start;
+	static std::atomic<uint32_t> lines {0};
+	if (wall.count() >= 20.0 && lines.fetch_add(1, std::memory_order_relaxed) < 400) {
+		std::printf("NHL27SLOWMEM: %s ms=%.1f mb=%.1f type=%u\n", what, wall.count(),
+		            static_cast<double>(bytes) / (1024.0 * 1024.0), type);
+		std::fflush(stdout);
+	}
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
+                                                          const VkAllocationCallbacks* callbacks,
+                                                          VkDeviceMemory* memory) {
+	const auto start  = std::chrono::steady_clock::now();
+	const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, info, callbacks, memory);
+	SlowMemoryCallLog("allocate", start, info->allocationSize, info->memoryTypeIndex);
+	return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL TimedFreeMemory(VkDevice device, VkDeviceMemory memory,
+                                                  const VkAllocationCallbacks* callbacks) {
+	const auto start = std::chrono::steady_clock::now();
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(device, memory, callbacks);
+	SlowMemoryCallLog("free", start, 0, 0);
+}
+
 bool GraphicContext::CreateAllocator() {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(instance == nullptr || physical_device == nullptr || device == nullptr ||
@@ -461,6 +490,9 @@ bool GraphicContext::CreateAllocator() {
 	VmaVulkanFunctions functions {};
 	functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 	functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	// The allocator takes the functions that are set here and looks up the rest itself.
+	functions.vkAllocateMemory = TimedAllocateMemory;
+	functions.vkFreeMemory     = TimedFreeMemory;
 
 	VmaAllocatorCreateInfo info {};
 	info.instance         = instance;

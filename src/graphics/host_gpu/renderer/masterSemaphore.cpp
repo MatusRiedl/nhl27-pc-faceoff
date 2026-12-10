@@ -13,9 +13,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -121,6 +123,40 @@ void MasterSemaphore::Refresh() {
 	            static_cast<unsigned long long>(graphics.GetDeviceMemoryUsage() >> 20u));
 }
 
+// KYTY_WAIT_SLICE_US=N (test switch, 0 = off = default): the wait for the card is a row of waits of N microseconds
+// each, in place of one wait with no time limit. It answers one question: when a wait for ONE small submission
+// takes 100-500 ms, is the card busy for that time, or does the wait return late? With slices, a late return is
+// at most one slice long. late = the slices that ended by time while the card had the tick already.
+// Out of line: MasterSemaphore::Wait keeps its control flow.
+[[gnu::noinline]] static vk::Result WaitForTick(const GraphicContext& graphics, const vk::SemaphoreWaitInfo& info,
+                                                vk::Semaphore semaphore, uint64_t tick) {
+	static const uint64_t slice_ns = [] {
+		const char* value = std::getenv("KYTY_WAIT_SLICE_US");
+		return value != nullptr ? std::strtoull(value, nullptr, 10) * 1000 : uint64_t {0};
+	}();
+	if (slice_ns == 0) {
+		return graphics.device.waitSemaphores(&info, UINT64_MAX);
+	}
+	const auto start  = std::chrono::steady_clock::now();
+	uint32_t   slices = 0;
+	uint32_t   late   = 0;
+	vk::Result result = vk::Result::eTimeout;
+	while ((result = graphics.device.waitSemaphores(&info, slice_ns)) == vk::Result::eTimeout) {
+		slices++;
+		uint64_t counter = 0;
+		if (graphics.device.getSemaphoreCounterValue(semaphore, &counter) == vk::Result::eSuccess && counter >= tick) {
+			late++;
+		}
+	}
+	static std::atomic<uint32_t> lines {0};
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if ((late != 0 || ms >= 50.0) && lines.fetch_add(1, std::memory_order_relaxed) < 400) {
+		std::printf("NHL27WAITSLICE: ms=%.1f slices=%u late=%u tick=%llu\n", ms, slices, late,
+		            static_cast<unsigned long long>(tick));
+	}
+	return result;
+}
+
 void MasterSemaphore::Wait(uint64_t tick) {
 	if (IsFree(tick)) {
 		return;
@@ -153,7 +189,7 @@ void MasterSemaphore::Wait(uint64_t tick) {
 	                                         Common::DebugCounters::Counter::GpuWaitNs);
 	const auto long_known = KnownGpuTick();
 	const auto long_start = std::chrono::steady_clock::now();
-	const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
+	const auto result = WaitForTick(m_graphics, wait_info, m_semaphore, tick);
 	LongWaitLog(tick, long_known, long_start, m_graphics, on_gpu_thread);
 	Common::Timeline::Mark("host-done", tick);
 	// Diagnostic (not a fix): the third-party menu crash aborted here with no
