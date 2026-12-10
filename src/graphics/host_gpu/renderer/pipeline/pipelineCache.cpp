@@ -1948,6 +1948,8 @@ struct PipelineCache::ProgramCache {
 		std::vector<uint32_t>                                       code;
 		std::vector<uint32_t>                                       back_code;
 		bool                                                        stored = false;
+		// A program of the shader record (QueueReplay): its guest reads come from the record.
+		const PipelineRecord::Program*                              replay = nullptr;
 	};
 	// Common::Thread::CompileWorkerCount gives the number of workers (6 up to 8 cores).
 
@@ -2138,6 +2140,16 @@ struct PipelineCache::ProgramCache {
 				if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 					runtime.workgroup_counts = input_info.workgroup_counts;
 				}
+				if (job.replay != nullptr) {
+					// As Get reads with `replaying` set.
+					runtime.read_memory                = ReplayRawWords;
+					runtime.read_specialization_memory = ReplayCleanWords;
+					runtime.userdata       = const_cast<PipelineRecord::Program*>(job.replay);
+					runtime.allow_compiled = false;
+					if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+						runtime.indirect_args_address = input_info.indirect_args_address;
+					}
+				}
 				if (!ShaderRecompiler::IR::MaterializeResources(*plan, runtime, resources,
 				                                                *specialization)) {
 					specialization.reset();
@@ -2283,6 +2295,41 @@ struct PipelineCache::ProgramCache {
 		std::memcpy(info.get(), bytes.data(), sizeof(InputInfo));
 		info->stage = {};
 		return info;
+	}
+
+	// Start-up: queues a program of the shader record (the warm-up) to the workers, as LoadStore
+	// queues the stored programs. The key is the one Get builds for the same record, so the
+	// warm-up's Get finds the program compiled. It is not stored (Get does not store a replay).
+	template <typename InputInfo>
+	void QueueReplay(const PipelineRecord::Program& source, ShaderType stage, const ShaderParams& params,
+	                 const InputInfo& input_info) {
+		auto job                 = std::make_unique<CompileJob>();
+		job->key.stage           = stage;
+		job->key.hash            = params.hash;
+		job->key.user_data_count = params.user_data_count;
+		job->key.code_size       = static_cast<uint32_t>(params.code.size());
+		BuildStageStaticKey(input_info, job->key.static_state);
+		job->stage            = stage;
+		job->params           = params;
+		job->push_data_cursor = source.push_data_cursor;
+		job->replay           = &source;
+		job->stored           = true;
+		if constexpr (std::is_same_v<InputInfo, ShaderVertexInputInfo>) {
+			job->vertex        = std::make_unique<ShaderVertexInputInfo>(input_info);
+			job->vertex->stage = {};
+		} else if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+			job->compute        = std::make_unique<ShaderComputeInputInfo>(input_info);
+			job->compute->stage = {};
+		} else {
+			job->pixel        = std::make_unique<ShaderPixelInputInfo>(input_info);
+			job->pixel->stage = {};
+		}
+		LockPrograms();
+		in_flight[job->key]++;
+		UnlockPrograms();
+		const auto& key = job->key;
+		stored_pending.fetch_add(1, std::memory_order_relaxed);
+		queue.Push(key, std::move(job), CompileClass::Stored);
 	}
 
 	// Queues the programs of earlier sessions to the workers (before any draw runs).
@@ -2519,6 +2566,11 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 			            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(m_pipeline_wait_budget).count()));
 			std::fflush(stdout);
 		}
+	}
+	// After StartWorkers: the workers translate the record's programs (ProgramCache::QueueReplay).
+	if (m_warm_records != nullptr) {
+		WarmUp(*m_warm_records);
+		m_warm_records.reset();
 	}
 	PrebuildPipelines(stored_pipelines);
 	if (m_async_graphics) {
@@ -2785,14 +2837,15 @@ void PipelineCache::InitializeShaderRecord() {
 		return;
 	}
 	const auto path = std::filesystem::path("_PipelineCache") / (title_id + ".shaders");
-	PipelineRecord::Records records;
-	m_record = std::make_unique<PipelineRecord::RecordFile>();
+	// Replayed by WarmUp once the compile workers run.
+	m_warm_records = std::make_unique<PipelineRecord::Records>();
+	auto& records  = *m_warm_records;
+	m_record       = std::make_unique<PipelineRecord::RecordFile>();
 	if (!m_record->Open(path, records)) {
 		PipelineCacheLog("Shader warm-up: cannot write {}; new shaders are not recorded",
 		                 Common::PathToString(path));
 	}
 	m_program_cache->record = m_record.get();
-	WarmUp(records);
 }
 
 
@@ -2816,11 +2869,11 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     // Shared ProgramCache/compiler state is serialized; do not race translation or insertion.
     std::vector<ShaderProgram> handles(records.programs.size());
     std::vector<ShaderRecompiler::IR::ResourceSnapshot> snapshots(records.programs.size());
-    for (size_t index = 0; index < records.programs.size(); ++index) {
-        auto& source = records.programs[index];
-        if (source.user_data.size() > ShaderParams{}.user_data.size()) continue;
+    // What a record needs before it is compiled; false: the record is not used.
+    const auto prepare = [this](auto& source, ShaderParams& params) {
+        if (source.user_data.size() > ShaderParams{}.user_data.size()) return false;
         if (source.stage == ShaderType::Vertex && source.vertex.native_draw.Enabled() &&
-            !m_graphics.native_draw_parameters_enabled) continue;
+            !m_graphics.native_draw_parameters_enabled) return false;
         if (source.stage == ShaderType::Pixel) {
             const char* quad = std::getenv("KYTY_PIXEL_QUAD_CORRECT");
             source.pixel.pixel_quad_correct = m_graphics.pixel_quad_supported &&
@@ -2831,11 +2884,48 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
             source.compute.lds_storage = source.compute.lds_size_dwords * 4u >
                 m_graphics.GetPhysicalDeviceProperties().limits.maxComputeSharedMemorySize;
         }
-        ShaderParams params;
         params.code = source.code; params.back_code = source.back_code;
         params.base = source.shader_base; params.hash = source.hash;
         params.user_data_count = static_cast<uint32_t>(source.user_data.size());
         std::copy(source.user_data.begin(), source.user_data.end(), params.user_data.begin());
+        return true;
+    };
+    // The compile workers translate the record's programs first, as they do the stored programs;
+    // the loop below then finds them compiled. This thread alone took about 12 s for 1850
+    // programs at every start (2026-12-10). KYTY_WARMUP_WORKERS=0: this thread translates them.
+    const char* worker_flag = std::getenv("KYTY_WARMUP_WORKERS");
+    size_t queued = 0;
+    if (worker_flag == nullptr || worker_flag[0] != '0') {
+        for (auto& source: records.programs) {
+            ShaderParams params;
+            if (!prepare(source, params)) continue;
+            switch (source.stage) {
+                case ShaderType::Vertex:
+                    m_program_cache->QueueReplay(source, source.vertex.logical_stage, params, source.vertex); break;
+                case ShaderType::Pixel:
+                    m_program_cache->QueueReplay(source, ShaderType::Pixel, params, source.pixel); break;
+                case ShaderType::Compute:
+                    m_program_cache->QueueReplay(source, ShaderType::Compute, params, source.compute); break;
+                default: continue;
+            }
+            ++queued;
+        }
+    }
+    // The workers (they started with the stored programs) are idle before this thread uses the
+    // program cache; it also holds the program lock, as the execution thread does around Get.
+    const bool workers_idle = m_program_cache->WaitIdle(std::chrono::minutes(2));
+    const auto workers_done = std::chrono::steady_clock::now();
+    const auto permutation_count = [this] {
+        size_t count = 0;
+        for (const auto& [key, entry]: m_program_cache->programs) count += entry.permutations.size();
+        return count;
+    };
+    m_program_cache->LockPrograms();
+    const size_t compiled_before = permutation_count();
+    for (size_t index = 0; index < records.programs.size(); ++index) {
+        auto& source = records.programs[index];
+        ShaderParams params;
+        if (!prepare(source, params)) continue;
         auto cursor = source.push_data_cursor;
         m_program_cache->replaying = &source;
         switch (source.stage) {
@@ -2858,6 +2948,7 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         }
         if (handles[index]) m_program_cache->ordinals[handles[index].id] = static_cast<uint32_t>(index);
     }
+    const size_t compiled_here = permutation_count() - compiled_before;
     const auto translated = std::chrono::steady_clock::now();
     // Replay records omit runtime pointers. Rebind both parts of the stage after
     // all permutations have been inserted, since insertion can move their programs.
@@ -2910,6 +3001,7 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         record.compute.lds_storage = records.programs[record.program].compute.lds_storage;
         compute_jobs.push_back({&record, program, std::make_unique<Pipeline>()});
     }
+    m_program_cache->UnlockPrograms();
     const size_t job_count = graphics_jobs.size() + compute_jobs.size();
     const uint32_t warm_threads = StartupPipelineThreads(job_count);
     {
@@ -2949,8 +3041,11 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         graphics_count, compute_count,
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
     // Where a slow first start goes (78.5 s on a player's PC after a driver update, 2026-12-09).
-    PipelineCacheLog("Shader warm-up split: programs {:.1f}s, pipelines {:.1f}s, cache write {:.1f}s, driver cache {}, {} threads",
+    PipelineCacheLog("Shader warm-up split: programs {:.1f}s ({:.1f}s on the workers{}, {} queued, {} compiled here), "
+                     "pipelines {:.1f}s, cache write {:.1f}s, driver cache {}, {} threads",
         std::chrono::duration<double>(translated - start).count(),
+        std::chrono::duration<double>(workers_done - start).count(), workers_idle ? "" : ", not idle",
+        queued, compiled_here,
         std::chrono::duration<double>(built - translated).count(),
         std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
         m_driver_cache_cold ? "cold" : "warm", warm_threads);

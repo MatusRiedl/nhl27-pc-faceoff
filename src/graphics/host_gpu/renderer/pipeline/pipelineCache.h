@@ -403,6 +403,8 @@ private:
 
 	void InitializeDriverCache();
 	std::unique_ptr<PipelineRecord::RecordFile> m_record;
+	// The shader record read at start-up; WarmUp replays it and frees it.
+	std::unique_ptr<PipelineRecord::Records>    m_warm_records;
 	void InitializeShaderRecord();
 	void WarmUp(PipelineRecord::Records& records);
 	void RecordGraphicsPipeline(const GraphicsPipelineKey& key,
