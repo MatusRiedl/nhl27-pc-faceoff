@@ -134,18 +134,27 @@ std::atomic<uint64_t> g_mem_retries {0};
 }
 
 // One line for each cleaner pass that copied card-written buffers back: how many, how big, how long.
-// Printed with KYTY_MEM_REPORT=1, or without it when the pass took 100 ms or more.
+// scan = the copy commands, card = the wait for the card, publish = the wait for the copies to reach
+// game memory. Printed with KYTY_MEM_REPORT=1, or without it when the pass took 100 ms or more.
+struct GcPassTimes {
+	std::chrono::steady_clock::time_point start, scanned, card_done, published;
+};
+
 [[gnu::noinline]] static void GcDownloadLog(size_t count, uint64_t bytes, uint64_t biggest, uint64_t used,
-                                            std::chrono::steady_clock::time_point start) {
+                                            const GcPassTimes& times) {
 	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
-	const double      ms     =
-	    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	const auto        span   = [](auto from, auto to) {
+		return std::chrono::duration<double, std::milli>(to - from).count();
+	};
+	const double ms = span(times.start, std::chrono::steady_clock::now());
 	if (!report && ms < 100.0) {
 		return;
 	}
-	std::printf("NHL27BUFGC: copied back n=%zu mb=%.1f biggest_mb=%.1f ms=%.1f used_mb=%llu\n", count,
-	            static_cast<double>(bytes) / 1048576.0, static_cast<double>(biggest) / 1048576.0, ms,
-	            static_cast<unsigned long long>(used >> 20u));
+	std::printf("NHL27BUFGC: copied back n=%zu mb=%.1f biggest_mb=%.1f ms=%.1f used_mb=%llu scan=%.1f card=%.1f "
+	            "publish=%.1f\n",
+	            count, static_cast<double>(bytes) / 1048576.0, static_cast<double>(biggest) / 1048576.0, ms,
+	            static_cast<unsigned long long>(used >> 20u), span(times.start, times.scanned),
+	            span(times.scanned, times.card_done), span(times.card_done, times.published));
 }
 
 void NoteBufferCreated(uint64_t size) {
@@ -3914,7 +3923,8 @@ void BufferCache::RunGarbageCollector() {
 	std::vector<BufferId> dirty_buffers;
 	size_t                retire_count = 0;
 	const bool            evict_dirty  = GcEvictsDirty(aggressive);
-	const auto            gc_start     = std::chrono::steady_clock::now();
+	GcPassTimes           gc_times;
+	gc_times.start = std::chrono::steady_clock::now();
 	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
 		auto& buffer = m_slot_buffers[id];
 		EXIT_IF(buffer.is_deleted);
@@ -3944,9 +3954,12 @@ void BufferCache::RunGarbageCollector() {
 	}
 
 	// Publish all queued downloads before releasing their tracked pages and owners.
+	gc_times.scanned           = std::chrono::steady_clock::now();
 	const auto completion_tick = m_scheduler.CurrentTick();
 	m_scheduler.Wait(completion_tick);
+	gc_times.card_done = std::chrono::steady_clock::now();
 	m_scheduler.WaitPriorityOperations(completion_tick);
+	gc_times.published = std::chrono::steady_clock::now();
 	uint64_t gc_bytes   = 0;
 	uint64_t gc_biggest = 0;
 	for (const auto id: dirty_buffers) {
@@ -3966,7 +3979,7 @@ void BufferCache::RunGarbageCollector() {
 		Unregister(id);
 		m_slot_buffers.erase(id);
 	}
-	GcDownloadLog(dirty_buffers.size(), gc_bytes, gc_biggest, m_total_used_memory, gc_start);
+	GcDownloadLog(dirty_buffers.size(), gc_bytes, gc_biggest, m_total_used_memory, gc_times);
 }
 
 void BufferCache::ProcessFaultBuffer() {

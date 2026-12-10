@@ -105,6 +105,22 @@ void MasterSemaphore::Refresh() {
 	}
 }
 
+// One line for each wait for the card of 100 ms or more. behind = how many submissions the card still had
+// to finish when the wait began (about 33 submissions are one frame): a small number with a long wait
+// means the card or the operating system stood still, a big number means the emulator ran far ahead.
+// Out of line: MasterSemaphore::Wait keeps its control flow.
+[[gnu::noinline]] static void LongWaitLog(uint64_t tick, uint64_t known, std::chrono::steady_clock::time_point start,
+                                          const GraphicContext& graphics, bool gpu_thread) {
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if (ms < 100.0) {
+		return;
+	}
+	std::printf("NHL27LONGWAIT: ms=%.1f tick=%llu behind=%llu thread=%s used_mb=%llu\n", ms,
+	            static_cast<unsigned long long>(tick), static_cast<unsigned long long>(tick - std::min(tick, known)),
+	            gpu_thread ? "draw" : "other",
+	            static_cast<unsigned long long>(graphics.GetDeviceMemoryUsage() >> 20u));
+}
+
 void MasterSemaphore::Wait(uint64_t tick) {
 	if (IsFree(tick)) {
 		return;
@@ -135,7 +151,10 @@ void MasterSemaphore::Wait(uint64_t tick) {
 	Common::Timeline::MarkStack();
 	Common::DebugCounters::ScopedTimer timer(Common::DebugCounters::Counter::GpuWaits,
 	                                         Common::DebugCounters::Counter::GpuWaitNs);
+	const auto long_known = KnownGpuTick();
+	const auto long_start = std::chrono::steady_clock::now();
 	const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
+	LongWaitLog(tick, long_known, long_start, m_graphics, on_gpu_thread);
 	Common::Timeline::Mark("host-done", tick);
 	// Diagnostic (not a fix): the third-party menu crash aborted here with no
 	// result recorded, so a device-lost, a timeout and any other failure all
