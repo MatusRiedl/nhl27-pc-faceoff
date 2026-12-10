@@ -17,6 +17,9 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <magic_enum.hpp>
 #include <vector>
@@ -170,6 +173,60 @@ private:
 };
 
 static Audio* g_audio = nullptr;
+
+// Faceoff's "Game volume": KYTY_AUDIO_GAIN is a percentage (25..400); unset or 100 = unchanged.
+// It applies to the main output (not the controller speaker or vibration ports).
+static float MasterGain() {
+	static const float gain = [] {
+		const char* value = std::getenv("KYTY_AUDIO_GAIN");
+		if (value == nullptr || value[0] == 0) {
+			return 1.0f;
+		}
+		const float percent = static_cast<float>(std::clamp(std::atoi(value), 25, 400));
+		std::printf("NHL27AUDIO: game volume %.0f %%\n", percent);
+		std::fflush(stdout);
+		return percent / 100.0f;
+	}();
+	return gain;
+}
+
+// KYTY_AUDIO_LEVEL_LOG=1: the highest sample level the game sent to the main output, as a
+// fraction of full scale, about every 10 s (before the game volume is applied).
+static void LogOutputLevel(const void* data, uint32_t samples, bool is_float) {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_AUDIO_LEVEL_LOG");
+		return value != nullptr && value[0] == '1';
+	}();
+	if (!enabled || data == nullptr) {
+		return;
+	}
+	static std::atomic<float>    peak {0.0f};
+	static std::atomic<uint64_t> total {0};
+	static std::atomic<uint64_t> next {48000ull * 2 * 10};
+	float                        level = 0.0f;
+	if (is_float) {
+		const auto* source = static_cast<const float*>(data);
+		for (uint32_t i = 0; i < samples; i++) {
+			level = std::max(level, std::abs(source[i]));
+		}
+	} else {
+		const auto* source = static_cast<const int16_t*>(data);
+		for (uint32_t i = 0; i < samples; i++) {
+			level = std::max(level, std::abs(static_cast<float>(source[i])) / 32768.0f);
+		}
+	}
+	float seen = peak.load(std::memory_order_relaxed);
+	while (level > seen && !peak.compare_exchange_weak(seen, level, std::memory_order_relaxed)) {
+	}
+	const uint64_t count = total.fetch_add(samples, std::memory_order_relaxed) + samples;
+	uint64_t       due   = next.load(std::memory_order_relaxed);
+	if (count >= due && next.compare_exchange_strong(due, count + 48000ull * 2 * 10, std::memory_order_relaxed)) {
+		const float top = peak.exchange(0.0f, std::memory_order_relaxed);
+		std::printf("NHL27AUDIO: level peak=%.3f (%.1f dB)\n", top,
+		            top > 0.0f ? 20.0f * std::log10(top) : -120.0f);
+		std::fflush(stdout);
+	}
+}
 
 namespace AudioInternal {
 
@@ -353,6 +410,13 @@ const void* Audio::PrepareOutputBuffer(const PortOut& port, const void* data,
 				for (uint32_t ch = 0; ch < 4; ch++) {
 					dst[frame * output_channels + HEIGHT_DST[ch]] +=
 					    static_cast<float>(src[frame * channels + 8 + ch] * scales[8 + ch]);
+				}
+			}
+			if (gain > 1.0f) {
+				// The game volume is above 100 %: keep the samples in the float range.
+				for (uint32_t ch = 0; ch < output_channels; ch++) {
+					auto& sample = dst[frame * output_channels + ch];
+					sample       = std::clamp(sample, -1.0f, 1.0f);
 				}
 			}
 		}
@@ -564,7 +628,11 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 		        ? Controller::GetSettingScale(Controller::Setting::SpeakerVolume)
 		    : port.type == AUDIO_OUT_PORT_TYPE_VIBRATION
 		        ? Controller::GetSettingScale(Controller::Setting::VibrationIntensity)
-		        : 1.0f;
+		        : MasterGain();
+		if (port.type != AUDIO_OUT_PORT_TYPE_PADSPK && port.type != AUDIO_OUT_PORT_TYPE_VIBRATION) {
+			LogOutputLevel(params[i].data, port.samples_num * static_cast<uint32_t>(port.channels_num),
+			               FormatIsFloat(port.format));
+		}
 
 		uint64_t controller_queued_us = 0;
 		bool controller_uses_bluetooth = false;
