@@ -259,9 +259,104 @@ public:
 		return true;
 	}
 
+	// The merge of TryMergeBacking for one mapped piece. The rule is one compare-exchange for each
+	// aligned dword and for each single byte at the unaligned ends. That loop alone needed 49 million
+	// locked operations for a 196 MB buffer: 235 ms of the cleaner's copy-back at each replay start.
+	// The same result with less work:
+	// - where the GPU's bytes equal the snapshot there is nothing to write, whatever the CPU stored;
+	// - an aligned qword goes with one compare-exchange. When that fails (the CPU stored into one of
+	//   its bytes), its two dwords are tried one by one, so only the dword with the store keeps the
+	//   CPU's bytes.
+	[[gnu::noinline]] static void MergeBackingBytes(uint8_t* backing, const uint8_t* source, const uint8_t* old,
+	                                                size_t bytes) {
+		const auto byte_at = [&](size_t at) {
+			uint8_t seen = old[at];
+			if (seen != source[at]) {
+				std::atomic_ref<uint8_t>(backing[at]).compare_exchange_strong(seen, source[at]);
+			}
+		};
+		const auto dword_at = [&](size_t at) {
+			uint32_t want = 0;
+			uint32_t seen = 0;
+			std::memcpy(&want, source + at, 4);
+			std::memcpy(&seen, old + at, 4);
+			if (want != seen) {
+				std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(backing + at)).compare_exchange_strong(seen, want);
+			}
+		};
+		const auto qword_at = [&](size_t at) {
+			uint64_t want = 0;
+			uint64_t seen = 0;
+			std::memcpy(&want, source + at, 8);
+			std::memcpy(&seen, old + at, 8);
+			if (want != seen &&
+			    !std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(backing + at)).compare_exchange_strong(seen, want)) {
+				dword_at(at);
+				dword_at(at + 4);
+			}
+		};
+		size_t i = 0;
+		while (i < bytes && (reinterpret_cast<uintptr_t>(backing + i) & 3u) != 0) {
+			byte_at(i++);
+		}
+		if (bytes - i >= 4 && (reinterpret_cast<uintptr_t>(backing + i) & 7u) != 0) {
+			dword_at(i);
+			i += 4;
+		}
+		for (; bytes - i >= 64; i += 64) {
+			if (std::memcmp(source + i, old + i, 64) != 0) {
+				for (size_t part = 0; part < 64; part += 8) {
+					qword_at(i + part);
+				}
+			}
+		}
+		for (; bytes - i >= 8; i += 8) {
+			qword_at(i);
+		}
+		if (bytes - i >= 4) {
+			dword_at(i);
+			i += 4;
+		}
+		while (i < bytes) {
+			byte_at(i++);
+		}
+	}
+
+	// A merge of 32 MiB or more (the cleaner's copy-back of a replay buffer) runs on up to 4 threads.
+	// The pieces are cut at qword addresses, so no dword is shared and the result is the same.
+	// KYTY_MERGE_THREADS=1 (test switch): one thread.
+	[[gnu::noinline]] static void MergeBackingPieces(uint8_t* backing, const uint8_t* source, const uint8_t* old,
+	                                                 size_t bytes) {
+		static const size_t threads = [] {
+			const char*  value = std::getenv("KYTY_MERGE_THREADS");
+			const size_t want  = value != nullptr ? std::strtoull(value, nullptr, 10) : 4;
+			const size_t cores = std::max<size_t>(std::thread::hardware_concurrency(), 1);
+			return std::clamp<size_t>(want, 1, std::min<size_t>(cores, 8));
+		}();
+		const size_t head  = (8 - (reinterpret_cast<uintptr_t>(backing) & 7u)) & 7u;
+		const size_t piece = ((bytes - head) / threads) & ~size_t {63};
+		if (threads < 2 || piece == 0) {
+			MergeBackingBytes(backing, source, old, bytes);
+			return;
+		}
+		std::vector<std::thread> workers;
+		workers.reserve(threads - 1);
+		size_t at = 0;
+		for (size_t index = 0; index + 1 < threads; index++) {
+			const size_t part = piece + (index == 0 ? head : 0);
+			workers.emplace_back(MergeBackingBytes, backing + at, source + at, old + at, part);
+			at += part;
+		}
+		MergeBackingBytes(backing + at, source + at, old + at, bytes - at);
+		for (auto& worker: workers) {
+			worker.join();
+		}
+	}
+
 	// Writes each byte of `data` whose backing byte still equals `expected` (aligned dwords with one
 	// compare-exchange each, so a concurrent CPU store into the dword wins; single bytes at unaligned
 	// ends with one compare-exchange each, so a CPU store between the check and the write wins too).
+	// MergeBackingBytes gives this result with fewer locked operations.
 	bool TryMergeBacking(uint64_t vaddr, const void* data, const void* expected, uint64_t size) {
 		if (data == nullptr || expected == nullptr) {
 			return false;
@@ -269,21 +364,10 @@ public:
 		const auto* source = static_cast<const uint8_t*>(data);
 		const auto* old    = static_cast<const uint8_t*>(expected);
 		return TryTransferBacking(vaddr, size, [source, old](uint8_t* backing, uint64_t data_offset, size_t bytes) {
-			for (size_t i = 0; i < bytes;) {
-				const auto at = data_offset + i;
-				if ((reinterpret_cast<uintptr_t>(backing + i) & 3u) == 0 && bytes - i >= 4) {
-					uint32_t want = 0;
-					uint32_t seen = 0;
-					std::memcpy(&want, source + at, 4);
-					std::memcpy(&seen, old + at, 4);
-					std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(backing + i))
-					    .compare_exchange_strong(seen, want);
-					i += 4;
-				} else {
-					uint8_t seen = old[at];
-					std::atomic_ref<uint8_t>(backing[i]).compare_exchange_strong(seen, source[at]);
-					++i;
-				}
+			if (bytes >= (size_t {32} << 20u)) {
+				MergeBackingPieces(backing, source + data_offset, old + data_offset, bytes);
+			} else {
+				MergeBackingBytes(backing, source + data_offset, old + data_offset, bytes);
 			}
 		});
 	}

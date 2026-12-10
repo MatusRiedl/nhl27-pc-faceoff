@@ -1341,6 +1341,16 @@ static void MergeBackedPages(uint64_t address, const uint8_t* gpu, const uint8_t
 	}
 }
 
+// NHL27ASYNCKEEP is diagnostics: it reads the published range once more and compares it with the
+// snapshot. At most 64 lines are printed, so the work stops there too. It also stays off for big
+// copies: for the cleaner's copy-back of a 196 MB buffer it was a second 196 MB read and compare
+// inside the publish, while the draw thread waited for that publish.
+static std::atomic<uint32_t> g_async_keep_reported {0};
+
+[[gnu::noinline]] static bool AsyncKeepCheckWanted(uint64_t size) {
+	return size <= (uint64_t {4} << 20u) && g_async_keep_reported.load(std::memory_order_relaxed) < 64;
+}
+
 template <bool async, bool merge>
 bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
 	static_assert(async || !merge);
@@ -1485,7 +1495,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			if constexpr (!merge) {
 				// Diagnostics: a pending guest read whose bytes changed before their publish (the old
 				// publish wrote the GPU's bytes over them).
-				if (!snapshot.empty()) {
+				if (!snapshot.empty() && AsyncKeepCheckWanted(copy.size)) {
 					std::vector<uint8_t> now(copy.size);
 					if (Libs::LibKernel::Memory::TryReadBacking(buffer_address + copy.srcOffset, now.data(), copy.size) &&
 					    std::memcmp(now.data(), snapshot.data() + at, copy.size) != 0) {
@@ -1493,8 +1503,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 						for (uint64_t i = 0; i < copy.size; i++) {
 							changed += now[i] != snapshot[at + i] ? 1u : 0u;
 						}
-						static std::atomic<uint32_t> reported {0};
-						if (reported.fetch_add(1, std::memory_order_relaxed) < 64) {
+						if (g_async_keep_reported.fetch_add(1, std::memory_order_relaxed) < 64) {
 							std::printf("NHL27ASYNCKEEP: guest read download 0x%016llx+0x%llx: %llu bytes changed while "
 							            "pending, kept\n",
 							            static_cast<unsigned long long>(buffer_address + copy.srcOffset),

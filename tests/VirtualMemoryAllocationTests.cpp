@@ -881,6 +881,189 @@ void TestMergeBackingKeepsCpuBytes() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+// The rule of the merge, as plain code on private memory: one decision for each aligned dword, one for
+// each single byte at the unaligned ends. `at` is the address the bytes would have in the mapping.
+static void MergeByDwordRule(uint8_t* bytes, uintptr_t at, const uint8_t* gpu, const uint8_t* before, size_t size) {
+	for (size_t i = 0; i < size;) {
+		if (((at + i) & 3u) == 0 && size - i >= 4) {
+			if (std::memcmp(bytes + i, before + i, 4) == 0) {
+				std::memcpy(bytes + i, gpu + i, 4);
+			}
+			i += 4;
+		} else {
+			if (bytes[i] == before[i]) {
+				bytes[i] = gpu[i];
+			}
+			++i;
+		}
+	}
+}
+
+// TryMergeBacking takes qwords and skips runs where the GPU's bytes equal the snapshot. The result
+// must stay the dword rule for every start, size and CPU store.
+void TestMergeBackingMatchesDwordRule() {
+	const char*      test = "MergeBackingMatchesDwordRule";
+	constexpr size_t Map  = 4 * SceKernelPageSize;
+	void*            address = nullptr;
+	CheckOk(test, Libs::LibKernel::Memory::KernelMapNamedFlexibleMemory(&address, Map, SceKernelProtCpuRw, 0, "merge_rule"),
+	        "KernelMapNamedFlexibleMemory");
+	const auto base = reinterpret_cast<uint64_t>(address);
+	auto*      view = reinterpret_cast<uint8_t*>(address);
+	uint64_t   seed = 0x9e3779b97f4a7c15ull;
+	const auto next = [&seed] {
+		seed ^= seed << 13u;
+		seed ^= seed >> 7u;
+		seed ^= seed << 17u;
+		return seed;
+	};
+	bool same = true;
+	for (int round = 0; round < 4000 && same; round++) {
+		const size_t start = next() % 72;
+		const size_t size  = 1 + next() % (round < 3000 ? 700 : Map - 72 - 1);
+		std::vector<uint8_t> before(size), gpu(size);
+		for (size_t i = 0; i < size; i++) {
+			before[i] = static_cast<uint8_t>(next());
+			gpu[i]    = static_cast<uint8_t>(next());
+		}
+		// Runs where the GPU wrote what was there already: 0 to 3 of them, 1 to 200 bytes.
+		for (uint64_t runs = next() % 4; runs > 0; runs--) {
+			const size_t from = next() % size;
+			const size_t run  = std::min<size_t>(1 + next() % 200, size - from);
+			std::memcpy(gpu.data() + from, before.data() + from, run);
+		}
+		std::memcpy(view + start, before.data(), size);
+		// The CPU stores while the download is pending: 0 to 7 single bytes.
+		for (uint64_t stores = next() % 8; stores > 0; stores--) {
+			view[start + next() % size] ^= static_cast<uint8_t>(1 + next() % 255);
+		}
+		std::vector<uint8_t> want(view + start, view + start + size);
+		MergeByDwordRule(want.data(), reinterpret_cast<uintptr_t>(view + start), gpu.data(), before.data(), size);
+		same = Libs::LibKernel::Memory::TryMergeBacking(base + start, gpu.data(), before.data(), size) &&
+		       std::memcmp(view + start, want.data(), size) == 0;
+		if (!same) {
+			std::printf("[host]    %s: round %d start %zu size %zu differs from the dword rule\n", test, round, start, size);
+		}
+	}
+	Check(test, same, "the merge differs from the dword rule");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, Map), "KernelMunmap");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// The same check for a merge big enough to run on several threads (32 MiB or more).
+void TestMergeBackingBigMatchesDwordRule() {
+	const char*      test = "MergeBackingBigMatchesDwordRule";
+	constexpr size_t Map  = size_t {40} << 20u;
+	void*            address = nullptr;
+	if (Libs::LibKernel::Memory::KernelMapNamedFlexibleMemory(&address, Map, SceKernelProtCpuRw, 0, "merge_big") != 0) {
+		std::printf("[host]    %-48s skipped (no 40 MiB of flexible memory)\n", test);
+		return;
+	}
+	const auto base = reinterpret_cast<uint64_t>(address);
+	auto*      view = reinterpret_cast<uint8_t*>(address);
+	uint64_t   seed = 0xd1b54a32d192ed03ull;
+	const auto next = [&seed] {
+		seed ^= seed << 13u;
+		seed ^= seed >> 7u;
+		seed ^= seed << 17u;
+		return seed;
+	};
+	bool same = true;
+	for (const size_t start: {size_t {0}, size_t {1}, size_t {6}, size_t {61}}) {
+		const size_t         size = Map - 4096 - (next() % 97);
+		std::vector<uint8_t> before(size), gpu(size);
+		for (size_t i = 0; i + 8 <= size; i += 8) {
+			const uint64_t a = next();
+			const uint64_t b = next();
+			std::memcpy(before.data() + i, &a, 8);
+			std::memcpy(gpu.data() + i, &b, 8);
+		}
+		for (int runs = 0; runs < 4000; runs++) {
+			const size_t from = next() % size;
+			const size_t run  = std::min<size_t>(1 + next() % 5000, size - from);
+			std::memcpy(gpu.data() + from, before.data() + from, run);
+		}
+		std::memcpy(view + start, before.data(), size);
+		for (int stores = 0; stores < 20000; stores++) {
+			view[start + next() % size] ^= static_cast<uint8_t>(1 + next() % 255);
+		}
+		std::vector<uint8_t> want(view + start, view + start + size);
+		MergeByDwordRule(want.data(), reinterpret_cast<uintptr_t>(view + start), gpu.data(), before.data(), size);
+		const bool ok = Libs::LibKernel::Memory::TryMergeBacking(base + start, gpu.data(), before.data(), size) &&
+		                std::memcmp(view + start, want.data(), size) == 0;
+		if (!ok) {
+			std::printf("[host]    %s: start %zu size %zu differs from the dword rule\n", test, start, size);
+		}
+		same = same && ok;
+	}
+	Check(test, same, "the big merge differs from the dword rule");
+	CheckOk(test, Libs::LibKernel::Memory::KernelMunmap(base, Map), "KernelMunmap");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
+// --merge-bench: the time of one cleaner copy-back of a big card-written buffer, part by part.
+int RunMergeBench() {
+	const char* test = "MergeBench";
+	size_t      size = size_t {196} << 20u;
+	void*       address = nullptr;
+	while (size >= (size_t {16} << 20u) &&
+	       Libs::LibKernel::Memory::KernelMapNamedFlexibleMemory(&address, size, SceKernelProtCpuRw, 0, "merge_bench") != 0) {
+		address = nullptr;
+		size   /= 2;
+	}
+	if (address == nullptr) {
+		std::printf("[host]    %s: no flexible memory for the bench\n", test);
+		return 1;
+	}
+	const auto base = reinterpret_cast<uint64_t>(address);
+	auto*      view = reinterpret_cast<uint8_t*>(address);
+	const auto ms   = [](auto from) {
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+	};
+	std::vector<uint8_t> gpu(size);
+	for (size_t i = 0; i < size; i++) {
+		gpu[i]  = static_cast<uint8_t>(i * 7 + (i >> 9u) + 1);
+		view[i] = static_cast<uint8_t>(i * 3 + (i >> 11u));
+	}
+	std::printf("[host]    %s: %zu MB\n", test, size >> 20u);
+	for (int round = 0; round < 3; round++) {
+		auto                 t = std::chrono::steady_clock::now();
+		std::vector<uint8_t> snapshot(size);
+		const double         alloc_ms = ms(t);
+		t                             = std::chrono::steady_clock::now();
+		const bool read_ok            = Libs::LibKernel::Memory::TryReadBacking(base, snapshot.data(), size);
+		const double read_ms          = ms(t);
+		// The first version of the loop, on the mapping itself.
+		t = std::chrono::steady_clock::now();
+		for (size_t i = 0; i < size; i += 4) {
+			uint32_t want = 0;
+			uint32_t seen = 0;
+			std::memcpy(&want, gpu.data() + i, 4);
+			std::memcpy(&seen, snapshot.data() + i, 4);
+			std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(view + i)).compare_exchange_strong(seen, want);
+		}
+		const double old_ms = ms(t);
+		// Now the mapping holds the GPU's bytes. Put the snapshot back, then merge with the new code.
+		std::memcpy(view, snapshot.data(), size);
+		t                     = std::chrono::steady_clock::now();
+		const bool merge_ok   = Libs::LibKernel::Memory::TryMergeBacking(base, gpu.data(), snapshot.data(), size);
+		const double new_ms   = ms(t);
+		const bool   new_same = std::memcmp(view, gpu.data(), size) == 0;
+		// A copy-back of bytes that did not change: the GPU's bytes equal the snapshot.
+		t                   = std::chrono::steady_clock::now();
+		const bool same_ok  = Libs::LibKernel::Memory::TryMergeBacking(base, gpu.data(), gpu.data(), size);
+		const double eq_ms  = ms(t);
+		t                   = std::chrono::steady_clock::now();
+		const bool write_ok = Libs::LibKernel::Memory::TryWriteBacking(base, snapshot.data(), size);
+		const double wr_ms  = ms(t);
+		std::printf("[host]    %s: snapshot alloc+zero %.1f ms, read %.1f ms | merge: first version %.1f ms, new %.1f ms "
+		            "(all bytes changed), new %.1f ms (no byte changed) | plain write %.1f ms | ok=%d\n",
+		            test, alloc_ms, read_ms, old_ms, new_ms, eq_ms, wr_ms,
+		            static_cast<int>(read_ok && merge_ok && new_same && same_ok && write_ok));
+	}
+	(void)Libs::LibKernel::Memory::KernelMunmap(base, size);
+	return 0;
+}
+
 void TestFlexibleDmemCompatAndAlignmentFlags() {
 	const char* test     = "FlexibleDmemCompatAndAlignmentFlags";
 	const auto  baseline = AvailableFlexibleMemory(test);
@@ -4947,6 +5130,15 @@ void TestTlsStubsPreserveFlags() {
 
 int main(int argc, char** argv) {
 	InitSubsystems();
+	if (argc == 2 && std::strcmp(argv[1], "--merge-bench") == 0) {
+		return RunMergeBench();
+	}
+	if (argc == 2 && std::strcmp(argv[1], "--merge-only") == 0) {
+		RunTest(TestMergeBackingKeepsCpuBytes);
+		RunTest(TestMergeBackingMatchesDwordRule);
+		RunTest(TestMergeBackingBigMatchesDwordRule);
+		return g_failed_tests == 0 ? 0 : 1;
+	}
 	if (argc == 2 && std::strcmp(argv[1], "--virtual-ranges-only") == 0) {
 		RunTest(TestFlexibleNoCoalescePreservesBoundaries);
 		RunTest(TestFlexibleRangeEditsCoalesce);
@@ -4976,6 +5168,7 @@ int main(int argc, char** argv) {
 		RunTest(TestFlexibleMemoryUsesSharedBacking);
 		RunTest(TestFlexibleMemoryReuseIsZeroFilled);
 		RunTest(TestMergeBackingKeepsCpuBytes);
+		RunTest(TestMergeBackingMatchesDwordRule);
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 #if defined(__linux__)
@@ -5037,6 +5230,8 @@ int main(int argc, char** argv) {
 	RunTest(TestFlexibleNoCoalescePreservesBoundaries);
 	RunTest(TestFlexibleMemoryReuseIsZeroFilled);
 	RunTest(TestMergeBackingKeepsCpuBytes);
+	RunTest(TestMergeBackingMatchesDwordRule);
+	RunTest(TestMergeBackingBigMatchesDwordRule);
 	RunTest(TestSmallerFlexibleMapReusesReleasedHole);
 	RunTest(TestGuestStackUsesPrivateOwnerMemoryAndCache);
 	RunTest(TestMainEntryUsesGuestStackAndDisablesHostChecks);
