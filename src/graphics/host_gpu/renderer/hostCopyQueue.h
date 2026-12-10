@@ -78,8 +78,12 @@ public:
 	[[nodiscard]] bool Pending() const noexcept {
 		return m_completed.Load() != m_queued + m_pending.count;
 	}
-	// Any thread: waits until the first `count` copies completed.
-	void WaitFor(uint64_t count) noexcept { m_completed.WaitFor(count); }
+	// The submitting thread (the producer, or the recording thread when command buffers are recorded on a
+	// thread of their own): waits until the first `count` copies completed. It waits on a counter of its
+	// own. A ProgressCounter serves ONE waiting thread: its Notify() looks at the last stored target only, so
+	// with the producer in Drain() on the same counter, one of the two could clear the other's target and
+	// that one would sleep past its wake-up.
+	void WaitFor(uint64_t count) noexcept { m_submitted.WaitFor(count); }
 	// Producer: waits until every queued copy completed. The copies not handed over yet are done
 	// here (the copy thread, mostly idle by then, would have to wake for them), unless they include
 	// a call, which runs in order on the copy thread. They are independent of the earlier copies:
@@ -141,6 +145,7 @@ private:
 			if (!batch) {
 				// Every queued copy completed: wake a waiter that may have gone to sleep.
 				m_completed.Notify();
+				m_submitted.Notify();
 				batch = m_batches.Pop();
 				if (!batch) {
 					break;
@@ -158,12 +163,17 @@ private:
 			}
 			done += batch->count;
 			m_completed.Publish(done);
+			m_submitted.Publish(done);
 		}
 		m_completed.Notify();
+		m_submitted.Notify();
 	}
 
 	Common::SpscQueue<Batch> m_batches;
+	// Finished copies, for the producer (Pending(), Drain()).
 	Common::ProgressCounter  m_completed;
+	// The same count, for the submitting thread (WaitFor()).
+	Common::ProgressCounter  m_submitted;
 	// Producer side.
 	alignas(64) Batch m_pending;
 	uint64_t    m_queued = 0;
