@@ -2297,6 +2297,55 @@ struct PipelineCache::ProgramCache {
 		return info;
 	}
 
+	// Start-up: true when the permutation of this record program is compiled already (most are,
+	// from the program store). It makes the match Get makes. A wrong "false" costs a second
+	// compile on a worker; a wrong "true" leaves the program to the warm-up's Get.
+	template <typename InputInfo>
+	bool ReplayKnown(const PipelineRecord::Program& source, ShaderType stage, const ShaderParams& params,
+	                 const InputInfo& input_info) {
+		ProgramKey key;
+		key.stage           = stage;
+		key.hash            = params.hash;
+		key.user_data_count = params.user_data_count;
+		key.code_size       = static_cast<uint32_t>(params.code.size());
+		BuildStageStaticKey(input_info, key.static_state);
+		bool known = false;
+		LockPrograms();
+		if (const auto entry = programs.find(key); entry != programs.end() && !entry->second.call_source) {
+			ShaderRecompiler::IR::ResourceSnapshot       resources;
+			ShaderRecompiler::IR::ResourceSpecialization specialization;
+			ShaderRecompiler::IR::SrtRuntime             runtime {
+			    .user_data                  = std::span(params.user_data).first(params.user_data_count),
+			    .shader_base                = params.Base(),
+			    .read_memory                = ReplayRawWords,
+			    .userdata                   = const_cast<PipelineRecord::Program*>(&source),
+			    .read_specialization_memory = ReplayCleanWords,
+			};
+			runtime.allow_compiled = false;
+			if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+				runtime.workgroup_counts      = input_info.workgroup_counts;
+				runtime.indirect_args_address = input_info.indirect_args_address;
+			}
+			try {
+				Common::SoftExitScope soft_exit(true);
+				if (ShaderRecompiler::IR::MaterializeResources(entry->second.resource_plan, runtime, resources,
+				                                                specialization)) {
+					known = std::ranges::any_of(entry->second.permutations, [&](const Permutation& candidate) {
+						const auto& layout = candidate.program.bindings;
+						return layout.push_data_start_dword ==
+						           ShaderRecompiler::IR::PushData::StartFor(source.push_data_cursor,
+						                                                    layout.ShaderDataDwords()) &&
+						       candidate.specialization == specialization;
+					});
+				}
+			} catch (const Common::SoftExitError&) {
+				known = false;
+			}
+		}
+		UnlockPrograms();
+		return known;
+	}
+
 	// Start-up: queues a program of the shader record (the warm-up) to the workers, as LoadStore
 	// queues the stored programs. The key is the one Get builds for the same record, so the
 	// warm-up's Get finds the program compiled. It is not stored (Get does not store a replay).
@@ -2890,25 +2939,31 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         std::copy(source.user_data.begin(), source.user_data.end(), params.user_data.begin());
         return true;
     };
-    // The compile workers translate the record's programs first, as they do the stored programs;
-    // the loop below then finds them compiled. This thread alone took about 12 s for 1850
-    // programs at every start (2026-12-10). KYTY_WARMUP_WORKERS=0: this thread translates them.
+    // The compile workers translate the record's programs, as they do the stored programs; the
+    // loop below then finds them compiled. This thread alone took about 12 s for 1850 programs
+    // at every start (2026-12-10). The stored programs come first: they give most of the record's
+    // programs, and only the rest is queued (a queued program the store gave too was compiled
+    // twice: 6.6 s for the step). KYTY_WARMUP_WORKERS=0: this thread translates the rest.
     const char* worker_flag = std::getenv("KYTY_WARMUP_WORKERS");
     size_t queued = 0;
     if (worker_flag == nullptr || worker_flag[0] != '0') {
+        (void)m_program_cache->WaitIdle(std::chrono::minutes(2));
+        const auto queue_unknown = [&](ShaderType stage, const auto& info, const PipelineRecord::Program& source,
+                                       const ShaderParams& params) {
+            if (!m_program_cache->ReplayKnown(source, stage, params, info)) {
+                m_program_cache->QueueReplay(source, stage, params, info);
+                ++queued;
+            }
+        };
         for (auto& source: records.programs) {
             ShaderParams params;
             if (!prepare(source, params)) continue;
             switch (source.stage) {
-                case ShaderType::Vertex:
-                    m_program_cache->QueueReplay(source, source.vertex.logical_stage, params, source.vertex); break;
-                case ShaderType::Pixel:
-                    m_program_cache->QueueReplay(source, ShaderType::Pixel, params, source.pixel); break;
-                case ShaderType::Compute:
-                    m_program_cache->QueueReplay(source, ShaderType::Compute, params, source.compute); break;
-                default: continue;
+                case ShaderType::Vertex: queue_unknown(source.vertex.logical_stage, source.vertex, source, params); break;
+                case ShaderType::Pixel: queue_unknown(ShaderType::Pixel, source.pixel, source, params); break;
+                case ShaderType::Compute: queue_unknown(ShaderType::Compute, source.compute, source, params); break;
+                default: break;
             }
-            ++queued;
         }
     }
     // The workers (they started with the stored programs) are idle before this thread uses the
