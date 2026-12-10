@@ -346,13 +346,15 @@ TileManager::Result TileManager::Detile(vk::Buffer tiled, uint64_t tiled_offset,
 	return {scratch.buffer, 0, linear_capacity};
 }
 
-// KYTY_TILE_VIA_CARD=1 (test switch): the download of a tiled image tiles into card memory and
-// then copies the result to the download buffer in one piece. Without it the tile job writes
-// each texel straight into the download buffer, which is PC memory.
+// The download of a tiled image tiles into card memory and then copies the result to the download
+// buffer in one piece. The first version wrote each texel straight into the download buffer, which
+// is PC memory, at 100-160 MB/s. On a small card the cleaner copies card-written tiled images back
+// all the time, and those writes were its 100-700 ms waits. KYTY_TILE_VIA_CARD=0 (test switch)
+// brings the first version back.
 [[nodiscard]] static bool TileViaCard() {
 	static const bool on = [] {
 		const char* value = std::getenv("KYTY_TILE_VIA_CARD");
-		return value != nullptr && value[0] == '1';
+		return value == nullptr || value[0] != '0';
 	}();
 	return on;
 }

@@ -21542,12 +21542,13 @@ public:
           std::vector<u32>(
               static_cast<size_t>((target_offset + padded_tiled) / sizeof(u32)),
               0xabababab));
-      // KYTY_TILE_VIA_CARD=1: every tile call of this test also takes the
-      // card-memory path (tile into card memory, then one copy), so the
-      // comparisons below check its bytes.
+      // Every tile call of this test takes the card-memory path (tile into
+      // card memory, then one copy), as the game's downloads do, so the
+      // comparisons below check its bytes. KYTY_TILE_VIA_CARD=0: the direct
+      // path.
       static const bool via_card = [] {
         const char *value = std::getenv("KYTY_TILE_VIA_CARD");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
       }();
       (manager ? *manager : tile_manager)
           .Tile(input.buffer, source_offset, padded_linear, output.buffer,
@@ -53360,10 +53361,10 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::strcmp(argv[1], "--tiled-download-only") == 0) {
     // The texture cache flow downloads layered tiled depth images (D32 and
     // D16) to guest memory and checks every byte, the gaps between texels
-    // included. With KYTY_TILE_VIA_CARD=1 those downloads must take the
-    // card-memory tile path; without it none may.
+    // included. Those downloads must take the card-memory tile path; with
+    // KYTY_TILE_VIA_CARD=0 none may.
     const char *via = std::getenv("KYTY_TILE_VIA_CARD");
-    const bool via_card = via != nullptr && via[0] == '1';
+    const bool via_card = via == nullptr || via[0] != '0';
     VulkanHarness vulkan;
     vulkan.CheckUnifiedTextureCacheFlow();
     const auto jobs =
