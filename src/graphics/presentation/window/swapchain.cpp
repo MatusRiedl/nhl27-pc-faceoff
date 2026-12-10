@@ -1439,8 +1439,9 @@ static void PrintGuestMemoryLine() {
 	            mb(peak_direct), mb(commit.system_used), mb(commit.system_limit), mb(commit.process));
 }
 
-// KYTY_MEM_PERIOD_S=n (1..30, diagnostic): seconds between NHL27MEM lines (default 30). Read at program
-// start, so the function that prints the line keeps its control flow (PGO profile).
+// KYTY_MEM_PERIOD_S=n (1..30, diagnostic): seconds between NHL27MEM lines (default 30). The line is checked
+// once per frame-time window, so the shortest real period is about 5 s. Read at program start, so the
+// function that prints the line keeps its control flow (PGO profile).
 static int MemPeriodSeconds() {
 	const char* value = std::getenv("KYTY_MEM_PERIOD_S");
 	const long  n     = value != nullptr ? std::strtol(value, nullptr, 10) : 30;
