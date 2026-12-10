@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -165,6 +166,8 @@ private:
 		uint64_t   tick            = 0;
 		// Host copies queued before the submission.
 		uint64_t   host_copies     = 0;
+		// When the execution thread recorded the submission (NHL27LATESUBMIT).
+		std::chrono::steady_clock::time_point recorded_at {};
 		uint64_t   debug_submit_id = 0;
 		uint64_t   debug_arg4      = 0;
 		uint32_t   debug_op        = 0;

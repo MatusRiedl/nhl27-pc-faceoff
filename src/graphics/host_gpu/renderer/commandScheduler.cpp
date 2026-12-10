@@ -1955,6 +1955,7 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 		recorded->info = submit;
 		recorded->tick = tick;
 		recorded->host_copies = m_host_copies != nullptr ? m_host_copies->Flush() : 0;
+		recorded->recorded_at = std::chrono::steady_clock::now();
 		m_stream.Publish();
 		m_command.m_open = false;
 	} else {
@@ -2064,6 +2065,24 @@ void CommandScheduler::RecordingThread() {
 	EXIT_IF(buffer != nullptr);
 }
 
+// Diagnostic, always on: one line when a recorded submission reached the card 50 ms or more after the execution
+// thread recorded it. queue = until the recording thread came to it (the replay of the commands before it
+// included), copies = the wait for the host copy thread, submit = the queue submit call.
+// A long wait for a tick (NHL27LONGWAIT) with such a line is the emulator's own delay, not the card's.
+// Out of line: SubmitRecorded keeps its control flow.
+[[gnu::noinline]] static void LateSubmitLog(uint64_t tick, std::chrono::steady_clock::time_point recorded,
+                                            std::chrono::steady_clock::time_point taken,
+                                            std::chrono::steady_clock::time_point copied) noexcept {
+	const auto done  = std::chrono::steady_clock::now();
+	const auto ms    = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
+	const double all = ms(done - recorded);
+	static std::atomic<uint32_t> lines {0};
+	if (all >= 50.0 && lines.fetch_add(1, std::memory_order_relaxed) < 600) {
+		std::printf("NHL27LATESUBMIT: ms=%.1f tick=%llu queue=%.1f copies=%.1f submit=%.1f\n", all,
+		            static_cast<unsigned long long>(tick), ms(taken - recorded), ms(copied - taken), ms(done - copied));
+	}
+}
+
 void CommandScheduler::SubmitRecorded(vk::CommandBuffer& buffer, size_t buffer_index,
                                       const RecordedSubmit& recorded) {
 	if (buffer != nullptr) {
@@ -2071,11 +2090,14 @@ void CommandScheduler::SubmitRecorded(vk::CommandBuffer& buffer, size_t buffer_i
 	}
 	// A submission without commands still signals its tick.
 	// The command buffer reads the stream data the execution thread's copies write.
+	const auto late_taken = std::chrono::steady_clock::now();
 	if (m_host_copies != nullptr) {
 		m_host_copies->WaitFor(recorded.host_copies);
 	}
+	const auto late_copied = std::chrono::steady_clock::now();
 	auto submit = recorded.info;
 	QueueSubmit(buffer, submit, recorded.tick, recorded);
+	LateSubmitLog(recorded.tick, recorded.recorded_at, late_taken, late_copied);
 	if (buffer != nullptr) {
 		m_command_pool.Retire(buffer_index, recorded.tick);
 		buffer = nullptr;
