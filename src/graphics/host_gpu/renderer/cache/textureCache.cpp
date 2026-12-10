@@ -1329,6 +1329,24 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		info.linear_slice_stride = cached.info.linear_slice_stride;
 		info.first_tail_level    = cached.info.first_tail_level;
 	}
+	if (cached.info.IsDepth() && !info.IsDepth() && cached.info.HasMetadata()) {
+		// Upstream 0f5133f5 applies a pending HTile clear here, before the depth image becomes a texel
+		// alias. Count first: is there such a case in this game? (No change of behaviour.)
+		const auto metadata = m_surface_metas.find(cached.info.metadata.range.address);
+		if (metadata != m_surface_metas.end() && metadata->second.owner == cached_id &&
+		    metadata->second.clear_mask.test(0)) {
+			static std::atomic<uint64_t> cases {0};
+			const auto                   n = cases.fetch_add(1, std::memory_order_relaxed) + 1;
+			if (n <= 4 || (n & (n - 1)) == 0) {
+				std::printf("NHL27HTILEALIAS: depth image with a pending HTile clear becomes a texel alias "
+				            "addr=0x%llx %ux%u layers=%u n=%llu\n",
+				            static_cast<unsigned long long>(cached.info.data.address), cached.info.extent.width,
+				            cached.info.extent.height, cached.info.resources.layers,
+				            static_cast<unsigned long long>(n));
+				std::fflush(stdout);
+			}
+		}
+	}
 	info.htile_initial_clear  = false;
 	const auto replacement_id = InsertImage(info);
 	auto&      replacement    = m_slot_images[replacement_id];
