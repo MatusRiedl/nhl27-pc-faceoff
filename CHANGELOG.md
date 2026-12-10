@@ -2,15 +2,36 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.60.0
 
+- 🎮 **Frame generation: no lost card when it switches on.** On one player's PC the graphics card was lost (the game
+  closed) when frame generation switched on at the first match. Frame generation no longer rebuilds the window's
+  frame chain when it switches on or off: the chain gets the frame generation mode from the start. On the test PC:
+  21 switch-ons at 4x, no error. The cause on that PC is not proven; please report it if it happens again.
+- 🚀 **Faster start.** The shader warm-up at start-up now runs on several threads: about 5 s at a normal start, before
+  about 12.5 s (test PC). After a graphics driver update, with frame generation: 19 s, before 87 s.
 - ⚡ **Faster matches.** When the game reads data the graphics card has already finished, it no longer waits behind
-  all the other card work: fewer short stops, most of all in replays and intros.
-- 👥 **Friends panel (F3).** A slim panel on the right of the game: find players, friend requests, what your friends are
-  doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the right under
-  "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets no input.
-  Notices for new messages, requests and challenges in the top right corner. Needs a CrossCrease server.
-- ⚔️ **Challenge a friend to Online Versus.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
+  all the other card work: fewer short stops, most of all in replays and intros. Only on cards with more than 8 GB:
+  on an imitation of an 8 GB card it gave no clear gain, so smaller cards keep the v0.55 way.
+- 🧊 **Cards with 8 GB or less: fewer long waits.** When the card is full, the emulator copies images the card drew
+  back to game memory before it frees them. That copy held the card for 0.2-0.5 s each time; now it runs in card
+  memory. At a replay start, the copy-back of a big game buffer took 0.25-0.33 s; now 0.10-0.14 s. Tests with an
+  imitation of a 6 GB and an 8 GB card: waits of 100 ms or more went from 17-43 a lap to 3-8 in most laps (18-25 in
+  laps where the game used more card memory than the budget). Not tested on a real small card. A full 6 GB card can still stop at a replay start (a replay needs about 1.3 GB more card memory).
+- 🔊 **Game volume.** Play tab → **Game volume**, 50-300 %. The game was very quiet on 2-channel devices (most
+  headsets and speakers): the emulator now makes its own stereo mix of the game's 8 channels, about 13 dB louder than
+  before, with a soft limit in place of hard clipping.
+- 🌐 **Game language.** Play tab → **Game language**. **Auto** uses the Windows display language when the game has
+  it (Czech, English, Finnish, French, German, Swedish), else US English. The menu text changes with it.
+- 🖼️ **No stop at a big image read.** The emulator stopped with "failed to map reusable download buffer" when the
+  game read back an image bigger than the 64 MiB download buffer. Such an image now gets a buffer of its own.
+- 📡 **Live rinks while you play.** The live rinks and numbers on the Multiplayer tab no longer stop while the game
+  runs (your own online match included). While the game runs, the rinks draw at about 30 frames a second.
+- 👥 **Friends panel (F3), ALPHA.** A slim panel on the right of the game: find players, friend requests, what your
+  friends are doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the
+  right under "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets
+  no input. Notices for new messages, requests and challenges in the top right corner. Online play only.
+- ⚔️ **Challenge a friend to Online Versus, ALPHA.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
   Faceoff takes you from the main menu straight to Online Versus team selection (the sender clicks **Go** first; a key or
   pad press stops it); pick a team, search that mode, and you are matched only with each other.
 - 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is

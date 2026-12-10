@@ -47,7 +47,7 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
 - New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
   their buttons can be clicked.
 
-The panel needs a CrossCrease server with the friends service. On other servers it says that the server has no friends
+The panel needs an online server with the friends service. On other servers it says that the server has no friends
 list. Requests are signed with your ID file's secret, which never leaves your PC.
 
 ## Your ID file
