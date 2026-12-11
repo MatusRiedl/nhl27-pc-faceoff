@@ -4,6 +4,7 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- Friends panel (CrossCreaseNet 7e8444b): join CrossCreaseNet in one click (a name, no password); sign in with a one-time code from another PC; Your ID (person icon) makes codes and adds or changes the password.
 - Security review: the friends panel (CrossCreaseNet a302af5) asks for a one-time ticket for this game account only; a wrong PC clock no longer signs the player out. The `CROSSCREASE_ID_TICKET` start-up link is removed: linking happens in the panel. NHL 27 friends carry over on joining.
 - 🆔 **Join CrossCreaseNet in the game.** Players without a CrossCrease ID create one (name and password) or sign in
   right in the friends panel; a notice points to F3 once per start. The same ID works in the CrossCrease launcher and

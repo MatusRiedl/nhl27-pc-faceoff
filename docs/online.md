@@ -49,8 +49,10 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
 
 **Friends in other CrossCrease games.** The panel is CrossCreaseNet, the friends panel every CrossCrease game uses
 (NHL 17, NHL 20, NHL 27). Without a CrossCrease ID, the panel shows **Join CrossCreaseNet** at the top (your NHL 27
-friends stay below it): **Create ID** (a CrossCrease name, your NHL 27 name is suggested, and a password) or **Sign in**
-with an ID you made in the CrossCrease launcher or another game. Name and password go straight to the CrossCrease ID
+friends stay below it). **Join** takes one click: a CrossCrease name (your NHL 27 name is suggested), no password; this PC
+then keeps your ID. **Sign in** takes a one-time code made on a PC that is signed in, or your name and password if your ID
+has one. **Your ID** (the person icon at the top of the panel) makes sign-in codes for your other PCs and adds a password;
+until you add one or sign in on a second PC, your ID lives only on this PC. Names, passwords and codes go straight to the CrossCrease ID
 service over HTTPS, never through the game server. Your PC then keeps the ID in `%APPDATA%\CrossCrease\crosscrease-id.json`
 (shared with the launcher and every CrossCrease game; it holds a secret for this PC, not your password), and Faceoff links
 your NHL 27 account to it with a one-time ticket that works only for that account. A PC that already has an ID
