@@ -4,6 +4,9 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- 🆔 **Join CrossCreaseNet in the game.** Players without a CrossCrease ID create one (name and password) or sign in
+  right in the friends panel; a notice points to F3 once per start. The same ID works in the CrossCrease launcher and
+  in every CrossCrease game.
 - 👥 **Friends panel (F3).** A slim panel on the right of the game: find players, friend requests, what your friends are
   doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the right under
   "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets no input.
