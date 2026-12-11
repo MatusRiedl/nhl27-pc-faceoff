@@ -106,6 +106,7 @@ std::mutex              g_mutex;
 Batch                   g_batch;
 std::atomic<bool>       g_started {false};
 std::atomic<uint32_t>   g_match {0}; // counts matches the sampler has seen begin; 0 while none runs
+Match                   g_current;   // for Current(); under g_mutex
 
 bool ReadGuest(uint64_t address, void* out, uint64_t size) {
 	if (Libs::LibKernel::Memory::TryReadBacking(address, out, size)) return true;
@@ -242,7 +243,8 @@ void SampleLoop(uint64_t base, Clock::time_point start) {
 				in_match = false;
 				g_match.store(0);
 				std::lock_guard lock(g_mutex);
-				g_batch = Batch {};
+				g_batch   = Batch {};
+				g_current = Match {};
 			}
 			last_ticks = -1;
 			last_frame = Json();
@@ -295,6 +297,8 @@ void SampleLoop(uint64_t base, Clock::time_point start) {
 		std::lock_guard lock(g_mutex);
 		g_batch.period       = sample.period;
 		g_batch.ticks        = sample.ticks;
+		g_current.period     = sample.period;
+		g_current.ticks      = sample.ticks;
 		g_batch.home_defends = home_defends;
 		if (!goal.is_null()) g_batch.goals.push_back(std::move(goal));
 		if (!moved && ms - last_kept < STILL_FRAME_MS) continue;
@@ -415,6 +419,11 @@ void StatsLoop(uint64_t base, Clock::time_point start) {
 		last          = values;
 		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
 		std::lock_guard lock(g_mutex);
+		const Json score = values.value("score", Json());
+		if (score.is_array() && score.size() == 2 && score[0].is_number_integer() && score[1].is_number_integer()) {
+			g_current.home_score = score[0].get<int32_t>();
+			g_current.away_score = score[1].get<int32_t>();
+		}
 		g_batch.stats.push_back(Json::array({ms, values}));
 		if (g_batch.stats.size() > 20) g_batch.stats.erase(g_batch.stats.begin());
 	}
@@ -498,6 +507,13 @@ void SendLoop(std::string auth, Clock::time_point start) {
 }
 
 } // namespace
+
+bool Current(Match* match) {
+	if (g_match.load() == 0) return false;
+	std::lock_guard lock(g_mutex);
+	*match = g_current;
+	return true;
+}
 
 void Start(uint64_t eboot_base) {
 	if (eboot_base == 0 || g_started.exchange(true)) return;

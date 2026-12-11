@@ -47,6 +47,13 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
 - New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
   their buttons can be clicked.
 
+**Friends in other CrossCrease games.** The panel is CrossCreaseNet, the friends panel every CrossCrease game uses
+(NHL 17, NHL 20, NHL 27). When the CrossCrease launcher starts Faceoff, it passes your CrossCrease ID
+(`CROSSCREASE_ID_TICKET`) and Faceoff links your NHL 27 account to it once. Then your friends list is the same in every
+game: friends playing NHL 17 or NHL 20 show with the game and the name they use there, and you can chat with them. VS
+shows only for friends in NHL 27 on the same game version. Friends see where you are: Online Versus, World of CHEL, or
+an online match with the score, period and clock.
+
 The panel needs a CrossCrease server with the friends service. On other servers it says that the server has no friends
 list. Requests are signed with your ID file's secret, which never leaves your PC.
 

@@ -11,6 +11,14 @@ Newest first. Download: [the release page](../../releases/latest).
 - ⚔️ **Challenge a friend to Online Versus.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
   Faceoff takes both of you from the main menu straight to Online Versus team selection; pick a team, search that mode,
   and you are matched only with each other.
+- 🌐 **One friends list for every CrossCrease game.** The panel is now CrossCreaseNet, the same friends panel NHL 17 and
+  NHL 20 use (`3rdparty/crosscreasenet`). When the CrossCrease launcher starts Faceoff, your NHL 27 account joins your
+  CrossCrease ID: friends playing NHL 17 or NHL 20 show up too, with the game they play and their name there, and you
+  can chat with them. VS appears only for friends in NHL 27 on the same game version.
+- 📍 **Where your friends are.** Friends see that you are in Online Versus, World of CHEL, or an online match with the
+  score, period and clock.
+- 🔤 **Sharper overlay text.** Faceoff's overlays (the friends panel, notices) now draw text with FreeType and light
+  hinting, so small text stays crisp.
 
 ## v0.55.1
 

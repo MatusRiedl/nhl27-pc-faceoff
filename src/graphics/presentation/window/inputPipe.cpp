@@ -10,6 +10,10 @@
 //   axis <LeftX|LeftY|RightX|RightY|L2|R2> <0..255>
 //   release                       all buttons up, sticks centred, triggers released
 //   shot <path>                   save the next guest flip as BMP ("ok WxH"); works minimized
+//   key <SDL key name> <1|0>      keyboard key down/up for overlays (the CrossCrease friends panel: key F3 1)
+//   mouse <x> <y> <0-3> <1|0>     move to window coordinates; button 0 = move only, 1 left, 3 right; down/up
+//   text <characters>             typed text (the rest of the line after one space)
+// key, mouse and text are queued like real SDL events, so they also work while the window is in the background.
 // Buttons: cross circle square triangle up down left right l1 r1 l2 r2 l3 r3 options touchpad.
 
 #include "graphics/presentation/window/inputPipe.h"
@@ -17,7 +21,10 @@
 #include "common/logging/log.h"
 #include "libs/controller.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -99,7 +106,65 @@ void ReleaseAll() {
 	Controller::SetRightStick(ID, 128, 128);
 }
 
+std::string PushHostEvent(const std::string& line) {
+	std::istringstream in(line);
+	std::string        kind;
+	in >> kind;
+	SDL_Window** windows = SDL_GetWindows(nullptr);
+	const SDL_WindowID window = windows != nullptr && windows[0] != nullptr ? SDL_GetWindowID(windows[0]) : 0;
+	SDL_free(windows);
+	SDL_Event event {};
+	if (kind == "text") {
+		// The event keeps a pointer to its text until it is handled: keep the last texts alive.
+		static std::array<std::string, 64> texts;
+		static size_t                      next = 0;
+		std::string&                       text = texts[next++ % texts.size()];
+		std::getline(in, text);
+		if (!text.empty() && text.front() == ' ') text.erase(0, 1);
+		if (text.empty()) return "err expected text <characters>";
+		event.type          = SDL_EVENT_TEXT_INPUT;
+		event.text.windowID = window;
+		event.text.text     = text.c_str();
+		return SDL_PushEvent(&event) ? "ok" : "err event queue";
+	}
+	if (kind == "key") {
+		std::string name;
+		int         down = -1;
+		in >> name >> down;
+		const SDL_Keycode key = SDL_GetKeyFromName(name.c_str());
+		if (key == SDLK_UNKNOWN || (down != 0 && down != 1)) return "err expected key <name> <1|0>";
+		event.type         = down != 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+		event.key.windowID = window;
+		event.key.key      = key;
+		event.key.scancode = SDL_GetScancodeFromKey(key, nullptr);
+		event.key.down     = down != 0;
+		return SDL_PushEvent(&event) ? "ok" : "err event queue";
+	}
+	float x = -1, y = -1;
+	int   button = -1, down = 0;
+	in >> x >> y >> button >> down;
+	if (x < 0 || y < 0 || button < 0 || button > 3) return "err expected mouse <x> <y> <0-3> <1|0>";
+	event.type            = SDL_EVENT_MOUSE_MOTION;
+	event.motion.windowID = window;
+	event.motion.x        = x;
+	event.motion.y        = y;
+	SDL_PushEvent(&event);
+	if (button == 0) return "ok";
+	event                = {};
+	event.type           = down != 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+	event.button.windowID = window;
+	event.button.button  = static_cast<Uint8>(button);
+	event.button.down    = down != 0;
+	event.button.clicks  = 1;
+	event.button.x       = x;
+	event.button.y       = y;
+	return SDL_PushEvent(&event) ? "ok" : "err event queue";
+}
+
 std::string Execute(const std::string& line) {
+	if (line.rfind("key ", 0) == 0 || line.rfind("mouse ", 0) == 0 || line.rfind("text ", 0) == 0) {
+		return PushHostEvent(line);
+	}
 	if (line.rfind("shot ", 0) == 0) {
 		std::string path = line.substr(5);
 		path.erase(0, path.find_first_not_of(' '));
