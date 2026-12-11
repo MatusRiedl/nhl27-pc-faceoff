@@ -4,6 +4,9 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- 🏒 **Every NHL 27 player in the friends panel** (CrossCreaseNet ef75b29). "NHL 27 players" on top of the F3 list shows
+  how many players are online, how many are in NHL 27 and how many there are; it opens the list of every NHL 27 player on
+  CrossCreaseNet (online now first, with where they play, then everyone by name) with Add on each.
 - CrossCreaseNet friends requests carry a random request id, so the server can refuse a copied request.
 
 - Friends panel (CrossCreaseNet e97b721): Join with Discord / Sign in with Discord (in the web browser); Connect Discord under Your ID.
