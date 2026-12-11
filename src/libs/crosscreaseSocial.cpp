@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -71,10 +72,28 @@ std::string Sign(const std::string& key, const std::string& text) {
 
 std::string g_auth; // the player's CrossCrease sign-in secret (set once in Start)
 
+// A fresh request id for every signed request: the server refuses a signature it has already seen
+// (the gateway is plain HTTP, so a request could be copied and sent again).
+std::string RequestId() {
+	static thread_local std::random_device device;
+	static constexpr char HEX[] = "0123456789abcdef";
+	std::string out;
+	for (int i = 0; i < 8; ++i) {
+		const unsigned value = device();
+		for (int shift = 0; shift < 32; shift += 8) {
+			out += HEX[(value >> (shift + 4)) & 15];
+			out += HEX[(value >> shift) & 15];
+		}
+	}
+	return out; // 64 hex characters
+}
+
 Panel::Reply Post(const Json& payload) {
 	const auto timestamp =
 	    std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-	const std::string text = payload.dump();
+	Json signed_payload = payload;
+	signed_payload["rid"] = RequestId();
+	const std::string text = signed_payload.dump();
 	CrossCreaseOnline::HttpExchange exchange;
 	exchange.method  = "POST";
 	exchange.url     = URL;

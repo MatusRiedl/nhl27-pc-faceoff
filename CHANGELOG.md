@@ -4,6 +4,8 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- CrossCreaseNet friends requests carry a random request id, so the server can refuse a copied request.
+
 - Friends panel (CrossCreaseNet e97b721): Join with Discord / Sign in with Discord (in the web browser); Connect Discord under Your ID.
 - Friends panel (CrossCreaseNet 7e8444b): join CrossCreaseNet in one click (a name, no password); sign in with a one-time code from another PC; Your ID (person icon) makes codes and adds or changes the password.
 - Security review: the friends panel (CrossCreaseNet a302af5) asks for a one-time ticket for this game account only; a wrong PC clock no longer signs the player out. The `CROSSCREASE_ID_TICKET` start-up link is removed: linking happens in the panel. NHL 27 friends carry over on joining.
@@ -420,7 +422,6 @@ stutter.
 - **Be a Pro images fixed.** The hub headline picture and the player, agent, coach and GM portraits came out as
   coloured noise. The game reads those pictures from memory right after the GPU draws them, and the emulator now
   copies them back in time.
-
 
 ## RC2: changes since duy64 a917829
 
