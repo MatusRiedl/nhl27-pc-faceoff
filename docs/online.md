@@ -53,8 +53,9 @@ friends stay below it): **Create ID** (a CrossCrease name, your NHL 27 name is s
 with an ID you made in the CrossCrease launcher or another game. Name and password go straight to the CrossCrease ID
 service over HTTPS, never through the game server. Your PC then keeps the ID in `%APPDATA%\CrossCrease\crosscrease-id.json`
 (shared with the launcher and every CrossCrease game; it holds a secret for this PC, not your password), and Faceoff links
-your NHL 27 account to it. A PC that already has an ID links on its own. The launcher can also pass the ID
-(`CROSSCREASE_ID_TICKET`). Then your friends list is the same in every game: friends playing NHL 17 or NHL 20 show with the game and the name they use there, and you can chat with them. VS
+your NHL 27 account to it with a one-time ticket that works only for that account. A PC that already has an ID
+links on its own. Joining carries your NHL 27 friends over: each one who has also joined becomes a CrossCreaseNet
+friend. Then your friends list is the same in every game: friends playing NHL 17 or NHL 20 show with the game and the name they use there, and you can chat with them. VS
 shows only for friends in NHL 27 on the same game version. Friends see where you are: Online Versus, World of CHEL, or
 an online match with the score, period and clock.
 

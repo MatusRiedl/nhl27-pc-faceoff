@@ -17,9 +17,8 @@
 //
 // This file is the NHL 27 part (crosscreaseSocial.cpp): requests go through the CrossCrease HTTP
 // gateway (POST update.layer.ea.com/crosscrease/social/v2), signed with the player's CrossCrease
-// sign-in secret, which itself never leaves the PC. When the CrossCrease launcher started Faceoff
-// with a CrossCrease ID ticket (CROSSCREASE_ID_TICKET), the account is linked to that ID first, so
-// the server shows the player's friends from every CrossCrease game. After an accepted challenge
+// sign-in secret, which itself never leaves the PC. Once the panel has linked the account to the
+// player's CrossCrease ID (Join CrossCreaseNet), the server shows friends from every CrossCrease game. After an accepted challenge
 // Faceoff walks the player to Online Versus team selection. Does nothing offline, for other games,
 // or when the gateway is not configured.
 

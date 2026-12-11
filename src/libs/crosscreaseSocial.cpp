@@ -100,25 +100,6 @@ Panel::Reply Post(const Json& payload) {
 	return reply;
 }
 
-// Links this NHL 27 account to the player's CrossCrease ID once, with the ticket the CrossCrease
-// launcher passed in CROSSCREASE_ID_TICKET; afterwards the server answers the panel from the ID
-// service (friends from every CrossCrease game). Without a ticket the server keeps its own friends.
-void LinkCrossCreaseId(std::string ticket) {
-	for (int attempt = 0; attempt < 5; attempt++) {
-		const Panel::Reply reply = Post(Json {{"op", "link"}, {"ticket", ticket}});
-		if (reply.status == 200) {
-			::printf("CrossCrease friends: linked to your CrossCrease ID\n");
-			Panel::PollNow();
-			return;
-		}
-		if (reply.status != 0 && reply.status != 503) {
-			::printf("CrossCrease friends: CrossCrease ID not linked (%d)\n", reply.status);
-			return;
-		}
-		std::this_thread::sleep_for(std::chrono::seconds(5 << attempt)); // the server cannot be reached yet
-	}
-}
-
 // --- Where the player is ------------------------------------------------------------------------
 
 std::string PeriodText(int32_t period) {
@@ -315,11 +296,9 @@ void Start(uint64_t eboot_base) {
 	host.into_online_versus = IntoOnlineVersus;
 	host.capture_changed    = CaptureChanged;
 	host.log                = [](const std::string& line) { ::printf("%s\n", line.c_str()); };
+	// Join CrossCreaseNet and linking this account to the PC's CrossCrease ID happen in the panel
+	// (CrossCreaseNet), from the ID file shared with the launcher and every CrossCrease game.
 	Panel::Start(std::move(host));
-
-	if (const char* ticket = std::getenv("CROSSCREASE_ID_TICKET"); ticket != nullptr && *ticket != '\0') {
-		std::thread(LinkCrossCreaseId, std::string(ticket)).detach();
-	}
 }
 
 } // namespace Libs::CrossCreaseSocial
