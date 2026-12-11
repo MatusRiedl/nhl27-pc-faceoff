@@ -47,8 +47,9 @@ the panel and not to the game; **Esc** goes back, **F3** closes it.
 - New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
   their buttons can be clicked.
 
-**Friends in other CrossCrease games.** The panel is CrossCreaseNet, the friends panel every CrossCrease game uses
-(NHL 17, NHL 20, NHL 27). Without a CrossCrease ID, the panel shows **Join CrossCreaseNet** at the top (your NHL 27
+**Friends in other CrossCrease games: join CrossCreaseNet to chat across every CrossCrease NHL game.** With a
+CrossCrease ID you chat with your friends whether they play NHL 27, NHL 17 or NHL 20, all from the same F3 panel. The
+panel is CrossCreaseNet, the friends panel every CrossCrease game uses. Without a CrossCrease ID, the panel shows **Join CrossCreaseNet** at the top (your NHL 27
 friends stay below it). **Join** takes one click: a CrossCrease name (your NHL 27 name is suggested), no password; this PC
 then keeps your ID. **Sign in** takes a one-time code made on a PC that is signed in, or your name and password if your ID
 has one. **Join with Discord / Sign in with Discord** opens Discord in your web browser; after you choose Authorize there, the
