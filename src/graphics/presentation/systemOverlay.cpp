@@ -14,7 +14,9 @@
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 #include "imgui_internal.h"
+#include "misc/freetype/imgui_freetype.h"
 #include "libs/controller.h"
+#include "libs/crosscreaseSocial.h"
 #include "libs/dialog.h"
 #include "libs/ime.h"
 #include "libs/imeDialog.h"
@@ -710,10 +712,10 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	const bool splash        = g_splash_active.load(std::memory_order_acquire);
 	const auto cursor        = GetHostInputTouchPadVisualState();
 	return {core.active || dialog.active || system.active || trophy_active || splash ||
-	            (cursor.enabled && cursor.cursor_visible),
+	            (cursor.enabled && cursor.cursor_visible) || CrossCreaseSocial::Visible(),
 	        core.revision + dialog.revision + system.revision + (trophy_active ? 1u : 0u) +
 	            (splash ? 2u : 0u) + static_cast<decltype(core.revision)>(cursor.revision) +
-	            PerformanceOverlayRevision()};
+	            PerformanceOverlayRevision() + CrossCreaseSocial::Revision()};
 }
 
 bool ProcessSystemOverlayInput(const SDL_Event& event) {
@@ -909,7 +911,11 @@ struct SystemOverlay::Impl {
 		io.ConfigNavCursorVisibleAlways = true;
 		io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 		io.BackendPlatformName = "Kyty system overlay input";
+		// FreeType with light hinting: sharp text at the overlay's small sizes (stb_truetype has no hinting).
+		io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
+		io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
 		AddSystemFontFallbacks(io);
+		Libs::CrossCreaseSocial::AddFonts(io);
 		ImGui::StyleColorsDark();
 		auto& style          = ImGui::GetStyle();
 		style.WindowRounding = 10.0f;
@@ -1799,7 +1805,8 @@ struct SystemOverlay::Impl {
 		const auto now = Clock::now();
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
-		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled()) {
+		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled() &&
+		    !CrossCreaseSocial::Visible()) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1818,6 +1825,9 @@ struct SystemOverlay::Impl {
 			io.ClearInputMouse();
 		}
 		DrainInput(snapshot.session);
+		if (!has_overlay) {
+			CrossCreaseSocial::FeedInput();
+		}
 
 		auto& io       = ImGui::GetIO();
 		io.DisplaySize = {static_cast<float>(frame_extent.width),
@@ -1831,6 +1841,10 @@ struct SystemOverlay::Impl {
 		ImGui::NewFrame();
 		DrawSplash(frame_extent);
 		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
+		if (!has_overlay) {
+			CrossCreaseSocial::Draw(static_cast<float>(frame_extent.width),
+			                        static_cast<float>(frame_extent.height), 0.0f);
+		}
 		GetOverlaySnapshot(&snapshot);
 		if (has_overlay && snapshot.session == prepared_session) {
 			if (snapshot.session.kind == OverlayKind::Dialog) {

@@ -46,10 +46,14 @@ public:
 	[[nodiscard]] Result Detile(vk::Buffer tiled, uint64_t tiled_offset, const ImageInfo& info);
 	void Tile(vk::Buffer linear, uint64_t linear_offset, uint64_t linear_capacity, vk::Buffer tiled,
 	          uint64_t tiled_offset, uint64_t tiled_capacity, const ImageInfo& info,
-	          uint32_t levels = 0);
+	          uint32_t levels = 0, bool host_target = false);
+	// host_target: the tiled buffer is PC memory (a download buffer).
 	void TileImage(Image& image, std::span<const vk::BufferImageCopy> regions, vk::Buffer tiled,
-	               uint64_t tiled_offset, uint64_t tiled_capacity, uint32_t levels = 0);
+	               uint64_t tiled_offset, uint64_t tiled_capacity, uint32_t levels = 0,
+	               bool host_target = false);
 	[[nodiscard]] Result GetScratchBuffer(uint64_t size, vk::Buffer input = nullptr);
+	// How many tile jobs went through card memory (KYTY_TILE_VIA_CARD); for the device test.
+	[[nodiscard]] static uint64_t ViaCardCalls() noexcept;
 	void                 ConvertD16(Result source, Result target, D16Direction direction, bool d32,
 	                                const D16Layout& layout);
 	[[nodiscard]] Result TransformColor(Result input, ColorTransform transform, bool to_host);
@@ -123,6 +127,9 @@ private:
 	void                 Record(vk::Buffer source, uint64_t source_offset, uint64_t source_capacity,
 	                            vk::Buffer target, uint64_t target_offset, uint64_t target_capacity,
 	                            const Tiling& tiling);
+	void RecordViaCard(vk::Buffer source, uint64_t source_offset, uint64_t source_capacity,
+	                   vk::Buffer target, uint64_t target_offset, uint64_t target_capacity,
+	                   const Tiling& tiling);
 	[[nodiscard]] vk::Pipeline GetPipeline(uint32_t slot);
 	[[nodiscard]] vk::Pipeline CreatePipeline(std::span<const uint32_t>     code,
 	                                          const vk::SpecializationInfo* specialization) const;
@@ -131,6 +138,7 @@ private:
 	CommandScheduler&                       m_scheduler;
 	StreamBuffer&                           m_stream_buffer;
 	std::array<std::unique_ptr<Buffer>, 2>   m_scratch;
+	std::unique_ptr<Buffer>                  m_tile_out; // KYTY_TILE_VIA_CARD: the tile job's target
 	vk::DescriptorSetLayout                 m_descriptor_layout = nullptr;
 	vk::PipelineLayout                      m_pipeline_layout   = nullptr;
 	std::array<vk::Pipeline, PipelineCount> m_pipelines {};

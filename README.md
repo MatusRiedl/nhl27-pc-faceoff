@@ -29,7 +29,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   v0.30 compiles the shaders on screen first and builds pipelines in the background; v0.40 fixes the full-match
   GPU hang and commits about 5 GB less memory; v0.50 is for weaker PCs: less video memory, a 1080p game output and
   recommended settings; v0.55 adds a frame rate setting up to Unlimited, steadier frames on weaker PCs and no shader
-  rebuild in play after an update.
+  rebuild in play after an update; v0.60 starts faster, waits less for the card and adds game volume and language.
 - 🔀 **Pick your build.** A dropdown on the Play tab lists the newest build and the builds on your PC. Every update
   selects the new build; older ones stay so you can switch back. Downloads are checked against their SHA-256.
 - 🎛 **Graphics tab.** Resolution (720p to 4K; the game renders a share of it, so lower is faster), windowed or
@@ -54,7 +54,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.55.1.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
+1. Download `Faceoff-v0.60.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
    to (not inside `Program Files`, at least 2 GB free).
 2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
    **Run anyway**.

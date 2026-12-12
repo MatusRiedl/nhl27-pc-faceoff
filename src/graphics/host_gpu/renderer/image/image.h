@@ -130,6 +130,8 @@ public:
 			HeapChanged();
 		}
 	}
+	// The maybe-dirty hash will find a change when it is resolved (diagnostics only: it reads guest memory).
+	[[nodiscard]] bool MaybeCpuHashChanged() const { return m_maybe_cpu_dirty && HashGuestEdges() != m_maybe_cpu_hash; }
 	[[nodiscard]] bool ResolveMaybeCpuHash(uint64_t hash) {
 		if (!m_maybe_cpu_dirty || m_cpu_dirty) {
 			EXIT("image cannot resolve maybe-dirty hash\n");
@@ -199,6 +201,10 @@ public:
 	mutable uint32_t query_epoch    = 0;
 	uint64_t         track_addr     = 0;
 	uint64_t         track_addr_end = 0;
+	// KYTY_IMAGE_EDGE_HASH: hash of the image's bytes on its head and tail page while that page is
+	// out of the page watch; 0 = no hash kept.
+	uint64_t         head_hash      = 0;
+	uint64_t         tail_hash      = 0;
 	ImageId          depth_id {};
 	// A stencil plane image was associated with this depth image (its depth_id names this one).
 	bool             stencil_associated = false;

@@ -51,6 +51,15 @@ namespace Libs::Graphics {
 namespace {
 
 constexpr uint64_t MiB           = 1024 * 1024;
+
+// The reusable download buffer. KYTY_DBG_DOWNLOAD_BUFFER_MB=n (1..1024) is a test switch: a small
+// value sends the larger downloads to buffers of their own.
+uint64_t DownloadBufferSize() {
+	if (const char* value = std::getenv("KYTY_DBG_DOWNLOAD_BUFFER_MB"); value != nullptr && value[0] != 0) {
+		return static_cast<uint64_t>(std::clamp(std::atoi(value), 1, 1024)) * MiB;
+	}
+	return 64 * MiB;
+}
 constexpr uint64_t GdsBufferSize = 64 * 1024;
 
 bool EnvFlag(const char* name) {
@@ -99,6 +108,78 @@ std::atomic<uint64_t> g_mem_buffers {0};
 std::atomic<uint64_t> g_mem_bytes {0};
 std::atomic<uint64_t> g_mem_largest {0};
 std::atomic<uint64_t> g_mem_retries {0};
+
+// The fence wait of a read-back on the second queue. A failure means the card is lost: the
+// breadcrumbs and the driver's fault record are printed before the caller stops the program
+// (this path printed nothing before). Out of line: the caller keeps its control flow.
+[[gnu::noinline]] static vk::Result ReadbackFenceWait(GraphicContext& graphics, const vk::Fence& fence) {
+	const auto result = graphics.device.waitForFences(1, &fence, VK_TRUE, UINT64_MAX);
+	if (result != vk::Result::eSuccess) {
+		std::printf("NHL27READBACK: the fence wait failed (%s)\n", vk::to_string(result).c_str());
+		std::fflush(stdout);
+		ReportDeviceLost(graphics);
+	}
+	return result;
+}
+
+// KYTY_MEM_REPORT=1 (diagnostic): one line for each game buffer of 32 MiB or more that is made or
+// deleted, with the kind of card write that asked for it. Out of line: the callers keep their
+// control flow.
+[[gnu::noinline]] static void BigBufferLog(const char* what, uint64_t vaddr, uint64_t size, const char* writer) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	if (!report || size < (32ull << 20u)) {
+		return;
+	}
+	std::printf("NHL27BIGBUF: %s addr=0x%llx size=0x%llx mb=%llu writer=%s\n", what,
+	            static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(size),
+	            static_cast<unsigned long long>(size >> 20u), writer != nullptr ? writer : "-");
+}
+
+// KYTY_GC_EVICT_DIRTY=0 (test switch): the cleaner keeps buffers that the card wrote, also when memory is
+// critical. Default 1: it copies them back to game memory and deletes them (a full wait for the card).
+// Out of line: RunGarbageCollector keeps its control flow.
+[[gnu::noinline]] static bool GcEvictsDirty(bool aggressive) {
+	static const bool allowed = [] {
+		const char* value = std::getenv("KYTY_GC_EVICT_DIRTY");
+		return value == nullptr || value[0] != '0';
+	}();
+	return aggressive && allowed;
+}
+
+// KYTY_GC_DIRTY_AGE=N (test switch): when memory is critical, a card-written buffer is copied back only
+// after N cleaner ticks without use (about 33 ticks are one frame). Default 80, as before: the scan visits
+// only buffers that are idle for 80 ticks. Out of line: RunGarbageCollector keeps its control flow.
+[[gnu::noinline]] static bool GcDirtyOldEnough(bool evict_dirty, uint64_t now, uint64_t last_used) noexcept {
+	static const uint64_t age = [] {
+		const char* value = std::getenv("KYTY_GC_DIRTY_AGE");
+		return value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {80};
+	}();
+	return evict_dirty && now - std::min(now, last_used) >= age;
+}
+
+// One line for each cleaner pass that copied card-written buffers back: how many, how big, how long.
+// scan = the copy commands, card = the wait for the card, publish = the wait for the copies to reach
+// game memory. Printed with KYTY_MEM_REPORT=1, or without it when the pass took 100 ms or more.
+struct GcPassTimes {
+	std::chrono::steady_clock::time_point start, scanned, card_done, published;
+};
+
+[[gnu::noinline]] static void GcDownloadLog(size_t count, uint64_t bytes, uint64_t biggest, uint64_t used,
+                                            const GcPassTimes& times) {
+	static const bool report = std::getenv("KYTY_MEM_REPORT") != nullptr;
+	const auto        span   = [](auto from, auto to) {
+		return std::chrono::duration<double, std::milli>(to - from).count();
+	};
+	const double ms = span(times.start, std::chrono::steady_clock::now());
+	if (!report && ms < 100.0) {
+		return;
+	}
+	std::printf("NHL27BUFGC: copied back n=%zu mb=%.1f biggest_mb=%.1f ms=%.1f used_mb=%llu scan=%.1f card=%.1f "
+	            "publish=%.1f\n",
+	            count, static_cast<double>(bytes) / 1048576.0, static_cast<double>(biggest) / 1048576.0, ms,
+	            static_cast<unsigned long long>(used >> 20u), span(times.start, times.scanned),
+	            span(times.scanned, times.card_done), span(times.card_done, times.published));
+}
 
 void NoteBufferCreated(uint64_t size) {
 	g_mem_buffers.fetch_add(1, std::memory_order_relaxed);
@@ -986,6 +1067,7 @@ void BufferCache::DeleteBuffer(BufferId id) {
 		WaitAsyncReadbacksOf(id);
 	}
 	PerfCount(PerfEvent::BufferDelete);
+	BigBufferLog("delete", m_slot_buffers[id].CpuAddress(), m_slot_buffers[id].Size(), nullptr);
 	NoteBufferDeleted(m_slot_buffers[id].Size());
 	Unregister(id);
 	if (m_scheduler.Active()) {
@@ -1259,6 +1341,16 @@ static void MergeBackedPages(uint64_t address, const uint8_t* gpu, const uint8_t
 	}
 }
 
+// NHL27ASYNCKEEP is diagnostics: it reads the published range once more and compares it with the
+// snapshot. At most 64 lines are printed, so the work stops there too. It also stays off for big
+// copies: for the cleaner's copy-back of a 196 MB buffer it was a second 196 MB read and compare
+// inside the publish, while the draw thread waited for that publish.
+static std::atomic<uint32_t> g_async_keep_reported {0};
+
+[[gnu::noinline]] static bool AsyncKeepCheckWanted(uint64_t size) {
+	return size <= (uint64_t {4} << 20u) && g_async_keep_reported.load(std::memory_order_relaxed) < 64;
+}
+
 template <bool async, bool merge>
 bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
 	static_assert(async || !merge);
@@ -1403,7 +1495,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			if constexpr (!merge) {
 				// Diagnostics: a pending guest read whose bytes changed before their publish (the old
 				// publish wrote the GPU's bytes over them).
-				if (!snapshot.empty()) {
+				if (!snapshot.empty() && AsyncKeepCheckWanted(copy.size)) {
 					std::vector<uint8_t> now(copy.size);
 					if (Libs::LibKernel::Memory::TryReadBacking(buffer_address + copy.srcOffset, now.data(), copy.size) &&
 					    std::memcmp(now.data(), snapshot.data() + at, copy.size) != 0) {
@@ -1411,8 +1503,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 						for (uint64_t i = 0; i < copy.size; i++) {
 							changed += now[i] != snapshot[at + i] ? 1u : 0u;
 						}
-						static std::atomic<uint32_t> reported {0};
-						if (reported.fetch_add(1, std::memory_order_relaxed) < 64) {
+						if (g_async_keep_reported.fetch_add(1, std::memory_order_relaxed) < 64) {
 							std::printf("NHL27ASYNCKEEP: guest read download 0x%016llx+0x%llx: %llu bytes changed while "
 							            "pending, kept\n",
 							            static_cast<unsigned long long>(buffer_address + copy.srcOffset),
@@ -1636,8 +1727,7 @@ bool BufferCache::ReadbackOnSecondQueue(const Buffer& source, const Buffer& dest
 			std::this_thread::yield();
 		}
 	}
-	EXIT_NOT_IMPLEMENTED(graphics.device.waitForFences(1, &readback_fence, VK_TRUE, UINT64_MAX) !=
-	                     vk::Result::eSuccess);
+	EXIT_NOT_IMPLEMENTED(ReadbackFenceWait(graphics, readback_fence) != vk::Result::eSuccess);
 	Common::Timeline::Mark("readback-done", wait_tick);
 	(void)graphics.device.resetFences(1, &readback_fence);
 	(void)readback_buffer.reset({});
@@ -1665,7 +1755,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_memory_tracker(page_manager),
       m_staging_buffer(graphics, scheduler, MemoryUsage::Upload, 512 * MiB),
       m_stream_buffer(graphics, scheduler, MemoryUsage::Stream, 64 * MiB),
-      m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
+      m_download_buffer(graphics, scheduler, MemoryUsage::Download, DownloadBufferSize()),
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
@@ -1687,6 +1777,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	constexpr int64_t target_threshold = 8 * GiB;
 	const auto        budget =
 	    static_cast<int64_t>(std::min<uint64_t>(m_graphics.GetTotalMemoryBudget(), INT64_MAX));
+	Common::Experiments::SetReadDoneSyncForBudget(static_cast<uint64_t>(budget));
 	const auto threshold = std::min(budget, target_threshold);
 	const auto expected  = std::min(budget - 6 * threshold / 10, budget - GiB);
 	const auto critical  = std::min(budget - 2 * threshold / 10, budget - GiB / 2);
@@ -2819,6 +2910,7 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 	}
 	const auto& buffer = m_slot_buffers[id];
 	NoteBufferCreated(buffer.Size());
+	BigBufferLog("create", overlap.begin, buffer.Size(), m_writer_kind);
 	SetVulkanObjectNameF(m_graphics.device, buffer.Handle(),
 	                     "Kyty.GameBuffer[guest=0x{:016x} size=0x{:x}]", overlap.begin,
 	                     overlap.end - overlap.begin);
@@ -3863,13 +3955,16 @@ void BufferCache::RunGarbageCollector() {
 
 	std::vector<BufferId> dirty_buffers;
 	size_t                retire_count = 0;
+	const bool            evict_dirty  = GcEvictsDirty(aggressive);
+	GcPassTimes           gc_times;
+	gc_times.start = std::chrono::steady_clock::now();
 	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
 		auto& buffer = m_slot_buffers[id];
 		EXIT_IF(buffer.is_deleted);
 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
 		                                           buffer.Size(), "garbage collection");
 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
-		if (dirty && !aggressive) {
+		if (dirty && !GcDirtyOldEnough(evict_dirty, tick, m_lru_cache.TickOf(buffer.lru_id))) {
 			return false;
 		}
 		if (dirty) {
@@ -3892,11 +3987,18 @@ void BufferCache::RunGarbageCollector() {
 	}
 
 	// Publish all queued downloads before releasing their tracked pages and owners.
+	gc_times.scanned           = std::chrono::steady_clock::now();
 	const auto completion_tick = m_scheduler.CurrentTick();
 	m_scheduler.Wait(completion_tick);
+	gc_times.card_done = std::chrono::steady_clock::now();
 	m_scheduler.WaitPriorityOperations(completion_tick);
+	gc_times.published = std::chrono::steady_clock::now();
+	uint64_t gc_bytes   = 0;
+	uint64_t gc_biggest = 0;
 	for (const auto id: dirty_buffers) {
 		auto& buffer = m_slot_buffers[id];
+		gc_bytes   += buffer.Size();
+		gc_biggest  = std::max<uint64_t>(gc_biggest, buffer.Size());
 		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
 		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
 		    m_gpu_modified_ranges.Intersects(buffer.CpuAddress(), buffer.Size())) {
@@ -3910,6 +4012,7 @@ void BufferCache::RunGarbageCollector() {
 		Unregister(id);
 		m_slot_buffers.erase(id);
 	}
+	GcDownloadLog(dirty_buffers.size(), gc_bytes, gc_biggest, m_total_used_memory, gc_times);
 }
 
 void BufferCache::ProcessFaultBuffer() {

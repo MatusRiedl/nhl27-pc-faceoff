@@ -1948,6 +1948,8 @@ struct PipelineCache::ProgramCache {
 		std::vector<uint32_t>                                       code;
 		std::vector<uint32_t>                                       back_code;
 		bool                                                        stored = false;
+		// A program of the shader record (QueueReplay): its guest reads come from the record.
+		const PipelineRecord::Program*                              replay = nullptr;
 	};
 	// Common::Thread::CompileWorkerCount gives the number of workers (6 up to 8 cores).
 
@@ -2138,6 +2140,16 @@ struct PipelineCache::ProgramCache {
 				if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 					runtime.workgroup_counts = input_info.workgroup_counts;
 				}
+				if (job.replay != nullptr) {
+					// As Get reads with `replaying` set.
+					runtime.read_memory                = ReplayRawWords;
+					runtime.read_specialization_memory = ReplayCleanWords;
+					runtime.userdata       = const_cast<PipelineRecord::Program*>(job.replay);
+					runtime.allow_compiled = false;
+					if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+						runtime.indirect_args_address = input_info.indirect_args_address;
+					}
+				}
 				if (!ShaderRecompiler::IR::MaterializeResources(*plan, runtime, resources,
 				                                                *specialization)) {
 					specialization.reset();
@@ -2283,6 +2295,90 @@ struct PipelineCache::ProgramCache {
 		std::memcpy(info.get(), bytes.data(), sizeof(InputInfo));
 		info->stage = {};
 		return info;
+	}
+
+	// Start-up: true when the permutation of this record program is compiled already (most are,
+	// from the program store). It makes the match Get makes. A wrong "false" costs a second
+	// compile on a worker; a wrong "true" leaves the program to the warm-up's Get.
+	template <typename InputInfo>
+	bool ReplayKnown(const PipelineRecord::Program& source, ShaderType stage, const ShaderParams& params,
+	                 const InputInfo& input_info) {
+		ProgramKey key;
+		key.stage           = stage;
+		key.hash            = params.hash;
+		key.user_data_count = params.user_data_count;
+		key.code_size       = static_cast<uint32_t>(params.code.size());
+		BuildStageStaticKey(input_info, key.static_state);
+		bool known = false;
+		LockPrograms();
+		if (const auto entry = programs.find(key); entry != programs.end() && !entry->second.call_source) {
+			ShaderRecompiler::IR::ResourceSnapshot       resources;
+			ShaderRecompiler::IR::ResourceSpecialization specialization;
+			ShaderRecompiler::IR::SrtRuntime             runtime {
+			    .user_data                  = std::span(params.user_data).first(params.user_data_count),
+			    .shader_base                = params.Base(),
+			    .read_memory                = ReplayRawWords,
+			    .userdata                   = const_cast<PipelineRecord::Program*>(&source),
+			    .read_specialization_memory = ReplayCleanWords,
+			};
+			runtime.allow_compiled = false;
+			if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+				runtime.workgroup_counts      = input_info.workgroup_counts;
+				runtime.indirect_args_address = input_info.indirect_args_address;
+			}
+			try {
+				Common::SoftExitScope soft_exit(true);
+				if (ShaderRecompiler::IR::MaterializeResources(entry->second.resource_plan, runtime, resources,
+				                                                specialization)) {
+					known = std::ranges::any_of(entry->second.permutations, [&](const Permutation& candidate) {
+						const auto& layout = candidate.program.bindings;
+						return layout.push_data_start_dword ==
+						           ShaderRecompiler::IR::PushData::StartFor(source.push_data_cursor,
+						                                                    layout.ShaderDataDwords()) &&
+						       candidate.specialization == specialization;
+					});
+				}
+			} catch (const Common::SoftExitError&) {
+				known = false;
+			}
+		}
+		UnlockPrograms();
+		return known;
+	}
+
+	// Start-up: queues a program of the shader record (the warm-up) to the workers, as LoadStore
+	// queues the stored programs. The key is the one Get builds for the same record, so the
+	// warm-up's Get finds the program compiled. It is not stored (Get does not store a replay).
+	template <typename InputInfo>
+	void QueueReplay(const PipelineRecord::Program& source, ShaderType stage, const ShaderParams& params,
+	                 const InputInfo& input_info) {
+		auto job                 = std::make_unique<CompileJob>();
+		job->key.stage           = stage;
+		job->key.hash            = params.hash;
+		job->key.user_data_count = params.user_data_count;
+		job->key.code_size       = static_cast<uint32_t>(params.code.size());
+		BuildStageStaticKey(input_info, job->key.static_state);
+		job->stage            = stage;
+		job->params           = params;
+		job->push_data_cursor = source.push_data_cursor;
+		job->replay           = &source;
+		job->stored           = true;
+		if constexpr (std::is_same_v<InputInfo, ShaderVertexInputInfo>) {
+			job->vertex        = std::make_unique<ShaderVertexInputInfo>(input_info);
+			job->vertex->stage = {};
+		} else if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+			job->compute        = std::make_unique<ShaderComputeInputInfo>(input_info);
+			job->compute->stage = {};
+		} else {
+			job->pixel        = std::make_unique<ShaderPixelInputInfo>(input_info);
+			job->pixel->stage = {};
+		}
+		LockPrograms();
+		in_flight[job->key]++;
+		UnlockPrograms();
+		const auto& key = job->key;
+		stored_pending.fetch_add(1, std::memory_order_relaxed);
+		queue.Push(key, std::move(job), CompileClass::Stored);
 	}
 
 	// Queues the programs of earlier sessions to the workers (before any draw runs).
@@ -2520,6 +2616,11 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 			std::fflush(stdout);
 		}
 	}
+	// After StartWorkers: the workers translate the record's programs (ProgramCache::QueueReplay).
+	if (m_warm_records != nullptr) {
+		WarmUp(*m_warm_records);
+		m_warm_records.reset();
+	}
 	PrebuildPipelines(stored_pipelines);
 	if (m_async_graphics) {
 		if (!m_late_records.empty()) {
@@ -2635,6 +2736,7 @@ void PipelineCache::InitializeDriverCache() {
 		m_driver_cache = nullptr;
 		return;
 	}
+	m_driver_cache_cold = initial_data.empty();
 	if (!initial_data.empty()) {
 		PipelineCacheLog("Vulkan pipeline cache: loaded {:.2f} MB from {}",
 		                 static_cast<double>(initial_data.size()) / 1'000'000.0, path);
@@ -2784,16 +2886,28 @@ void PipelineCache::InitializeShaderRecord() {
 		return;
 	}
 	const auto path = std::filesystem::path("_PipelineCache") / (title_id + ".shaders");
-	PipelineRecord::Records records;
-	m_record = std::make_unique<PipelineRecord::RecordFile>();
+	// Replayed by WarmUp once the compile workers run.
+	m_warm_records = std::make_unique<PipelineRecord::Records>();
+	auto& records  = *m_warm_records;
+	m_record       = std::make_unique<PipelineRecord::RecordFile>();
 	if (!m_record->Open(path, records)) {
 		PipelineCacheLog("Shader warm-up: cannot write {}; new shaders are not recorded",
 		                 Common::PathToString(path));
 	}
 	m_program_cache->record = m_record.get();
-	WarmUp(records);
 }
 
+
+// Threads that create pipelines at start-up (the warm-up and the stored pipelines): the compile
+// worker count, or KYTY_WARMUP_THREADS, and never more than there are pipelines to create.
+static uint32_t StartupPipelineThreads(size_t jobs) {
+	uint32_t threads = Common::Thread::CompileWorkerCount(Common::Thread::GetCpuTopology(),
+	                                                      std::getenv("KYTY_COMPILE_WORKERS"));
+	if (const char* value = std::getenv("KYTY_WARMUP_THREADS"); value != nullptr && value[0] != 0) {
+		threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
+	}
+	return static_cast<uint32_t>(std::clamp<size_t>(jobs, 1, std::max<uint32_t>(threads, 1)));
+}
 
 void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     if (records.programs.empty()) {
@@ -2804,11 +2918,11 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     // Shared ProgramCache/compiler state is serialized; do not race translation or insertion.
     std::vector<ShaderProgram> handles(records.programs.size());
     std::vector<ShaderRecompiler::IR::ResourceSnapshot> snapshots(records.programs.size());
-    for (size_t index = 0; index < records.programs.size(); ++index) {
-        auto& source = records.programs[index];
-        if (source.user_data.size() > ShaderParams{}.user_data.size()) continue;
+    // What a record needs before it is compiled; false: the record is not used.
+    const auto prepare = [this](auto& source, ShaderParams& params) {
+        if (source.user_data.size() > ShaderParams{}.user_data.size()) return false;
         if (source.stage == ShaderType::Vertex && source.vertex.native_draw.Enabled() &&
-            !m_graphics.native_draw_parameters_enabled) continue;
+            !m_graphics.native_draw_parameters_enabled) return false;
         if (source.stage == ShaderType::Pixel) {
             const char* quad = std::getenv("KYTY_PIXEL_QUAD_CORRECT");
             source.pixel.pixel_quad_correct = m_graphics.pixel_quad_supported &&
@@ -2819,11 +2933,54 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
             source.compute.lds_storage = source.compute.lds_size_dwords * 4u >
                 m_graphics.GetPhysicalDeviceProperties().limits.maxComputeSharedMemorySize;
         }
-        ShaderParams params;
         params.code = source.code; params.back_code = source.back_code;
         params.base = source.shader_base; params.hash = source.hash;
         params.user_data_count = static_cast<uint32_t>(source.user_data.size());
         std::copy(source.user_data.begin(), source.user_data.end(), params.user_data.begin());
+        return true;
+    };
+    // The compile workers translate the record's programs, as they do the stored programs; the
+    // loop below then finds them compiled. This thread alone took about 12 s for 1850 programs
+    // at every start (2026-12-10). The stored programs come first: they give most of the record's
+    // programs, and only the rest is queued (a queued program the store gave too was compiled
+    // twice: 6.6 s for the step). KYTY_WARMUP_WORKERS=0: this thread translates the rest.
+    const char* worker_flag = std::getenv("KYTY_WARMUP_WORKERS");
+    size_t queued = 0;
+    if (worker_flag == nullptr || worker_flag[0] != '0') {
+        (void)m_program_cache->WaitIdle(std::chrono::minutes(2));
+        const auto queue_unknown = [&](ShaderType stage, const auto& info, const PipelineRecord::Program& source,
+                                       const ShaderParams& params) {
+            if (!m_program_cache->ReplayKnown(source, stage, params, info)) {
+                m_program_cache->QueueReplay(source, stage, params, info);
+                ++queued;
+            }
+        };
+        for (auto& source: records.programs) {
+            ShaderParams params;
+            if (!prepare(source, params)) continue;
+            switch (source.stage) {
+                case ShaderType::Vertex: queue_unknown(source.vertex.logical_stage, source.vertex, source, params); break;
+                case ShaderType::Pixel: queue_unknown(ShaderType::Pixel, source.pixel, source, params); break;
+                case ShaderType::Compute: queue_unknown(ShaderType::Compute, source.compute, source, params); break;
+                default: break;
+            }
+        }
+    }
+    // The workers (they started with the stored programs) are idle before this thread uses the
+    // program cache; it also holds the program lock, as the execution thread does around Get.
+    const bool workers_idle = m_program_cache->WaitIdle(std::chrono::minutes(2));
+    const auto workers_done = std::chrono::steady_clock::now();
+    const auto permutation_count = [this] {
+        size_t count = 0;
+        for (const auto& [key, entry]: m_program_cache->programs) count += entry.permutations.size();
+        return count;
+    };
+    m_program_cache->LockPrograms();
+    const size_t compiled_before = permutation_count();
+    for (size_t index = 0; index < records.programs.size(); ++index) {
+        auto& source = records.programs[index];
+        ShaderParams params;
+        if (!prepare(source, params)) continue;
         auto cursor = source.push_data_cursor;
         m_program_cache->replaying = &source;
         switch (source.stage) {
@@ -2846,6 +3003,8 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         }
         if (handles[index]) m_program_cache->ordinals[handles[index].id] = static_cast<uint32_t>(index);
     }
+    const size_t compiled_here = permutation_count() - compiled_before;
+    const auto translated = std::chrono::steady_clock::now();
     // Replay records omit runtime pointers. Rebind both parts of the stage after
     // all permutations have been inserted, since insertion can move their programs.
     std::unordered_map<uint64_t, ShaderStageRuntime> compiled;
@@ -2853,7 +3012,24 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         for (const auto& permutation: entry.permutations)
             compiled[permutation.handle.id] = {.program = &permutation.program,
                                               .resources = &entry.resources};
-    size_t graphics_count = 0, compute_count = 0;
+    // The pipelines are prepared here, one after another; then several threads create them (the
+    // driver compiles in the calling thread: 74.6 s for these on one thread with a cold driver
+    // cache, 2026-12-10); then they go into the maps here again. A create touches only its own
+    // record and pipeline. KYTY_WARMUP_THREADS=1: one thread, as before.
+    struct GraphicsJob {
+        decltype(records.graphics.data()) record = nullptr;
+        GraphicsPipelineKey key;
+        GraphicsPrograms programs;
+        bool ps_active = false;
+        std::unique_ptr<Pipeline> pipeline;
+    };
+    struct ComputeJob {
+        decltype(records.compute.data()) record = nullptr;
+        ShaderProgram program;
+        std::unique_ptr<Pipeline> pipeline;
+    };
+    std::vector<GraphicsJob> graphics_jobs;
+    std::vector<ComputeJob> compute_jobs;
     for (auto& record: records.graphics) {
         const auto vertex = handles[record.vertex_program];
         const bool ps_active = record.pixel_program != PipelineRecord::NoProgram;
@@ -2864,25 +3040,54 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         key.ps_shader_id = pixel.id; key.vertex_input = record.vertex_input;
         key.static_params = record.static_params;
         if (m_graphics_pipelines.contains(key)) continue;
+        if (std::ranges::any_of(graphics_jobs, [&key](const auto& job) { return job.key == key; })) continue;
         GraphicsPrograms programs; programs.vertex[0] = vertex; programs.pixel = pixel;
         record.vertex.stage = compiled.at(vertex.id);
         if (ps_active) record.pixel.stage = compiled.at(pixel.id);
-        auto pipeline = std::make_unique<Pipeline>();
-        CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input,
-            std::span<const ShaderVertexInputInfo>(&record.vertex, 1),
-            ps_active ? &record.pixel : nullptr, programs, key.static_params, m_driver_cache);
-        m_graphics_pipelines.emplace(std::move(key), std::move(pipeline)); ++graphics_count;
+        graphics_jobs.push_back({&record, std::move(key), programs, ps_active, std::make_unique<Pipeline>()});
     }
+    std::unordered_set<uint64_t> compute_queued;
     for (auto& record: records.compute) {
         const auto program = handles[record.program];
         if (!program || m_compute_pipelines.contains(program.id)) continue;
+        if (!compute_queued.insert(program.id).second) continue;
         record.compute.stage = compiled.at(program.id);
         record.compute.host_subgroup_size = records.programs[record.program].compute.host_subgroup_size;
         record.compute.lds_storage = records.programs[record.program].compute.lds_storage;
-        auto pipeline = std::make_unique<Pipeline>();
-        CreatePipelineInternal(m_graphics, *pipeline, record.compute, program.module, m_driver_cache);
-        m_compute_pipelines.emplace(program.id, std::move(pipeline)); ++compute_count;
+        compute_jobs.push_back({&record, program, std::make_unique<Pipeline>()});
     }
+    m_program_cache->UnlockPrograms();
+    const size_t job_count = graphics_jobs.size() + compute_jobs.size();
+    const uint32_t warm_threads = StartupPipelineThreads(job_count);
+    {
+        std::atomic_size_t next {0};
+        const auto create = [&] {
+            for (size_t i = next.fetch_add(1); i < job_count; i = next.fetch_add(1)) {
+                if (i < graphics_jobs.size()) {
+                    auto& job = graphics_jobs[i];
+                    CreatePipelineInternal(m_graphics, *job.pipeline, job.key.rendering, job.key.vertex_input,
+                        std::span<const ShaderVertexInputInfo>(&job.record->vertex, 1),
+                        job.ps_active ? &job.record->pixel : nullptr, job.programs, job.key.static_params,
+                        m_driver_cache);
+                } else {
+                    auto& job = compute_jobs[i - graphics_jobs.size()];
+                    CreatePipelineInternal(m_graphics, *job.pipeline, job.record->compute, job.program.module,
+                                           m_driver_cache);
+                }
+            }
+        };
+        std::vector<std::jthread> helpers;
+        for (uint32_t thread = 1; thread < warm_threads; ++thread) helpers.emplace_back(create);
+        create();
+    }
+    size_t graphics_count = 0, compute_count = 0;
+    for (auto& job: graphics_jobs) {
+        m_graphics_pipelines.emplace(std::move(job.key), std::move(job.pipeline)); ++graphics_count;
+    }
+    for (auto& job: compute_jobs) {
+        m_compute_pipelines.emplace(job.program.id, std::move(job.pipeline)); ++compute_count;
+    }
+    const auto built = std::chrono::steady_clock::now();
     if (m_driver_cache != nullptr) {
         WriteDriverCache();
     }
@@ -2890,6 +3095,15 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         std::ranges::count_if(handles, [](const auto& handle) { return bool(handle); }),
         graphics_count, compute_count,
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    // Where a slow first start goes (78.5 s on a player's PC after a driver update, 2026-12-09).
+    PipelineCacheLog("Shader warm-up split: programs {:.1f}s ({:.1f}s on the workers{}, {} queued, {} compiled here), "
+                     "pipelines {:.1f}s, cache write {:.1f}s, driver cache {}, {} threads",
+        std::chrono::duration<double>(translated - start).count(),
+        std::chrono::duration<double>(workers_done - start).count(), workers_idle ? "" : ", not idle",
+        queued, compiled_here,
+        std::chrono::duration<double>(built - translated).count(),
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
+        m_driver_cache_cold ? "cold" : "warm", warm_threads);
 }
 
 std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesystem::path& path) {
@@ -3036,108 +3250,176 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 	}
 	const auto& limits = m_graphics.GetPhysicalDeviceProperties().limits;
 	size_t      built = 0, present = 0, unresolved = 0, failed = 0, late = 0;
-	m_pipeline_store->BeginPrebuild();
-	for (auto& record: records) {
-		if (std::chrono::steady_clock::now() - start > budget) {
-			late++;
-			// KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
-			if (m_async_graphics && !record.compute) {
-				m_late_records.push_back(std::move(record));
-			}
-			continue;
-		}
+	// One job per stored record, in the stored order. The checks and the inserts run on this
+	// thread; only the creation runs on several threads. On a cold driver cache the creation is
+	// the slow part: one thread built 430 of 1600 pipelines in the time limit (2026-12-10).
+	struct Job {
+		enum class State { Unresolved, Present, Failed, Waiting, Built, Late };
+		StoredPipeline*                        record  = nullptr;
+		const Resolved*                        program = nullptr;
+		const Resolved*                        pixel   = nullptr;
+		GraphicsPipelineKey                    key;
+		std::unique_ptr<ShaderVertexInputInfo> vertex;
+		std::unique_ptr<ShaderPixelInputInfo>  pixel_info;
+		std::unique_ptr<Pipeline>              pipeline;
+		State                                  state = State::Unresolved;
+	};
+	std::vector<Job> jobs(records.size());
+	std::unordered_set<GraphicsPipelineKey, GraphicsPipelineKeyHash> graphics_queued;
+	std::unordered_set<uint64_t>                                     compute_queued;
+	size_t                                                           waiting = 0;
+	for (size_t index = 0; index < records.size(); index++) {
+		auto& record = records[index];
+		auto& job    = jobs[index];
+		job.record   = &record;
 		const auto program = resolved.find(record.program_uid);
 		const auto pixel   = record.pixel ? resolved.find(record.pixel_uid) : resolved.end();
 		if (program == resolved.end() || (record.pixel && pixel == resolved.end())) {
-			unresolved++;
 			// Its programs may still be compiling: the background thread tries again.
-			if (m_async_graphics && !record.compute) {
-				m_late_records.push_back(std::move(record));
-			}
 			continue;
 		}
 		// The pipeline is built from the handles the names resolve to and stored under a key
 		// made of the same handles, exactly as a first use would.
-		const auto& handle = program->second.handle;
-		enum class Result { Built, Present, Failed } result = Result::Failed;
-		auto pipeline = std::make_unique<Pipeline>();
+		job.program        = &program->second;
+		job.pixel          = record.pixel ? &pixel->second : nullptr;
+		const auto& handle = job.program->handle;
+		job.state          = Job::State::Failed;
 		try {
 			const Common::SoftExitScope soft_exit(true);
 			if (record.compute) {
-				if (program->second.stage.program->stage != ShaderType::Compute) {
-					result = Result::Failed;
-				} else if (m_compute_pipelines.contains(handle.id)) {
-					result = Result::Present;
-				} else {
-					ShaderComputeInputInfo info;
-					std::memcpy(&info, record.input_info.data(), sizeof(info));
-					info.stage              = program->second.stage;
-					info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
-					info.lds_storage = info.lds_size_dwords * 4u > limits.maxComputeSharedMemorySize;
-					CreatePipelineInternal(m_graphics, *pipeline, info, handle.module, m_driver_cache);
-					if (pipeline->pipeline != nullptr && pipeline->pipeline_layout != nullptr) {
-						pipeline->prebuilt = true;
-						m_compute_pipelines.emplace(handle.id, std::move(pipeline));
-						result = Result::Built;
-					}
+				if (job.program->stage.program->stage != ShaderType::Compute) {
+					continue;
+				}
+				// A second record of one pipeline counts as present.
+				if (m_compute_pipelines.contains(handle.id) || !compute_queued.insert(handle.id).second) {
+					job.state = Job::State::Present;
+					continue;
 				}
 			} else {
-				auto vertex = std::make_unique<ShaderVertexInputInfo>();
-				std::memcpy(vertex.get(), record.input_info.data(), sizeof(ShaderVertexInputInfo));
-				std::unique_ptr<ShaderPixelInputInfo> pixel_info;
+				job.vertex = std::make_unique<ShaderVertexInputInfo>();
+				std::memcpy(job.vertex.get(), record.input_info.data(), sizeof(ShaderVertexInputInfo));
 				if (record.pixel) {
-					pixel_info = std::make_unique<ShaderPixelInputInfo>();
-					std::memcpy(pixel_info.get(), record.pixel_info.data(), sizeof(ShaderPixelInputInfo));
+					job.pixel_info = std::make_unique<ShaderPixelInputInfo>();
+					std::memcpy(job.pixel_info.get(), record.pixel_info.data(), sizeof(ShaderPixelInputInfo));
 				}
-				const auto vertex_stage = program->second.stage.program->stage;
-				const bool usable =
+				const auto& vertex       = job.vertex;
+				const auto  vertex_stage = job.program->stage.program->stage;
+				const bool  usable =
 				    vertex->logical_stage == ShaderType::Vertex && vertex->resources_num >= 0 &&
 				    vertex->resources_num <= ShaderVertexInputInfo::RES_MAX && vertex->buffers_num >= 0 &&
 				    vertex->buffers_num <= ShaderVertexInputInfo::RES_MAX &&
 				    vertex_stage != ShaderType::Pixel && vertex_stage != ShaderType::Compute &&
 				    (!record.pixel ||
-				     (pixel_info->input_num <= std::size(pixel_info->interpolator_settings) &&
-				      pixel->second.stage.program->stage == ShaderType::Pixel));
-				GraphicsPipelineKey key;
-				key.rendering            = record.rendering;
-				key.vertex_shader_ids[0] = handle.id;
-				key.ps_shader_id         = record.pixel ? pixel->second.handle.id : 0;
-				key.vertex_input         = record.vertex_input;
-				key.static_params        = record.static_params;
+				     (job.pixel_info->input_num <= std::size(job.pixel_info->interpolator_settings) &&
+				      job.pixel->stage.program->stage == ShaderType::Pixel));
+				job.key.rendering            = record.rendering;
+				job.key.vertex_shader_ids[0] = handle.id;
+				job.key.ps_shader_id         = record.pixel ? job.pixel->handle.id : 0;
+				job.key.vertex_input         = record.vertex_input;
+				job.key.static_params        = record.static_params;
 				if (!usable) {
-					result = Result::Failed;
-				} else if (m_graphics_pipelines.contains(key)) {
-					result = Result::Present;
-				} else {
-					vertex->stage = program->second.stage;
-					GraphicsPrograms programs;
-					programs.vertex[0] = handle;
-					if (record.pixel) {
-						pixel_info->stage = pixel->second.stage;
-						programs.pixel    = pixel->second.handle;
-					}
-					CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input,
-					                       std::span<const ShaderVertexInputInfo>(vertex.get(), 1),
-					                       pixel_info.get(), programs, key.static_params, m_driver_cache);
-					if (pipeline->pipeline != nullptr && pipeline->pipeline_layout != nullptr) {
-						pipeline->prebuilt    = true;
-						pipeline->input_check =
-						    GraphicsInputCheck(key.vertex_input, key.static_params, *vertex, pixel_info.get());
-						m_graphics_pipelines.emplace(std::move(key), std::move(pipeline));
-						result = Result::Built;
-					}
+					continue;
+				}
+				if (m_graphics_pipelines.contains(job.key) || !graphics_queued.insert(job.key).second) {
+					job.state = Job::State::Present;
+					continue;
+				}
+				job.vertex->stage = job.program->stage;
+				if (record.pixel) {
+					job.pixel_info->stage = job.pixel->stage;
 				}
 			}
+			job.pipeline = std::make_unique<Pipeline>();
+			job.state    = Job::State::Waiting;
+			waiting++;
 		} catch (const Common::SoftExitError&) {
-			result = Result::Failed;
+			job.state = Job::State::Failed;
 		}
-		if (pipeline != nullptr) {
+	}
+	const uint32_t threads = StartupPipelineThreads(waiting);
+	m_pipeline_store->BeginPrebuild();
+	{
+		std::atomic_size_t next {0};
+		const auto         create = [&] {
+            for (size_t i = next.fetch_add(1); i < jobs.size(); i = next.fetch_add(1)) {
+                auto& job = jobs[i];
+                if (job.state != Job::State::Waiting) {
+                    continue;
+                }
+                if (std::chrono::steady_clock::now() - start > budget) {
+                    // KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
+                    job.state = Job::State::Late;
+                    continue;
+                }
+                const auto& record = *job.record;
+                const auto& handle = job.program->handle;
+                job.state          = Job::State::Failed;
+                try {
+                    // The scope counts per thread.
+                    const Common::SoftExitScope soft_exit(true);
+                    if (record.compute) {
+                        ShaderComputeInputInfo info;
+                        std::memcpy(&info, record.input_info.data(), sizeof(info));
+                        info.stage              = job.program->stage;
+                        info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
+                        info.lds_storage = info.lds_size_dwords * 4u > limits.maxComputeSharedMemorySize;
+                        CreatePipelineInternal(m_graphics, *job.pipeline, info, handle.module, m_driver_cache);
+                    } else {
+                        GraphicsPrograms programs;
+                        programs.vertex[0] = handle;
+                        if (record.pixel) {
+                            programs.pixel = job.pixel->handle;
+                        }
+                        CreatePipelineInternal(m_graphics, *job.pipeline, job.key.rendering, job.key.vertex_input,
+                                               std::span<const ShaderVertexInputInfo>(job.vertex.get(), 1),
+                                               job.pixel_info.get(), programs, job.key.static_params,
+                                               m_driver_cache);
+                    }
+                    if (job.pipeline->pipeline != nullptr && job.pipeline->pipeline_layout != nullptr) {
+                        job.state = Job::State::Built;
+                    }
+                } catch (const Common::SoftExitError&) {
+                    job.state = Job::State::Failed;
+                }
+            }
+		};
+		std::vector<std::jthread> helpers;
+		for (uint32_t thread = 1; thread < threads; ++thread) {
+			helpers.emplace_back(create);
+		}
+		create();
+	}
+	for (auto& job: jobs) {
+		auto& record = *job.record;
+		switch (job.state) {
+			case Job::State::Built:
+				job.pipeline->prebuilt = true;
+				if (record.compute) {
+					m_compute_pipelines.emplace(job.program->handle.id, std::move(job.pipeline));
+				} else {
+					job.pipeline->input_check = GraphicsInputCheck(job.key.vertex_input, job.key.static_params,
+					                                               *job.vertex, job.pixel_info.get());
+					m_graphics_pipelines.emplace(std::move(job.key), std::move(job.pipeline));
+				}
+				built++;
+				break;
+			case Job::State::Present: present++; break;
+			case Job::State::Failed: failed++; break;
+			case Job::State::Unresolved:
+			case Job::State::Waiting:
+			case Job::State::Late:
+				unresolved += job.state == Job::State::Unresolved ? 1 : 0;
+				late += job.state == Job::State::Unresolved ? 0 : 1;
+				// KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
+				if (m_async_graphics && !record.compute) {
+					m_late_records.push_back(std::move(record));
+				}
+				break;
+		}
+		if (job.pipeline != nullptr) {
 			// Not taken: what a failed creation left behind is freed.
-			DestroyPipeline(*pipeline);
+			DestroyPipeline(*job.pipeline);
 		}
-		built += result == Result::Built ? 1 : 0;
-		present += result == Result::Present ? 1 : 0;
-		failed += result == Result::Failed ? 1 : 0;
 	}
 	m_pipeline_store->EndPrebuild();
 	m_prebuilt.store(built, std::memory_order_relaxed);
@@ -3146,9 +3428,10 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 		m_unsaved_pipelines.fetch_add(built, std::memory_order_relaxed);
 	}
 	PipelineCacheLog("Pipeline store: {} stored; built {} in {:.1f}s after {:.1f}s for the programs{}; "
-	                 "{} were built already, {} without their programs, {} failed, {} past the time limit",
+	                 "{} were built already, {} without their programs, {} failed, {} past the time limit, "
+	                 "{} threads",
 	                 records.size(), built, seconds() - waited, waited,
-	                 compiled ? "" : " (not all compiled)", present, unresolved, failed, late);
+	                 compiled ? "" : " (not all compiled)", present, unresolved, failed, late, threads);
 }
 
 void PipelineCache::StoreGraphicsPipeline(const GraphicsPipelineKey&             key,

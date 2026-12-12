@@ -28,6 +28,49 @@ Online play uses the same build, settings, saves and shader cache as offline pla
   router to your PC.
 - VPN programs can stay on: the emulator uses the network card that Windows uses for the Internet.
 
+## Friends and challenges
+
+Press **F3** in the game for the friends panel, a slim column on the right. While it is open, the mouse and keyboard go to
+the panel and not to the game; **Esc** goes back, **F3** closes it.
+
+- **+** finds a player by online ID and sends a friend request. Requests show at the top of the list (Accept or ×).
+- Friends show what they are doing: online, in Online Versus, searching (Casual or Competitive), in a match, in World of
+  CHEL. Hover a friend for **Chat** and **VS**; right-click for more (message, challenge, remove, block).
+- Chat: click a friend, type, Enter sends. Unread messages show as a count. During a match or in a CHEL party, the panel
+  also has the match or party chat.
+- **Challenge a friend.** NHL 27 has no way to invite one player into Online Versus. So **VS** sends a challenge
+  (Casual or Competitive). When you click **Accept** on a friend's challenge, Faceoff takes you from the main menu to
+  Online Versus team selection (it presses the buttons for you, about 15 seconds). Faceoff presses buttons only after
+  your own Accept click, never because of a server reply. The friend who sent the challenge gets a notice to go to
+  Online Versus. A key or pad press of yours stops the presses at once. Pick your team, choose the same game type and
+  search: the server keeps you two for each other and nobody else, for ten minutes. To find the selected main menu tab,
+  Faceoff first presses R1 four times (once around the tabs). If it does not find the tabs, it stops there and a notice
+  tells you to go to Online Versus yourself. A small bar at the top of the screen reminds you of the challenge.
+- New messages, requests and challenges show as small notices in the top right corner, also while the panel is closed;
+  their buttons can be clicked.
+
+**Friends in other NHL games.** The panel is the same friends panel that the online server's NHL 17 and NHL 20 games
+use. Join its friends network to have one friends list for all of them: friends who play NHL 17 or NHL 20 show with the
+game and the name they use there, and you can chat with them. **VS** shows only for friends in NHL 27 on the same game
+version. Friends see where you are: Online Versus, World of CHEL, or an online match with the score, period and clock.
+
+- **Join** (at the top of the panel; your NHL 27 friends stay below it) takes one click: a name (your NHL 27 name is
+  suggested), no password. This PC then keeps your network ID.
+- **Sign in** takes a one-time code made on a PC that is signed in, or your name and password if your ID has one.
+- **Join with Discord / Sign in with Discord** opens Discord in your web browser. After you choose Authorize there, the
+  panel signs you in. Only your Discord user id and name are read.
+- **Your ID** (the person icon at the top of the panel) makes sign-in codes for your other PCs, connects Discord and adds
+  a password. Until you do one of these or sign in on a second PC, your ID lives only on this PC.
+- **NHL 27 players** at the top of the list shows how many players are online and opens the list of every NHL 27 player
+  on the network, with **Add** on each.
+- Names, passwords and codes go straight to the network's ID service over HTTPS, never through the game server. Your PC
+  keeps the ID in a file in your Windows app data folder, shared with the server's launcher and its other games. It
+  holds a secret for this PC, not your password. Faceoff links your NHL 27 account to it with a one-time ticket that
+  works only for that account; a PC that already has an ID links on its own. Joining carries your NHL 27 friends over.
+
+The panel needs an online server with the friends service. On other servers it says that the server has no friends
+list. Requests are signed with your ID file's secret, which never leaves your PC.
+
 ## Your ID file
 
 The Multiplayer tab shows your ID file (**Change** → **Show my ID file**). It holds your online ID and the secret that proves
@@ -50,6 +93,8 @@ that the name is yours.
 - For this one start, the emulator replaces the key of the certificate authority that the game trusts with the
   server's, in memory. The game files do not change. No private key is included.
 - The online code does nothing in offline play.
+- The friends panel starts only with online play. It talks to the friends network's ID service over HTTPS
+  only to link an ID that this PC already has, and when you join or sign in in the panel.
 
 ## Live rink
 
@@ -64,3 +109,12 @@ the game's memory once per match, which takes about a second on its own thread.
 - Only game state is sent: positions, clock, period, goals and team stats. Each report is signed with your sign-in secret, which
   itself never leaves the PC. The server accepts reports only from players in a running online match.
 - Nothing is read or sent in offline play, in menus, or for other games and versions.
+
+## Build info
+
+So the online server's admins can tell which Faceoff a player runs when they look into a problem, Faceoff sends its
+build after sign-in and then once an hour: the build name shown in the window title, the release or commit, the game's
+title ID and version, the Windows version and, on Wine or Proton, Wine's version.
+
+- Nothing else is sent: no paths, hardware IDs or addresses. It is signed like the live rink reports.
+- It is sent only when online is on, for any game played online. Nothing is sent in offline play.

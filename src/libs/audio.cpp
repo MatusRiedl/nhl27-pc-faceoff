@@ -17,6 +17,9 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <magic_enum.hpp>
 #include <vector>
@@ -130,6 +133,8 @@ private:
 		bool        queue_primed = false;
 		int         channels_num = 0;
 		int         volume[12]   = {};
+		// The device plays 2 channels and the game sends 8 or 12: we make the stereo mix (StereoMixGain).
+		bool        stereo_mix   = false;
 
 		SDL_AudioStream*                      stream  = nullptr;
 		Controller::DualSenseHaptics::Stream* haptics = nullptr;
@@ -170,6 +175,162 @@ private:
 };
 
 static Audio* g_audio = nullptr;
+
+// Faceoff's "Game volume": KYTY_AUDIO_GAIN is a percentage (25..400); unset or 100 = unchanged.
+// It applies to the main output (not the controller speaker or vibration ports).
+static float ParseMasterGain(const char* value) {
+	if (value == nullptr || value[0] == 0) {
+		return 1.0f;
+	}
+	char*      end     = nullptr;
+	const long percent = std::strtol(value, &end, 10);
+	if (end == value || *end != 0) {
+		return 1.0f; // not a number: the game's own level
+	}
+	return static_cast<float>(std::clamp<long>(percent, 25, 400)) / 100.0f;
+}
+
+// Read once; a negative value means "not read yet" (the tests set it back).
+static std::atomic<float> g_master_gain {-1.0f};
+
+// The stereo mix of an 8-channel port for a 2-channel device. SDL's own mix divides the weights so
+// that they add up to 1: the front channels get 0.212 (-13.5 dB), and the game sounds very quiet
+// (GitHub issue 10). We keep SDL's balance between the channels and set the level of the front
+// channels: KYTY_AUDIO_STEREO_MIX = their weight in percent (default 100 = unchanged level, the
+// mix is clamped; 21 = as loud as SDL's mix; 0 = SDL makes the mix as before).
+static float ParseStereoMix(const char* value) {
+	if (value == nullptr || value[0] == 0) {
+		return 1.0f;
+	}
+	char*      end     = nullptr;
+	const long percent = std::strtol(value, &end, 10);
+	if (end == value || *end != 0) {
+		return 1.0f;
+	}
+	return static_cast<float>(std::clamp<long>(percent, 0, 100)) / 100.0f;
+}
+
+static std::atomic<float> g_stereo_mix {-1.0f};
+
+static float StereoMixGain() {
+	float mix = g_stereo_mix.load(std::memory_order_relaxed);
+	if (mix < 0.0f) {
+		mix = ParseStereoMix(std::getenv("KYTY_AUDIO_STEREO_MIX"));
+		g_stereo_mix.store(mix, std::memory_order_relaxed);
+	}
+	return mix;
+}
+
+// Keeps a sample inside the float range without the hard edge of a clamp. Up to 0.8 the sample is
+// unchanged; above that a curve comes close to 1.0 and never passes it. A game volume over 100 % and
+// a loud stereo mix then sound pressed together, not broken.
+static float SoftLimit(float sample) {
+	constexpr float KNEE  = 0.8f;
+	const float     level = std::fabs(sample);
+	if (level <= KNEE) {
+		return sample;
+	}
+	const float limited = KNEE + (1.0f - KNEE) * std::tanh((level - KNEE) / (1.0f - KNEE));
+	return sample < 0.0f ? -limited : limited;
+}
+
+// One frame in SDL's 8-channel order (FL FR FC LFE BL BR SL SR) to stereo. The weights are SDL's
+// 7.1 to stereo weights divided by the front weight, times the front level; the result goes through
+// the soft limit.
+static void MixStereoFrame(const float* wide, float front, float* stereo) {
+	static constexpr float SAME[8]  = {1.0f, 0.0f, 0.70925f, 0.31466f, 0.85462f, 0.52423f, 0.91630f, 0.40529f};
+	static constexpr float OTHER[8] = {0.0f, 1.0f, 0.70925f, 0.31466f, 0.52423f, 0.85462f, 0.40529f, 0.91630f};
+	float left = 0.0f, right = 0.0f;
+	for (uint32_t ch = 0; ch < 8; ch++) {
+		left  += wide[ch] * SAME[ch];
+		right += wide[ch] * OTHER[ch];
+	}
+	stereo[0] = SoftLimit(left * front);
+	stereo[1] = SoftLimit(right * front);
+}
+
+static float MasterGain() {
+	float gain = g_master_gain.load(std::memory_order_relaxed);
+	if (gain < 0.0f) {
+		gain = ParseMasterGain(std::getenv("KYTY_AUDIO_GAIN"));
+		g_master_gain.store(gain, std::memory_order_relaxed);
+		if (gain != 1.0f) {
+			std::printf("NHL27AUDIO: game volume %.0f %%\n", gain * 100.0f);
+			std::fflush(stdout);
+		}
+	}
+	return gain;
+}
+
+// KYTY_AUDIO_LEVEL_LOG=1: about every 10 s and per channel layout (2, 8 or 12 channels), the highest
+// sample level the game sent to the main output as a fraction of full scale (before the port volume
+// and the game volume). For 8 and more channels also "stereo": the highest level of the stereo
+// mix-down that a 2-channel device plays (SDL's weights, which add up to 1), and "front": the level
+// of the two front channels alone. stereo * 4.72 is the mix with the front channels at full weight.
+static void LogOutputLevel(const void* data, uint32_t frames, uint32_t channels, bool is_float, int port_volume,
+                           float gain) {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_AUDIO_LEVEL_LOG");
+		return value != nullptr && value[0] == '1';
+	}();
+	if (!enabled || data == nullptr || channels == 0) {
+		return;
+	}
+	struct Level {
+		std::atomic<float>    peak {0.0f}, front {0.0f}, stereo {0.0f};
+		std::atomic<uint64_t> total {0};
+		std::atomic<uint64_t> next {48000ull * 10};
+	};
+	static Level levels[3];
+	auto&        slot = levels[channels >= 12 ? 2 : channels >= 8 ? 1 : 0];
+	// Weights of SDL's 7.1 to stereo mix for the left output: FL FR FC LFE, then two pairs. The game's
+	// order of the two pairs (side/back) is not used here: the two weights differ by 7 % only.
+	static constexpr float left[8]  = {0.2119f, 0.0f, 0.1503f, 0.0667f, 0.1811f, 0.1111f, 0.1941f, 0.0859f};
+	static constexpr float right[8] = {0.0f, 0.2119f, 0.1503f, 0.0667f, 0.1111f, 0.1811f, 0.0859f, 0.1941f};
+	float level = 0.0f, front = 0.0f, stereo = 0.0f;
+	for (uint32_t frame = 0; frame < frames; frame++) {
+		float mix_l = 0.0f, mix_r = 0.0f;
+		for (uint32_t ch = 0; ch < channels; ch++) {
+			const auto  index  = static_cast<size_t>(frame) * channels + ch;
+			const float sample = is_float ? static_cast<const float*>(data)[index]
+			                              : static_cast<float>(static_cast<const int16_t*>(data)[index]) / 32768.0f;
+			level = std::max(level, std::abs(sample));
+			if (ch < 2) {
+				front = std::max(front, std::abs(sample));
+			}
+			if (channels >= 8 && ch < 8) {
+				mix_l += sample * left[ch];
+				mix_r += sample * right[ch];
+			}
+		}
+		stereo = std::max({stereo, std::abs(mix_l), std::abs(mix_r)});
+	}
+	const auto raise = [](std::atomic<float>& top, float value) {
+		float seen = top.load(std::memory_order_relaxed);
+		while (value > seen && !top.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+		}
+	};
+	raise(slot.peak, level);
+	raise(slot.front, front);
+	raise(slot.stereo, stereo);
+	const uint64_t count = slot.total.fetch_add(frames, std::memory_order_relaxed) + frames;
+	uint64_t       due   = slot.next.load(std::memory_order_relaxed);
+	if (count >= due && slot.next.compare_exchange_strong(due, count + 48000ull * 10, std::memory_order_relaxed)) {
+		const auto db = [](float value) { return value > 0.0f ? 20.0f * std::log10(value) : -120.0f; };
+		const float top = slot.peak.exchange(0.0f, std::memory_order_relaxed);
+		const float fr  = slot.front.exchange(0.0f, std::memory_order_relaxed);
+		const float mix = slot.stereo.exchange(0.0f, std::memory_order_relaxed);
+		if (channels >= 8) {
+			std::printf("NHL27AUDIO: level ch=%u peak=%.3f (%.1f dB) front=%.3f stereo=%.4f (%.1f dB) port_volume=%d "
+			            "game_volume=%.2f\n",
+			            channels, top, db(top), fr, mix, db(mix), port_volume, gain);
+		} else {
+			std::printf("NHL27AUDIO: level ch=%u peak=%.3f (%.1f dB) port_volume=%d game_volume=%.2f\n", channels, top,
+			            db(top), port_volume, gain);
+		}
+		std::fflush(stdout);
+	}
+}
 
 namespace AudioInternal {
 
@@ -257,7 +418,7 @@ uint32_t Audio::BytesPerSample(Format format) {
 
 uint32_t Audio::OutputChannels(const PortOut& port) {
 	// SDL only takes up to 8 channels. Keep the guest buffer's channel count separate.
-	return std::min(port.channels_num, 8);
+	return port.stereo_mix ? 2 : std::min(port.channels_num, 8);
 }
 
 SDL_AudioFormat Audio::SdlFormat(Format format) {
@@ -270,6 +431,13 @@ bool Audio::OpenSdlDevice(PortOut* port) {
 	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
 		LOGF("AudioOut: SDL audio init failed: %s\n", SDL_GetError());
 		return false;
+	}
+
+	port->stereo_mix = false;
+	if (port->channels_num >= 8 && FormatIsFloat(port->format) && StereoMixGain() > 0.0f) {
+		SDL_AudioSpec playback {};
+		port->stereo_mix = SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &playback, nullptr) &&
+		                   playback.channels > 0 && playback.channels <= 2;
 	}
 
 	SDL_AudioSpec desired {};
@@ -292,6 +460,17 @@ bool Audio::OpenSdlDevice(PortOut* port) {
 
 	LOGF("AudioOut: opened SDL stream (%d Hz, %d ch, format 0x%04x)\n", desired.freq,
 	     desired.channels, static_cast<unsigned>(desired.format));
+	static std::atomic<uint32_t> lines {0};
+	if (lines.fetch_add(1, std::memory_order_relaxed) < 16) {
+		SDL_AudioSpec source {}, device {};
+		const bool    known = SDL_GetAudioStreamFormat(port->stream, &source, &device);
+		std::printf("NHL27AUDIO: output type=%d %d Hz, game %d ch %s, sent %d ch, device %d ch, %d Hz, stereo mix %s "
+		            "(front %.0f %%)\n",
+		            port->type, desired.freq, port->channels_num, FormatIsFloat(port->format) ? "float" : "16-bit",
+		            desired.channels, known ? device.channels : 0, known ? device.freq : 0,
+		            port->stereo_mix ? "ours" : "none or SDL's", StereoMixGain() * 100.0f);
+		std::fflush(stdout);
+	}
 	return true;
 }
 
@@ -327,7 +506,7 @@ const void* Audio::PrepareOutputBuffer(const PortOut& port, const void* data,
 		volume_changed |= scales[ch] != 1.0;
 	}
 
-	if (!volume_changed && !reorder) {
+	if (!volume_changed && !reorder && !port.stereo_mix) {
 		return data;
 	}
 
@@ -340,19 +519,31 @@ const void* Audio::PrepareOutputBuffer(const PortOut& port, const void* data,
 		auto*       dst = reinterpret_cast<float*>(buffer->data());
 		const auto* src = static_cast<const float*>(data);
 
+		const float    front         = StereoMixGain();
+		const uint32_t wide_channels = port.stereo_mix ? 8 : output_channels;
 		for (uint32_t frame = 0; frame < frames; frame++) {
-			for (uint32_t ch = 0; ch < output_channels; ch++) {
+			// A stereo mix first builds the 8-channel frame here, then folds it into the output.
+			float  wide_frame[8];
+			float* wide = port.stereo_mix ? wide_frame : dst + frame * output_channels;
+			for (uint32_t ch = 0; ch < wide_channels; ch++) {
 				const auto src_ch = reorder ? SDL_8CH_MAP[ch] : ch;
-				dst[frame * output_channels + ch] =
-				    static_cast<float>(src[frame * channels + src_ch] * scales[src_ch]);
+				wide[ch]          = static_cast<float>(src[frame * channels + src_ch] * scales[src_ch]);
 			}
 			if (channels == 12) {
 				// Add the four top channels to their front/back channels, turning 12 into 8.
 				// SDL handles the rest if the output device has fewer channels.
 				static constexpr uint32_t HEIGHT_DST[4] = {0, 1, 4, 5};
 				for (uint32_t ch = 0; ch < 4; ch++) {
-					dst[frame * output_channels + HEIGHT_DST[ch]] +=
-					    static_cast<float>(src[frame * channels + 8 + ch] * scales[8 + ch]);
+					wide[HEIGHT_DST[ch]] += static_cast<float>(src[frame * channels + 8 + ch] * scales[8 + ch]);
+				}
+			}
+			if (port.stereo_mix) {
+				MixStereoFrame(wide, front, dst + frame * output_channels);
+			} else if (gain > 1.0f) {
+				// The game volume is above 100 %: keep the samples in the float range.
+				for (uint32_t ch = 0; ch < output_channels; ch++) {
+					auto& sample = dst[frame * output_channels + ch];
+					sample       = SoftLimit(sample);
 				}
 			}
 		}
@@ -564,7 +755,11 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 		        ? Controller::GetSettingScale(Controller::Setting::SpeakerVolume)
 		    : port.type == AUDIO_OUT_PORT_TYPE_VIBRATION
 		        ? Controller::GetSettingScale(Controller::Setting::VibrationIntensity)
-		        : 1.0f;
+		        : MasterGain();
+		if (port.type != AUDIO_OUT_PORT_TYPE_PADSPK && port.type != AUDIO_OUT_PORT_TYPE_VIBRATION) {
+			LogOutputLevel(params[i].data, port.samples_num, static_cast<uint32_t>(port.channels_num),
+			               FormatIsFloat(port.format), port.volume[0], gain);
+		}
 
 		uint64_t controller_queued_us = 0;
 		bool controller_uses_bluetooth = false;

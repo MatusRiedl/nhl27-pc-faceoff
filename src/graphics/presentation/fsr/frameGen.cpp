@@ -126,8 +126,8 @@ const char* StatusName(sl::DLSSGStatus status) {
 //   KYTY_DLSSG_TAG_LIFETIME=present  tags valid until present (default: copied at tag time)
 //   KYTY_DLSSG_REFLEX_SLEEP=n   0 never, 1 on the CPU flip path (default), 2 also on the GPU path
 //   KYTY_DLSSG_ALLOW_UNSIGNED=1 skip the NVIDIA signature check of sl.interposer.dll (development DLLs)
-//   KYTY_DLSSG_RECREATE=n       swapchain recreate for a switch: 1 each time (before v0.50), 0 never
-//                               (default: at the first switch-on only)
+//   KYTY_DLSSG_RECREATE=n       swapchain recreate for a switch: 1 each time (before v0.50), first at the
+//                               first switch-on only (v0.50 - v0.55); default and 0: never
 //   KYTY_DLSSG_DEVICE_IDLE=0    before a swapchain is destroyed wait for our queue only (before v0.50)
 //   KYTY_DLSSG_DBG_TOGGLE=n     forces the gate off and on every n presents (above 100)
 struct Config {
@@ -139,7 +139,7 @@ struct Config {
 	uint32_t       frames         = 1;
 	int            reflex_sleep   = 1;
 	uint32_t       toggle         = 0;
-	SwitchRecreate recreate       = SwitchRecreate::FirstOn;
+	SwitchRecreate recreate       = SwitchRecreate::Never;
 	bool           device_idle    = true;
 };
 
@@ -161,10 +161,8 @@ Config ReadConfig() {
 	if (const char* v = std::getenv("KYTY_DLSSG_REFLEX_SLEEP")) {
 		c.reflex_sleep = std::clamp(std::atoi(v), 0, 2);
 	}
-	if (EnvIs("KYTY_DLSSG_RECREATE", "1")) {
-		c.recreate = SwitchRecreate::Always;
-	} else if (EnvIs("KYTY_DLSSG_RECREATE", "0")) {
-		c.recreate = SwitchRecreate::Never;
+	if (const char* v = std::getenv("KYTY_DLSSG_RECREATE")) {
+		c.recreate = SwitchRecreateFor(v);
 	}
 	c.device_idle = !EnvIs("KYTY_DLSSG_DEVICE_IDLE", "0");
 	if (const char* v = std::getenv("KYTY_DLSSG_DBG_TOGGLE")) {

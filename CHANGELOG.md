@@ -2,6 +2,56 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.60.0
+
+- 🎮 **Frame generation: no lost card when it switches on.** On one player's PC the graphics card was lost (the game
+  closed) when frame generation switched on at the first match. Frame generation no longer rebuilds the window's
+  frame chain when it switches on or off: the chain gets the frame generation mode from the start. On the test PC:
+  21 switch-ons at 4x, no error. The cause on that PC is not proven; please report it if it happens again.
+- 🚀 **Faster start.** The shader warm-up at start-up now runs on several threads: about 5 s at a normal start, before
+  about 12.5 s (test PC). After a graphics driver update, with frame generation: 19 s, before 87 s.
+- ⚡ **Faster matches.** When the game reads data the graphics card has already finished, it no longer waits behind
+  all the other card work: fewer short stops, most of all in replays and intros. Only on cards with more than 8 GB:
+  on an imitation of an 8 GB card it gave no clear gain, so smaller cards keep the v0.55 way.
+- 🧊 **Cards with 8 GB or less: fewer long waits.** When the card is full, the emulator copies images the card drew
+  back to game memory before it frees them. That copy held the card for 0.2-0.5 s each time; now it runs in card
+  memory. At a replay start, the copy-back of a big game buffer took 0.25-0.33 s; now 0.10-0.14 s. Tests with an
+  imitation of a 6 GB and an 8 GB card: waits of 100 ms or more went from 17-43 a lap to 3-8 in most laps (18-25 in
+  laps where the game used more card memory than the budget). Not tested on a real small card. A full 6 GB card can still stop at a replay start (a replay needs about 1.3 GB more card memory).
+- 🔊 **Game volume.** Play tab → **Game volume**, 50-300 %. The game was very quiet on 2-channel devices (most
+  headsets and speakers): the emulator now makes its own stereo mix of the game's 8 channels, about 13 dB louder than
+  before, with a soft limit in place of hard clipping.
+- 🌐 **Game language.** Play tab → **Game language**. **Auto** uses the Windows display language when the game has
+  it (Czech, English, Finnish, French, German, Swedish), else US English. The menu text changes with it.
+- 🖼️ **No stop at a big image read.** The emulator stopped with "failed to map reusable download buffer" when the
+  game read back an image bigger than the 64 MiB download buffer. Such an image now gets a buffer of its own.
+- 📡 **Live rinks work again, also while you play.** The website changed how it sends live games, and Faceoff follows
+  it now. The live rinks and numbers on the Multiplayer tab no longer stop while the game runs (your own online match
+  included). While the game runs, the rinks draw at about 30 frames a second.
+- 🪟 **A blank window starts Faceoff again.** When Faceoff opens to a blank dark window (seen with RivaTuner
+  Statistics Server, the MSI Afterburner overlay), it now closes and opens again by itself, up to 3 times. If it
+  still fails, it tells you what to change in RTSS.
+- 👥 **Friends panel (F3), ALPHA.** A slim panel on the right of the game: find players, friend requests, what your
+  friends are doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the
+  right under "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets
+  no input. Notices for new messages, requests and challenges in the top right corner. Online play only.
+- 🌐 **One friends list across NHL games, ALPHA.** The panel is the same one the online server's NHL 17 and NHL 20 games
+  use. Join its friends network right in the panel (one click: a name, no password; or a sign-in code from another PC,
+  or Discord in your web browser). Then friends who play NHL 17 or NHL 20 show up too, with the game they play, and you
+  can chat with them. **NHL 27 players** at the top lists every NHL 27 player on the network, with **Add**. See
+  [online](docs/online.md#friends-and-challenges).
+- 📍 **Where your friends are.** Friends see that you are in Online Versus, World of CHEL, or an online match with the
+  score, period and clock.
+- ⚔️ **Challenge a friend to Online Versus, ALPHA.** VS on a friend sends a Casual or Competitive challenge. When you
+  click Accept on a friend's challenge, Faceoff takes you from the main menu straight to Online Versus team selection (a
+  key or pad press stops it); the friend who sent it gets a notice to go there. Pick a team, search that mode, and you
+  are matched only with each other. VS shows only for friends in NHL 27 on the same game version.
+- 🔤 **Sharper overlay text.** The overlays (the friends panel, notices, the performance overlay) now draw text with
+  FreeType and light hinting, so small text stays crisp.
+- 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is
+  (build name, release or commit, game version, Windows version, Wine version on Wine/Proton), after sign-in and then
+  hourly, so problems can be matched to the build a player runs. See [online](docs/online.md#build-info).
+
 ## v0.55.1
 
 - 📡 **Live games play smoothly, with the puck.** The live rinks on the Multiplayer tab used to move for a few seconds,
@@ -396,7 +446,6 @@ stutter.
 - **Be a Pro images fixed.** The hub headline picture and the player, agent, coach and GM portraits came out as
   coloured noise. The game reads those pictures from memory right after the GPU draws them, and the emulator now
   copies them back in time.
-
 
 ## RC2: changes since duy64 a917829
 

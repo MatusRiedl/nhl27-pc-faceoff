@@ -392,7 +392,7 @@ if (KYTY_SSE4A_TRAP_DIAG)
 	             APPEND PROPERTY COMPILE_DEFINITIONS KYTY_SSE4A_TRAP_DIAG=1)
 endif()
 
-set(kyty_emulator_link_libraries common Vulkan::Headers spirv-tools-opt spirv-tools SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus OpenXR::openxr_loader)
+set(kyty_emulator_link_libraries common Vulkan::Headers spirv-tools-opt spirv-tools SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json crosscrease_friends_panel LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus OpenXR::openxr_loader)
 
 option(KYTY_ENABLE_FSR3 "Build experimental FSR 3.1 Vulkan backend (guest guides required)" OFF)
 set(FIDELITYFX_SDK_DIR "" CACHE PATH "FidelityFX SDK 1.1.4 with matching Vulkan libraries")
@@ -1043,6 +1043,10 @@ if(BUILD_TESTING)
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --buffer-cache-gc-only)
 	add_test(NAME texture_cache_imageless_invalidation
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --imageless-invalidation-only)
+	add_test(NAME texture_cache_image_edge_writes
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --image-edge-only)
+	add_test(NAME texture_cache_large_image_download
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --large-download-only)
 	add_test(NAME indirect_write_tables
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --indirect-write-tables-only)
 	add_test(NAME color_render_target_1d

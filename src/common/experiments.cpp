@@ -84,7 +84,11 @@ uint64_t EnvironmentMask() {
 	set("KYTY_GPU_COLOR_CLEAR", GpuColorClear, true);
 	set("KYTY_POOLED_BDA_BUFFERS", PooledBdaBuffers, false);
 	set("KYTY_ASYNC_GUEST_READS", AsyncGuestReads, true);
-	set("KYTY_ASYNC_READ_DONE_SYNC", AsyncReadDoneSync, false);
+	// On: with perf stats off, the game threads no longer wait behind the whole main queue for finished
+	// data (chain 28, A B B A: median 94.2/87.4 against 72.3/76.6 fps, 1 % low 59.4/55.3 against
+	// 44.8/49.4, scene stops of 40 ms or more 1/1 against 107/95). The draw thread pays the copy.
+	// Cards of 8 GB or less: off again at start-up (SetReadDoneSyncForBudget).
+	set("KYTY_ASYNC_READ_DONE_SYNC", AsyncReadDoneSync, true);
 	set("KYTY_BDA_DIRTY_REGIONS", BdaDirtyRegions, true);
 	// On again: the match-start hang it was suspected of was the label readback race
 	// (WriteDataBuffer), and it cuts the execution thread's readback waits to ~20 ms/s.
@@ -303,6 +307,23 @@ bool DirectGpuReadsMemory() noexcept {
 bool SrtUnionDirty() noexcept {
 	static const bool enabled = EnvSwitch("KYTY_SRT_UNION_DIRTY", false);
 	return enabled;
+}
+
+// The read fix (AsyncReadDoneSync) follows the card budget: on 8 GB imitation laps (budget 6.3 GB) stop clusters came
+// with it on and off alike (chain 32, 2 of 3 on laps, 1 of 3 off laps; both big ones with the card memory over
+// budget), so cards of 8 GB or less keep v0.55's path until a real small card shows otherwise.
+void SetReadDoneSyncForBudget(uint64_t budget_bytes) noexcept {
+	(void)Mask();
+	constexpr uint64_t threshold = 8192ull * 1024 * 1024;
+	const char*        value     = std::getenv("KYTY_ASYNC_READ_DONE_SYNC");
+	const bool         forced    = value != nullptr && (value[0] == '0' || value[0] == '1') && value[1] == '\0';
+	if (!forced && budget_bytes < threshold) {
+		Detail::g_mask.fetch_and(~static_cast<uint64_t>(AsyncReadDoneSync), std::memory_order_relaxed);
+	}
+	std::printf("NHL27READSYNC budget_mb=%llu threshold_mb=%llu on=%d%s\n",
+	            static_cast<unsigned long long>(budget_bytes >> 20u), static_cast<unsigned long long>(threshold >> 20u),
+	            Enabled(AsyncReadDoneSync) ? 1 : 0, forced ? " (env)" : "");
+	std::fflush(stdout);
 }
 
 namespace Detail {

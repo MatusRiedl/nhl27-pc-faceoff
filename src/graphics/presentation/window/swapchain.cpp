@@ -1439,6 +1439,16 @@ static void PrintGuestMemoryLine() {
 	            mb(peak_direct), mb(commit.system_used), mb(commit.system_limit), mb(commit.process));
 }
 
+// KYTY_MEM_PERIOD_S=n (1..30, diagnostic): seconds between NHL27MEM lines (default 30). The line is checked
+// once per frame-time window, so the shortest real period is about 5 s. Read at program start, so the
+// function that prints the line keeps its control flow (PGO profile).
+static int MemPeriodSeconds() {
+	const char* value = std::getenv("KYTY_MEM_PERIOD_S");
+	const long  n     = value != nullptr ? std::strtol(value, nullptr, 10) : 30;
+	return n >= 1 && n <= 30 ? static_cast<int>(n) : 30;
+}
+static const int g_mem_period_s = MemPeriodSeconds();
+
 static void TrackPresentInterval(const GraphicContext& graphics) {
 	static std::vector<float> window_ms;
 	static auto               last         = std::chrono::steady_clock::now();
@@ -1486,7 +1496,7 @@ static void TrackPresentInterval(const GraphicContext& graphics) {
 	// buffers (count, bytes, largest created since the last line, out-of-memory retries), to tell
 	// a leak (bytes keep rising) from one oversized buffer.
 	static auto last_mem = now;
-	if (now - last_mem >= std::chrono::seconds(30)) {
+	if (now - last_mem >= std::chrono::seconds(g_mem_period_s)) {
 		last_mem = now;
 		const auto stats = BufferCacheMemoryStats();
 		std::printf("NHL27MEM t=%llu vram_used_mb=%llu budget_mb=%llu buffers=%llu buffer_mb=%llu largest_mb=%llu "
