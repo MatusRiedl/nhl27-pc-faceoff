@@ -25,8 +25,12 @@ Newest first. Download: [the release page](../../releases/latest).
   it (Czech, English, Finnish, French, German, Swedish), else US English. The menu text changes with it.
 - 🖼️ **No stop at a big image read.** The emulator stopped with "failed to map reusable download buffer" when the
   game read back an image bigger than the 64 MiB download buffer. Such an image now gets a buffer of its own.
-- 📡 **Live rinks while you play.** The live rinks and numbers on the Multiplayer tab no longer stop while the game
-  runs (your own online match included). While the game runs, the rinks draw at about 30 frames a second.
+- 📡 **Live rinks work again, also while you play.** The website changed how it sends live games, and Faceoff follows
+  it now. The live rinks and numbers on the Multiplayer tab no longer stop while the game runs (your own online match
+  included). While the game runs, the rinks draw at about 30 frames a second.
+- 🪟 **A blank window starts Faceoff again.** When Faceoff opens to a blank dark window (seen with RivaTuner
+  Statistics Server, the MSI Afterburner overlay), it now closes and opens again by itself, up to 3 times. If it
+  still fails, it tells you what to change in RTSS.
 - 👥 **Friends panel (F3), ALPHA.** A slim panel on the right of the game: find players, friend requests, what your
   friends are doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the
   right under "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets
