@@ -33,8 +33,9 @@ namespace Panel = CrossCrease::FriendsPanel;
 // Called once after the main executable is loaded (eboot_base: its load address).
 void Start(uint64_t eboot_base);
 
-// Event thread. True when the event was used by the panel (the game must not see it).
-inline bool ProcessInput(SDL_Window* window, const SDL_Event& event) { return Panel::ProcessInput(window, event); }
+// Event thread. True when the event was used by the panel (the game must not see it). Also counts the player's
+// key and pad presses: one stops the Online Versus presses.
+bool ProcessInput(SDL_Window* window, const SDL_Event& event);
 // Event thread, once per loop: applies mouse and text-input capture changes made while drawing.
 inline void Tick(SDL_Window* window) { Panel::Tick(window); }
 // True while the panel has the mouse and keyboard.

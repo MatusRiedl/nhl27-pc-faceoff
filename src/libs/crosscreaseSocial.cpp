@@ -6,6 +6,7 @@
 #include "libs/crosscreaseOnline.h"
 #include "loader/systemContent.h"
 
+#include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include <string>
 #include <thread>
@@ -35,6 +37,65 @@ using Json = nlohmann::json;
 
 constexpr const char* URL       = "https://update.layer.ea.com/crosscrease/social/v2";
 constexpr const char* SIGNATURE = "crosscrease-social-v2";
+
+// --- Faceoff safety rules for the ALPHA (kept from the v0.6 review of the first panel) ----------
+// - The Online Versus button presses start only after this player's own Accept on a friend's challenge: Post
+//   sees that click's request. A server reply or a friend's click alone never presses buttons; the friend who
+//   sent the challenge gets the panel's notice to go to Online Versus.
+// - A key or pad press of the player stops the presses at once.
+// - Names and texts from the server are cut to MAX_SERVER_TEXT bytes, lists to MAX_SERVER_LIST entries; a reply over
+//   MAX_REPLY_BYTES or nested deeper than MAX_REPLY_DEPTH counts as no reply.
+// - Closing the panel releases held keys (key-ups go to the panel while it is open), except while the presses run.
+constexpr int64_t ACCEPT_VALID_MS = 120000; // an Accept starts presses only for this long
+constexpr size_t  MAX_SERVER_TEXT = 1000;
+constexpr size_t  MAX_SERVER_LIST = 1000;
+constexpr size_t  MAX_REPLY_BYTES = 1024 * 1024;
+constexpr int     MAX_REPLY_DEPTH = 32;
+
+std::atomic<int64_t>  g_local_accept_ms {0}; // steady-clock ms of this player's last Accept; 0: none
+std::atomic<uint64_t> g_player_input {0};    // the player's key and pad presses (ProcessInput)
+std::atomic<uint64_t> g_nav_mark {0};        // g_player_input when the presses started
+std::atomic<bool>     g_nav_running {false}; // the Online Versus presses run
+
+int64_t NowMs() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+	    .count();
+}
+
+bool NavCancelled() {
+	return g_player_input.load(std::memory_order_relaxed) != g_nav_mark.load(std::memory_order_relaxed);
+}
+
+std::string Capped(std::string text) {
+	if (text.size() <= MAX_SERVER_TEXT) return text;
+	size_t end = MAX_SERVER_TEXT;
+	while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0u) == 0x80u) end--; // a whole UTF-8 character
+	text.resize(end);
+	return text;
+}
+
+// Cuts the names, texts and lists in a server reply (chat, players, places). False: nested too deep.
+bool CapTexts(Json& value, int depth = 0) {
+	if (depth > MAX_REPLY_DEPTH) return false;
+	if (value.is_object()) {
+		for (auto& item: value.items()) {
+			const std::string& key = item.key();
+			if (item.value().is_string()) {
+				if (key == "text" || key == "name" || key == "gameName" || key == "label") {
+					item.value() = Capped(item.value().get<std::string>());
+				}
+			} else if (!CapTexts(item.value(), depth + 1)) {
+				return false;
+			}
+		}
+	} else if (value.is_array()) {
+		if (value.size() > MAX_SERVER_LIST) value.erase(value.begin() + MAX_SERVER_LIST, value.end());
+		for (auto& item: value) {
+			if (!CapTexts(item, depth + 1)) return false;
+		}
+	}
+	return true;
+}
 
 // --- Requests ----------------------------------------------------------------------------------
 
@@ -89,6 +150,10 @@ std::string RequestId() {
 }
 
 Panel::Reply Post(const Json& payload) {
+	// The panel sends this only when the player clicks Accept on a friend's challenge.
+	if (payload.is_object() && payload.value("op", Json()) == "challenge_respond" && payload.value("accept", Json()) == true) {
+		g_local_accept_ms.store(NowMs());
+	}
 	const auto timestamp =
 	    std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	Json signed_payload = payload;
@@ -109,13 +174,14 @@ Panel::Reply Post(const Json& payload) {
 	Panel::Reply reply;
 	reply.body = Json::object();
 	if (exchange.error != CrossCreaseOnline::HttpExchange::Error::None) return reply;
+	if (exchange.response_body.size() > MAX_REPLY_BYTES) return reply; // as if the service could not be reached
 	reply.status = exchange.status;
 	try {
 		reply.body = Json::parse(exchange.response_body);
 	} catch (...) {
 		reply.body = Json::object();
 	}
-	if (!reply.body.is_object()) reply.body = Json::object();
+	if (!reply.body.is_object() || !CapTexts(reply.body)) reply.body = Json::object();
 	return reply;
 }
 
@@ -207,11 +273,14 @@ std::vector<Fields> Snapshot(const std::vector<uint64_t>& objects) {
 	return out;
 }
 
-void Press(uint32_t button, std::chrono::milliseconds after) {
+// False when the player pressed a key or a pad button since the presses started: then nothing more is pressed.
+bool Press(uint32_t button, std::chrono::milliseconds after) {
+	if (NavCancelled()) return false;
 	Controller::SetButton(Controller::HOST_INPUT_CONTROLLER_ID, button, true);
 	std::this_thread::sleep_for(std::chrono::milliseconds(120));
 	Controller::SetButton(Controller::HOST_INPUT_CONTROLLER_ID, button, false);
 	std::this_thread::sleep_for(after);
+	return !NavCancelled();
 }
 
 // The selected main-menu tab and where the game keeps it; false when the main menu is not shown.
@@ -221,7 +290,7 @@ bool FindTab(uint32_t* tab, uint64_t* where) {
 	std::vector<std::vector<Fields>> seen;
 	seen.push_back(Snapshot(objects));
 	for (uint32_t i = 0; i < TAB_COUNT; i++) {
-		Press(Controller::PAD_BUTTON_R1, TAB_SETTLE);
+		if (!Press(Controller::PAD_BUTTON_R1, TAB_SETTLE)) return false;
 		seen.push_back(Snapshot(objects));
 	}
 	bool found = false;
@@ -244,25 +313,35 @@ bool FindTab(uint32_t* tab, uint64_t* where) {
 // Host::into_online_versus: true once the server reports the player in the Online Versus lobby.
 bool IntoOnlineVersus(const std::string& /*mode*/) {
 	if (g_eboot_base == 0) return false;
+	// Only after this player's own Accept (see the safety rules at the top).
+	const int64_t accepted = g_local_accept_ms.exchange(0);
+	if (accepted == 0 || NowMs() - accepted > ACCEPT_VALID_MS) return false;
+	g_nav_mark.store(g_player_input.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	struct Running {
+		Running() { g_nav_running.store(true); }
+		~Running() { g_nav_running.store(false); }
+	} running;
 	uint32_t tab   = 0;
 	uint64_t where = 0;
 	if (!FindTab(&tab, &where)) return false;
 	// Changing the tab puts the list cursor on its first row, so arrive from another tab.
 	if (tab == TAB_ONLINE) {
-		Press(Controller::PAD_BUTTON_R1, TAB_SETTLE);
+		if (!Press(Controller::PAD_BUTTON_R1, TAB_SETTLE)) return false;
 		tab = (tab + 1) % TAB_COUNT;
 	}
 	const uint32_t right = (TAB_ONLINE + TAB_COUNT - tab) % TAB_COUNT;
 	const uint32_t steps = right <= 2 ? right : TAB_COUNT - right;
 	for (uint32_t i = 0; i < steps; i++) {
-		Press(right <= 2 ? Controller::PAD_BUTTON_R1 : Controller::PAD_BUTTON_L1, TAB_SETTLE);
+		if (!Press(right <= 2 ? Controller::PAD_BUTTON_R1 : Controller::PAD_BUTTON_L1, TAB_SETTLE)) return false;
 	}
 	uint32_t now = 0;
 	if (!ReadSafe(where, &now, sizeof(now)) || now != TAB_ONLINE) return false;
-	for (int i = 0; i < ONLINE_VERSUS_ROW; i++) Press(Controller::PAD_BUTTON_DOWN, std::chrono::milliseconds(350));
+	for (int i = 0; i < ONLINE_VERSUS_ROW; i++) {
+		if (!Press(Controller::PAD_BUTTON_DOWN, std::chrono::milliseconds(350))) return false;
+	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(300));
-	Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(3500)); // Online Versus
-	Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(500));  // Play Online Versus: team selection
+	if (!Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(3500))) return false; // Online Versus
+	if (!Press(Controller::PAD_BUTTON_CROSS, std::chrono::milliseconds(500))) return false;  // Play Online Versus
 	// The server reports the Online Versus lobby within a few seconds.
 	for (int i = 0; i < 24; i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -283,6 +362,9 @@ void CaptureChanged(bool open) {
 		g_mouse_stick_was_on = Graphics::HostInputMouseToJoystickEnabled();
 		if (g_mouse_stick_was_on) Graphics::HostInputToggleMouseToJoystick();
 	} else {
+		// Key-ups went to the panel while it was open: release everything, or a key stays down in the game.
+		// Not while the Online Versus presses run: the reset would cut a press short.
+		if (!g_nav_running.load()) Controller::ResetInputState();
 		if (g_mouse_stick_was_on && !Graphics::HostInputMouseToJoystickEnabled()) Graphics::HostInputToggleMouseToJoystick();
 		g_mouse_stick_was_on = false;
 	}
@@ -291,6 +373,14 @@ void CaptureChanged(bool open) {
 std::atomic<bool> g_started {false};
 
 } // namespace
+
+bool ProcessInput(SDL_Window* window, const SDL_Event& event) {
+	if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ||
+	    (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !(event.key.key >= SDLK_F1 && event.key.key <= SDLK_F12))) {
+		g_player_input.fetch_add(1, std::memory_order_relaxed);
+	}
+	return Panel::ProcessInput(window, event);
+}
 
 void Start(uint64_t eboot_base) {
 	if (g_started.exchange(true)) return;
@@ -301,6 +391,10 @@ void Start(uint64_t eboot_base) {
 	}
 	char auth[257] {};
 	if (!CrossCreaseOnline::AuthorizationCode("crosscrease-social", auth, sizeof(auth), nullptr)) return;
+	if (std::strlen(auth) >= sizeof(auth) - 1) { // possibly cut short: every signature would fail
+		::printf("CrossCrease friends: off, the sign-in code is too long\n");
+		return;
+	}
 	if (Sign(auth, "crosscrease-social-signer-check").empty()) return;
 	g_auth = auth;
 	if (Loader::SystemContentParamSfoGetString("APP_VER", &version) && version == "01.003.001") {
