@@ -12,6 +12,7 @@
 #include "common/platform/sysDbg.h"
 #include "common/profiler.h"
 #include "common/singleton.h"
+#include "common/startClock.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "common/virtualMemory.h"
@@ -2263,11 +2264,15 @@ Program* RuntimeLinker::LoadProgram(const std::filesystem::path& elf_name) {
 
 	program->elf = std::make_unique<Elf64>();
 	program->elf->Open(elf_name);
+	Common::StartMark("game load: file opened");
 
 	if (program->elf->IsValid()) {
 		LoadProgramToMemory(program);
+		Common::StartMark("game load: in memory");
 		ParseProgramDynamicInfo(program);
+		Common::StartMark("game load: dynamic info");
 		CreateSymbolDatabase(program);
+		Common::StartMark("game load: symbols");
 	} else {
 		EXIT("elf is not valid: %s\n", Common::PathToString(elf_name).c_str());
 	}
@@ -2813,6 +2818,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	std::vector<std::pair<uint64_t, uint64_t>> executable_segments;
 	uint64_t                                   eh_frame_header_addr = 0;
 	uint64_t                                   eh_frame_header_size = 0;
+	// NHL27STARTTIME: where the load of a program spends its time.
+	double     load_read_ms  = 0.0;
+	double     load_scan_ms  = 0.0;
+	double     load_guard_ms = 0.0;
+	const auto load_ms       = [](double from) { return Common::StartClockMs() - from; };
 
 	for (Elf64_Half i = 0; i < ehdr->e_phnum; i++) {
 		if (phdr[i].p_memsz != 0 && (phdr[i].p_type == PT_LOAD || phdr[i].p_type == PT_OS_RELRO)) {
@@ -2828,23 +2838,29 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			     i, segment_addr, i, segment_file_size, i, segment_memory_size, i,
 			     magic_enum::enum_name(mode));
 
+			const double read_begin = Common::StartClockMs();
 			program->elf->LoadSegment(segment_addr, phdr[i].p_offset, segment_file_size);
+			load_read_ms += load_ms(read_begin);
 
 			bool skip_protect = (phdr[i].p_type == PT_LOAD && is_next_gen &&
 			                     mode == Common::VirtualMemory::Mode::NoAccess);
 
 			if (Common::VirtualMemory::IsExecute(mode)) {
+				const double scan_begin = Common::StartClockMs();
 				PatchProgram(program, segment_addr, segment_memory_size);
+				load_scan_ms += load_ms(scan_begin);
 				executable_segments.emplace_back(segment_addr, segment_file_size);
 			}
 
 			if (!skip_protect) {
+				const double guard_begin = Common::StartClockMs();
 				Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
 				                                                    segment_memory_size, mode);
 
 				if (Common::VirtualMemory::IsExecute(mode)) {
 					Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_memory_size);
 				}
+				load_guard_ms += load_ms(guard_begin);
 			}
 		}
 
@@ -2877,6 +2893,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 		}
 	}
 
+	const double load_patch_begin = Common::StartClockMs();
 	if (patch_guest_instructions) {
 		std::vector<uintptr_t> function_starts;
 		const bool             have_function_starts =
@@ -2939,6 +2956,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	if (!is_shared) {
 		SetupTlsHandler(program);
 	}
+	std::printf("NHL27STARTTIME game load parts: read %.0f ms, fs/tls scan %.0f ms, page protection %.0f ms, "
+	            "instruction patches %.0f ms (%s)\n",
+	            load_read_ms, load_scan_ms, load_guard_ms, load_ms(load_patch_begin),
+	            Common::PathToString(program->file_name.filename()).c_str());
+	std::fflush(stdout);
 
 	LOGF("entry = 0x%016" PRIx64 "\n", program->elf->GetEntry() + program->base_vaddr);
 }
