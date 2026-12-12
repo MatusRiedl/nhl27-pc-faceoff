@@ -10,6 +10,7 @@
 #include "common/logging/log.h"
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
+#include "common/startClock.h"
 #include "common/threads.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/guest_gpu/hardwareContext.h"
@@ -36,6 +37,17 @@
 #include "loader/systemContent.h"
 
 #include <xmmintrin.h>
+
+// NHL27STARTTIME: the first time the renderer asks the pipeline cache for this (once per session).
+#define KYTY_START_MARK_ONCE(what)                                                      \
+	do {                                                                                \
+		static std::atomic_bool marked_ {false};                                        \
+		if (!marked_.load(std::memory_order_relaxed)) [[unlikely]] {                    \
+			if (!marked_.exchange(true)) {                                              \
+				Common::StartMark(what);                                                \
+			}                                                                           \
+		}                                                                               \
+	} while (0)
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -2616,12 +2628,14 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 			std::fflush(stdout);
 		}
 	}
+	Common::StartMark("shader start-up begin");
 	// After StartWorkers: the workers translate the record's programs (ProgramCache::QueueReplay).
 	if (m_warm_records != nullptr) {
 		WarmUp(*m_warm_records);
 		m_warm_records.reset();
 	}
 	PrebuildPipelines(stored_pipelines);
+	Common::StartMark("shader start-up end");
 	if (m_async_graphics) {
 		if (!m_late_records.empty()) {
 			std::printf("NHL27ASYNCGFX: on; a background thread builds the %zu stored graphics pipelines the "
@@ -2777,11 +2791,18 @@ void PipelineCache::Save() {
 }
 
 // NHL27PIPEFIRST: a pipeline built on the execution thread at first use (the store did not have it),
-// with how long the driver took. Printed for the first 200 per session; costs nothing per draw.
+// with how long the driver took. Printed for the first 200 per session (KYTY_DBG_PIPEFIRST_MAX=n:
+// the first n); costs nothing per draw.
 void PipelineCache::LogFirstUse(const char* kind, std::chrono::steady_clock::time_point begin,
                                 uint64_t first_id, uint64_t second_id, int new_programs) {
+	static const uint32_t limit = [] {
+		const char* value = std::getenv("KYTY_DBG_PIPEFIRST_MAX");
+		return value != nullptr && value[0] != '\0'
+		           ? static_cast<uint32_t>(std::clamp(std::strtol(value, nullptr, 10), 0L, 100000L))
+		           : 200u;
+	}();
 	static std::atomic<uint32_t> printed {0};
-	if (printed.fetch_add(1, std::memory_order_relaxed) >= 200) {
+	if (printed.fetch_add(1, std::memory_order_relaxed) >= limit) {
 		return;
 	}
 	const auto now = std::chrono::steady_clock::now();
@@ -3548,6 +3569,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
     const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
     std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
     std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw, ProgramResolution* ahead) {
+	KYTY_START_MARK_ONCE("first graphics programs");
 	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_graphics_programs_ns,
 	                                 FrameBreakdown::DetailEnabled());
 	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
@@ -3741,6 +3763,7 @@ ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs
                                                const HW::ShaderRegisters&   sh,
                                                ShaderComputeInputInfo&      input_info,
                                                ProgramResolution*          ahead) {
+	KYTY_START_MARK_ONCE("first compute program");
 	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_compute_program_ns,
 	                                 FrameBreakdown::DetailEnabled());
 	const ShaderGuestReaderScope reader(ahead != nullptr ? ReadAheadShaderState : nullptr,
@@ -3767,6 +3790,7 @@ ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs
 ShaderProgram PipelineCache::GetComputeProgramAhead(const HW::ComputeShaderInfo& regs,
                                                     const HW::ShaderRegisters& sh,
                                                     ShaderComputeInputInfo& input_info, ProgramResolution& ahead) {
+	KYTY_START_MARK_ONCE("first compute program ahead");
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const ShaderGuestReaderScope reader(ReadAheadShaderState, &ahead.reads);
 	const auto params = PrepareProgram(regs, sh, input_info);
@@ -3802,6 +3826,7 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 	const auto& vertex_program = programs.vertex[0];
 	const auto& pixel_program  = programs.pixel;
 	KYTY_PROFILER_BLOCK("PipelineCache::CreatePipeline(Gfx)", profiler::colors::DeepOrangeA200);
+	KYTY_START_MARK_ONCE("first graphics pipeline");
 
 	EXIT_IF(colors.size() > RENDER_COLOR_ATTACHMENTS_MAX);
 	EXIT_IF(!vertex_program);
@@ -4076,6 +4101,7 @@ PipelineCache::Pipeline&
 PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
                                   const ShaderProgram&          compute_program) {
 	KYTY_PROFILER_BLOCK("PipelineCache::CreatePipeline(Compute)", profiler::colors::RedA100);
+	KYTY_START_MARK_ONCE("first compute pipeline");
 
 	EXIT_IF(!compute_program);
 

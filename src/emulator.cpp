@@ -11,6 +11,7 @@
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
 #include "common/singleton.h"
+#include "common/startClock.h"
 #include "common/stringUtils.h"
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
@@ -130,7 +131,9 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 	subsystems.Initialize<Libs::LibKernel::FileSystem::Lifecycle>();
 	subsystems.Initialize<Libs::Controller::Lifecycle>();
 	subsystems.Initialize<Libs::Audio::Lifecycle>();
+	Common::StartMark("graphics init begin");
 	subsystems.Initialize<Libs::Graphics::Lifecycle>();
+	Common::StartMark("graphics init end");
 }
 
 static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = false,
@@ -168,6 +171,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 }
 
 void Run(const RunOptions& options) {
+	(void)Common::StartClockMs();
 	if (options.app0_dir.empty()) {
 		EXIT("app0 directory is required\n");
 	}
@@ -216,7 +220,9 @@ void Run(const RunOptions& options) {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
+	Common::StartMark("game load begin");
 	LoadElf(options.elf);
+	Common::StartMark("game load end");
 	::Libs::Graphics::NvxSelfTest("T4_elf");
 
 	Execute(options.game_patch);
