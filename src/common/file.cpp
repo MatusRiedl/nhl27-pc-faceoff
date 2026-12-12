@@ -512,7 +512,8 @@ void File::GetLastAccessAndWriteTimeUTC(const std::filesystem::path& name, DateT
 		return;
 	}
 	// A file that only exists in the pak overlay takes the time of its index.
-	if (!SysFileIsFileExisting(name) && !SysFileIsDirectoryExisting(WithoutTrailingSeparator(name))) {
+	if (PakOverlay::Active() && !SysFileIsFileExisting(name) &&
+	    !SysFileIsDirectoryExisting(WithoutTrailingSeparator(name))) {
 		if (const auto source = PakOverlay::TimestampSource(name)) {
 			GetLastAccessAndWriteTimeUTC(*source, access, write);
 			return;
