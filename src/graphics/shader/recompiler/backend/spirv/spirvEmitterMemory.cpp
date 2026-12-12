@@ -6,6 +6,7 @@
 #include "graphics/shader/shader.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
@@ -2157,16 +2158,27 @@ static bool LdsBarrierEnabled(const EmitterState& state) {
 	return state.program.stage == ShaderType::Compute && state.program.shader_hash == hash;
 }
 
+// The first program that gets the barrier names itself once in the log (proof that the fix is live).
+static void EmitLdsBarrier(EmitterState& state) {
+	static std::atomic_flag logged = ATOMIC_FLAG_INIT;
+	if (!logged.test_and_set()) {
+		std::printf("NHL27LDSBARRIER: CS 0x%016llx gets a barrier before shared memory reads\n",
+		            static_cast<unsigned long long>(state.program.shader_hash));
+		std::fflush(stdout);
+	}
+	EmitBarrier(state);
+}
+
 void EmitLoadSharedU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (LdsBarrierEnabled(ctx.state)) {
-		EmitBarrier(ctx.state);
+		EmitLdsBarrier(ctx.state);
 	}
 	EmitLoadMemory(ctx, inst);
 }
 
 uint32_t EmitSharedAtomicIAdd32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (LdsBarrierEnabled(ctx.state)) {
-		EmitBarrier(ctx.state);
+		EmitLdsBarrier(ctx.state);
 	}
 	return EmitAtomic32(ctx, inst);
 }
