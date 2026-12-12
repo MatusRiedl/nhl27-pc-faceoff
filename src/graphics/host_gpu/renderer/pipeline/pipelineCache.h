@@ -425,6 +425,21 @@ private:
 	uint64_t             m_logged_first_use = 0;
 	std::vector<StoredPipeline> OpenPipelineStore(const std::filesystem::path& path);
 	void PrebuildPipelines(std::vector<StoredPipeline>& records);
+
+	// KYTY_SHADER_STARTUP_ASYNC (default 1): the shader start-up (WarmUp, PrebuildPipelines, the
+	// start of the late graphics thread) runs on m_startup_thread while the emulator goes on to
+	// load the game. Nothing else uses the cache before it ends: every public entry passes
+	// AwaitStartup, and the first one joins the thread. 0: the constructor runs the start-up.
+	std::thread      m_startup_thread;
+	std::mutex       m_startup_mutex;
+	std::atomic_bool m_startup_passed {false}; // the first request came and the start-up has ended
+	void             RunStartup(std::vector<StoredPipeline>& stored_pipelines);
+	void             JoinStartup(const char* first_request);
+	void             AwaitStartup(const char* what) {
+		if (!m_startup_passed.load(std::memory_order_acquire)) [[unlikely]] {
+			JoinStartup(what);
+		}
+	}
 	void StoreGraphicsPipeline(const GraphicsPipelineKey& key,
 	                           std::span<const ShaderVertexInputInfo> vertex_info,
 	                           const ShaderPixelInputInfo* ps_input_info);
