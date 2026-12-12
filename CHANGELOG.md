@@ -2,6 +2,20 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.60.1
+
+- ✨ **No white sparkles in cutscenes.** Some cutscenes showed small white dots that flicker. One lighting shader
+  read shared memory before all its threads had written it; the emulator now makes the threads wait there (only in
+  that one shader). `KYTY_DBG_LDS_BARRIER=0` turns the fix off.
+- 📦 **Packed game folders work.** If your game folder has packed files (`ampr_zstd.index` and
+  `ampr_zstd-000.pak`, `-001.pak` and so on), the emulator now reads them as they are: you do not have to unpack
+  them. Files that are on the disk come first; the packed files are only read, never changed. `KYTY_PAK_OVERLAY=0`
+  turns this off. Not tested on our PC (we have no packed folder).
+- The first start after the update takes a little longer: the shader fix gives the emulator a new shader store, and
+  it compiles the shaders of your last build at start.
+
+Thanks to hilals for both fixes.
+
 ## v0.60.0
 
 - 🎮 **Frame generation: no lost card when it switches on.** On one player's PC the graphics card was lost (the game
