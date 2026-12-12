@@ -31,9 +31,19 @@ Newest first. Download: [the release page](../../releases/latest).
   friends are doing, private chat with unread counts, and the match or party chat. In a chat, your messages sit on the
   right under "You" and theirs on the left under their name. Mouse and keyboard work; while it is open, the game gets
   no input. Notices for new messages, requests and challenges in the top right corner. Online play only.
-- ⚔️ **Challenge a friend to Online Versus, ALPHA.** VS on a friend sends a Casual or Competitive challenge. Once accepted,
-  Faceoff takes you from the main menu straight to Online Versus team selection (the sender clicks **Go** first; a key or
-  pad press stops it); pick a team, search that mode, and you are matched only with each other.
+- 🌐 **One friends list across NHL games, ALPHA.** The panel is the same one the online server's NHL 17 and NHL 20 games
+  use. Join its friends network right in the panel (one click: a name, no password; or a sign-in code from another PC,
+  or Discord in your web browser). Then friends who play NHL 17 or NHL 20 show up too, with the game they play, and you
+  can chat with them. **NHL 27 players** at the top lists every NHL 27 player on the network, with **Add**. See
+  [online](docs/online.md#friends-and-challenges).
+- 📍 **Where your friends are.** Friends see that you are in Online Versus, World of CHEL, or an online match with the
+  score, period and clock.
+- ⚔️ **Challenge a friend to Online Versus, ALPHA.** VS on a friend sends a Casual or Competitive challenge. When you
+  click Accept on a friend's challenge, Faceoff takes you from the main menu straight to Online Versus team selection (a
+  key or pad press stops it); the friend who sent it gets a notice to go there. Pick a team, search that mode, and you
+  are matched only with each other. VS shows only for friends in NHL 27 on the same game version.
+- 🔤 **Sharper overlay text.** The overlays (the friends panel, notices, the performance overlay) now draw text with
+  FreeType and light hinting, so small text stays crisp.
 - 🔎 **Build info for the online server.** When online is on, Faceoff tells the online server which build it is
   (build name, release or commit, game version, Windows version, Wine version on Wine/Proton), after sign-in and then
   hourly, so problems can be matched to the build a player runs. See [online](docs/online.md#build-info).
@@ -432,7 +442,6 @@ stutter.
 - **Be a Pro images fixed.** The hub headline picture and the player, agent, coach and GM portraits came out as
   coloured noise. The game reads those pictures from memory right after the GPU draws them, and the emulator now
   copies them back in time.
-
 
 ## RC2: changes since duy64 a917829
 

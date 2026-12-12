@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 #include "imgui_internal.h"
+#include "misc/freetype/imgui_freetype.h"
 #include "libs/controller.h"
 #include "libs/crosscreaseSocial.h"
 #include "libs/dialog.h"
@@ -910,6 +911,9 @@ struct SystemOverlay::Impl {
 		io.ConfigNavCursorVisibleAlways = true;
 		io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 		io.BackendPlatformName = "Kyty system overlay input";
+		// FreeType with light hinting: sharp text at the overlay's small sizes (stb_truetype has no hinting).
+		io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
+		io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
 		AddSystemFontFallbacks(io);
 		Libs::CrossCreaseSocial::AddFonts(io);
 		ImGui::StyleColorsDark();

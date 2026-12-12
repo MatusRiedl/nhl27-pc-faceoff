@@ -22,6 +22,16 @@ namespace Libs::CrossCreaseLive {
 // Called once after the main executable is loaded and relocated.
 void Start(uint64_t eboot_base);
 
+// The online match being played right now, for the friends panel ("where" a friend is).
+struct Match {
+	int32_t period     = 0;  // counted from 0
+	int32_t ticks      = 0;  // clock ticks left in the period, 30 per displayed second
+	int32_t home_score = -1; // -1: not read yet
+	int32_t away_score = -1;
+};
+// False when no online match is running (or the live rink is off).
+bool Current(Match* match);
+
 } // namespace Libs::CrossCreaseLive
 
 #endif /* KYTY_LIBS_CROSSCREASE_LIVE_H_ */

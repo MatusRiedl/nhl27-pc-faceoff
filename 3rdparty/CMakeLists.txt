@@ -123,7 +123,23 @@ target_include_directories(Vulkan-Headers INTERFACE
 	"${CMAKE_CURRENT_SOURCE_DIR}/Vulkan-Headers/include"
 )
 
+# FreeType renders the overlay text (the CrossCrease friends panel, notices) with hinting, so it stays
+# sharp at the panel's small sizes. Only the core library: no zlib, bzip2, png, HarfBuzz or Brotli.
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+FetchContent_Declare(freetype
+	GIT_REPOSITORY https://github.com/freetype/freetype.git
+	GIT_TAG 42608f77f20749dd6ddc9e0536788eaad70ea4b5 # VER-2-13-3
+	GIT_SHALLOW FALSE)
+FetchContent_MakeAvailable(freetype)
+set_property(DIRECTORY "${freetype_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+install(FILES "${freetype_SOURCE_DIR}/LICENSE.TXT" "${freetype_SOURCE_DIR}/docs/FTL.TXT" DESTINATION "licenses/freetype")
+
 add_library(imgui STATIC
+	imgui/misc/freetype/imgui_freetype.cpp
 	imgui/imgui.cpp
 	imgui/imgui_draw.cpp
 	imgui/imgui_tables.cpp
@@ -135,7 +151,7 @@ target_include_directories(imgui PUBLIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends"
 )
 target_compile_definitions(imgui PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
-target_link_libraries(imgui PUBLIC Vulkan::Headers)
+target_link_libraries(imgui PUBLIC Vulkan::Headers PRIVATE freetype)
 if(MSVC)
 	target_compile_options(imgui PRIVATE /W0)
 else()
@@ -163,6 +179,10 @@ add_subdirectory(fmt EXCLUDE_FROM_ALL)
 set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 add_subdirectory(nlohmann_json EXCLUDE_FROM_ALL)
+
+# CrossCreaseNet: the CrossCrease friends panel shared by every CrossCrease game (libs/crosscreaseSocial.cpp).
+set(CROSSCREASE_FRIENDS_PANEL_LIBS imgui SDL3::SDL3-static nlohmann_json::nlohmann_json)
+add_subdirectory(crosscreasenet EXCLUDE_FROM_ALL)
 
 set(SPDLOG_BUILD_ALL OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
