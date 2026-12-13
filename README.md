@@ -2,7 +2,7 @@
 
 # 🏒 FACEOFF: NHL 27 on PC
 
-### Play **NHL 27** on your Windows PC: menus at 30 fps, play at 60.
+### Play **NHL 27** on your Windows PC: menus at 30 fps, play at 60, the game on screen in about 8 seconds.
 *One launcher picks the emulator build, sets it up and starts the game. Brought to you by [Puck Peak](https://www.puckpeak.com).*
 
 [**⬇ Download the latest version**](../../releases/latest)
@@ -23,13 +23,14 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 - 🖥 **A launcher, not a pile of scripts.** Unzip, start `Faceoff.exe`, point it at your NHL 27 folder and press
   **Play NHL 27**. Faceoff checks the game, the emulator and the shader cache and shows a check mark for each.
 - ⚡ **A tuned emulator.** NHL 27 runs on our build of [duy64/KytyPS5-nhl](https://github.com/duy64/KytyPS5-nhl), a
-  KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, and fixes for Be a Pro
-  crashes and broken images. v0.10 added smoother play (batched memory faults, locks that stop burning the CPU);
-  v0.20 added a retrained speed profile, lazy shared writes at every frame rate and pipelines built at start-up;
-  v0.30 compiles the shaders on screen first and builds pipelines in the background; v0.40 fixes the full-match
-  GPU hang and commits about 5 GB less memory; v0.50 is for weaker PCs: less video memory, a 1080p game output and
-  recommended settings; v0.55 adds a frame rate setting up to Unlimited, steadier frames on weaker PCs and no shader
-  rebuild in play after an update; v0.60 starts faster, waits less for the card and adds game volume and language.
+  KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
+  background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
+- 🚀 **New in v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
+  in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
+  a fix for white sparkles in cutscenes (both by hilals).
+- 🆕 **New in v0.60.0:** frame generation without a lost card at switch-on, faster matches, fewer long waits on cards
+  with 8 GB or less, **Game volume** (50-300 %) and **Game language** on the Play tab. All changes:
+  [CHANGELOG.md](CHANGELOG.md).
 - 🔀 **Pick your build.** A dropdown on the Play tab lists the newest build and the builds on your PC. Every update
   selects the new build; older ones stay so you can switch back. Downloads are checked against their SHA-256.
 - 🎛 **Graphics tab.** Resolution (720p to 4K; the game renders a share of it, so lower is faster), windowed or
@@ -37,9 +38,14 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   Intel XeSS) with quality presets, DLSS frame generation 2x/3x/4x (experimental, RTX 40/50), DLSS 5 (experimental,
   any RTX card), sharpening, **Frame rate** (60, 120, 144 or Unlimited; menus at 60 if you want), and an Advanced
   section. **Use recommended settings** picks settings for a card with 8 GB or less. Trophy pop-ups on the Play tab.
-- 📁 **Game folder check.** Faceoff names the missing or wrong-size files in your game folder before you play.
-- 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. Sign-in with an existing ID is tested; making a new ID and full online matches are not.
-  The tab also shows who plays now and the live games on a moving rink. [How to play online](docs/online.md).
+- 📁 **Game folder tools.** Faceoff names the missing or wrong-size files in your game folder before you play.
+  **Set up from archive** unpacks a zip, 7z or rar of your own game folder; **Shrink game files** uses Windows'
+  compression to save disk space, with undo.
+- 🎮 **Controls tab.** Rebind the keyboard and the controller: click a box, then press the key or button.
+- 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. The tab shows who plays now and
+  the live games on a moving rink, also while you play. [How to play online](docs/online.md).
+- 👥 **Friends panel (F3, ALPHA).** In the game: find players, friend requests, chat, and challenges to Online
+  Versus. One friends list with the server's NHL 17 and NHL 20 players. Online play only.
 - 🔄 **Updates itself.** Faceoff checks for a new release at every start and every 30 minutes, then installs it and restarts by itself.
 - 🔒 **Your saves stay put.** Saves, trophies and the shader cache live next to `Faceoff.exe`, shared by every build.
   Updates never touch them.
@@ -48,19 +54,19 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 - 🏒 **The Puck Peak family.** Same look as Blueline and Overtime, with the app dock to jump between them.
 
 <div align="center">
-<img src="docs/shot_running.png" width="48%" alt="In game: the Play button shows the time played"> <img src="docs/shot_download.png" width="48%" alt="A build downloading, with progress in the status bar">
-<img src="docs/shot_log.png" width="48%" alt="The play log after a crash, with Jump to error and Copy log">
+<img src="docs/shot_graphics.png" width="48%" alt="The Graphics tab: resolution, frame rate, upscaler, and the This PC card"> <img src="docs/shot_controls.png" width="48%" alt="The Controls tab: keyboard and controller rebinding">
+<img src="docs/shot_running.png" width="48%" alt="In game: the Play button shows the time played"> <img src="docs/shot_log.png" width="48%" alt="The play log after a crash, with the session's fps and Jump to error">
 </div>
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.60.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
+1. Download `Faceoff-v0.60.1.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
    to (not inside `Program Files`, at least 2 GB free).
 2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
    **Run anyway**.
 3. **Browse** to your NHL 27 folder, the one that holds `eboot.bin`.
-4. Press the green **Play NHL 27** button. The first arena load stutters for 30 s or longer while shaders compile;
-   that happens once.
+4. Press the green **Play NHL 27** button. The first start takes longer while the shaders compile, and the first
+   arena load can stutter; that happens once (and again after a graphics driver update).
 
 **Coming from RC5:** Faceoff offers the update by itself and keeps your saves and shader cache. Take the new
 `Faceoff.exe` out of the release zip once and put it over the old one: RC5's launcher reads 0.10.x and later as older. From v0.10.0 on, everything updates by itself.
@@ -130,9 +136,10 @@ own legally obtained copy of NHL 27.
 
 duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superkeka, pengui07, pargi and the
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
-AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
+hilals (the sparkle fix and packed game folders in v0.60.1). AnyPS5 (boykopovar) was used as a reference only; no code
+was copied from it.
 
-Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc12/licenses/` in the release zip):
+Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc15/licenses/` in the release zip):
 Intel XeSS SDK 3.0.2 (XeSS Super Resolution, (c) Intel Corporation, `libxess.dll`) and the NVIDIA DLSS SDK 310.9.16
 NGX library, (c) NVIDIA Corporation, linked into the emulator, with its `nvngx_dlss.dll`. DLSS needs a GeForce RTX
 card and a recent NVIDIA driver.
