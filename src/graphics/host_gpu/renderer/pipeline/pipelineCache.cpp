@@ -2008,6 +2008,11 @@ struct PipelineCache::ProgramCache {
 		}
 	}
 	std::vector<std::jthread>                      workers;
+	// Start-up only: extra threads that take compile jobs until the shader start-up has ended
+	// (KYTY_STARTUP_HELPERS). The start-up is CPU work (46 CPU-seconds for 2484 jobs, 2026-12-13);
+	// in play the workers alone stay, so the game keeps its CPU time.
+	std::vector<std::jthread>                      startup_helpers;
+	std::atomic_bool                               startup_done {false};
 	// Execution thread (NHL27COMPILEQ).
 	uint64_t                                       waited_running = 0;
 	uint64_t                                       queue_events   = 0;
@@ -2267,6 +2272,34 @@ struct PipelineCache::ProgramCache {
 		}
 	}
 
+	// A start-up helper: as a worker, but it never sleeps in the queue and it ends with the start-up.
+	void StartupHelper() {
+		KYTY_PROFILER_THREAD("Thread_ShaderStartup");
+		for (;;) {
+			const auto job = queue.TryPop();
+			if (job == nullptr) {
+				if (startup_done.load(std::memory_order_acquire)) {
+					return;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (job->vertex != nullptr) {
+				RunCompileJob(*job, *job->vertex);
+			} else if (job->pixel != nullptr) {
+				RunCompileJob(*job, *job->pixel);
+			} else {
+				RunCompileJob(*job, *job->compute);
+			}
+		}
+	}
+
+	// The shader start-up has ended (or the cache closes): the helpers finish their job and end.
+	void EndStartup() {
+		startup_done.store(true, std::memory_order_release);
+		startup_helpers.clear();
+	}
+
 	// Start-up: true once the workers have compiled every queued program (the store's).
 	bool WaitIdle(std::chrono::milliseconds limit) {
 		const auto end = std::chrono::steady_clock::now() + limit;
@@ -2499,9 +2532,22 @@ struct PipelineCache::ProgramCache {
 		for (uint32_t i = 0; i < count; i++) {
 			workers.emplace_back([this](const std::stop_token& stop) { CompileWorker(stop); });
 		}
+		// KYTY_STARTUP_HELPERS=n (0..16; 0 = none, the start-up of every build before 2026-12-13).
+		// Unset: the logical processors the workers leave, less 2.
+		const uint32_t logical = topology.valid && topology.logical != 0 ? topology.logical : std::thread::hardware_concurrency();
+		uint32_t       helpers = logical > count + 2 ? std::min<uint32_t>(logical - count - 2, 16) : 0;
+		if (const char* value = std::getenv("KYTY_STARTUP_HELPERS"); value != nullptr && value[0] != '\0') {
+			helpers = static_cast<uint32_t>(std::clamp(std::atoi(value), 0, 16));
+		}
+		for (uint32_t i = 0; i < helpers; i++) {
+			startup_helpers.emplace_back([this] { StartupHelper(); });
+		}
+		std::printf("NHL27COMPILEQ: start-up helpers=%u (logical processors %u)\n", helpers, logical);
+		std::fflush(stdout);
 	}
 
 	void StopWorkers() {
+		EndStartup();
 		queue.Stop();
 		workers.clear();
 	}
@@ -2668,6 +2714,7 @@ void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
 		m_warm_records.reset();
 	}
 	PrebuildPipelines(stored_pipelines);
+	m_program_cache->EndStartup();
 	Common::StartMark("shader start-up end");
 	if (m_async_graphics) {
 		if (!m_late_records.empty()) {

@@ -1,4 +1,5 @@
 #include "common/eventTrace.h"
+#include "common/startClock.h"
 #include "common/experiments.h"
 #include "graphics/presentation/videoOut.h"
 
@@ -572,8 +573,17 @@ static bool IsValidFlipMode(int mode) {
 // so the picture is visible without a headset.
 static std::atomic<bool> g_headset_mirror {false};
 
+// NHL27STARTTIME: the game's first flip request (its first picture).
+static void MarkFirstFlip() {
+	static std::atomic_flag marked;
+	if (!marked.test_and_set(std::memory_order_relaxed)) {
+		Common::StartMark("first flip of the game");
+	}
+}
+
 static int ReserveFlipRequest(VideoOutDriver::Impl& driver, int handle, int index, int flip_mode,
                               int64_t flip_arg, FlipRequestSource source, uint64_t& request_id) {
+	MarkFirstFlip();
 	auto* video_out = driver.Get(handle);
 	if (video_out == nullptr) {
 		return VIDEO_OUT_ERROR_INVALID_HANDLE;
