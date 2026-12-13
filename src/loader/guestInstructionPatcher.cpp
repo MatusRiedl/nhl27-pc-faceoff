@@ -12,8 +12,12 @@
 #include <Zydis/Zydis.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bitset>
+#include <chrono>
 #include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -21,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 #include <xbyak/xbyak.h>
@@ -1531,6 +1536,62 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 }
 } // namespace
 
+// Threads that prepare the functions of a module (PatchGuestInstructions). KYTY_PATCH_THREADS=n
+// (1..32) sets the number; 1 is the loop of every build before 2026-12-13. Small modules use one.
+static uint32_t PatchThreadCount(size_t functions) {
+#if defined(KYTY_SSE4A_TRAP_DIAG)
+	// ApplyForcedSse4aTrap writes to the code while a function is prepared.
+	(void)functions;
+	return 1;
+#else
+	uint32_t threads = std::clamp<uint32_t>(std::thread::hardware_concurrency(), 1, 16);
+	if (const char* value = std::getenv("KYTY_PATCH_THREADS"); value != nullptr && value[0] != '\0') {
+		threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
+	}
+	return functions < 2000 ? 1 : threads;
+#endif
+}
+
+static bool PatchVerifyWanted() {
+	const char* value = std::getenv("KYTY_DBG_PATCH_VERIFY");
+	return value != nullptr && value[0] == '1';
+}
+
+static void AddPatchCounts(GuestInstructionPatchResult& to, const GuestInstructionPatchResult& from) {
+	to.function_count += from.function_count;
+	to.instruction_count += from.instruction_count;
+	to.red_zone_function_count += from.red_zone_function_count;
+	to.memory_instruction_count += from.memory_instruction_count;
+	to.short_memory_instruction_count += from.short_memory_instruction_count;
+	to.patched_memory_instruction_count += from.patched_memory_instruction_count;
+	to.stack_dependent_memory_instruction_count += from.stack_dependent_memory_instruction_count;
+	to.control_flow_memory_instruction_count += from.control_flow_memory_instruction_count;
+	to.unrelocatable_memory_instruction_count += from.unrelocatable_memory_instruction_count;
+	to.indirect_red_zone_function_count += from.indirect_red_zone_function_count;
+	to.reciprocal_sqrt += from.reciprocal_sqrt;
+	to.extrq += from.extrq;
+	to.insertq += from.insertq;
+	to.rdpid += from.rdpid;
+	to.clwb += from.clwb;
+}
+
+static bool SamePatchCounts(const GuestInstructionPatchResult& a, const GuestInstructionPatchResult& b) {
+	const auto same = [](const InstructionPatchCounts& x, const InstructionPatchCounts& y) {
+		return x.found == y.found && x.native == y.native && x.trapped == y.trapped;
+	};
+	return a.function_count == b.function_count && a.instruction_count == b.instruction_count &&
+	       a.red_zone_function_count == b.red_zone_function_count &&
+	       a.memory_instruction_count == b.memory_instruction_count &&
+	       a.short_memory_instruction_count == b.short_memory_instruction_count &&
+	       a.patched_memory_instruction_count == b.patched_memory_instruction_count &&
+	       a.stack_dependent_memory_instruction_count == b.stack_dependent_memory_instruction_count &&
+	       a.control_flow_memory_instruction_count == b.control_flow_memory_instruction_count &&
+	       a.unrelocatable_memory_instruction_count == b.unrelocatable_memory_instruction_count &&
+	       a.indirect_red_zone_function_count == b.indirect_red_zone_function_count &&
+	       same(a.reciprocal_sqrt, b.reciprocal_sqrt) && same(a.extrq, b.extrq) && same(a.insertq, b.insertq) &&
+	       same(a.rdpid, b.rdpid) && same(a.clwb, b.clwb);
+}
+
 GuestInstructionHostFeatures GetGuestInstructionHostFeatures() {
 	static const auto features = [] {
 		const Xbyak::util::Cpu cpu;
@@ -1585,40 +1646,162 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	analyze_red_zone |= emulate_amd;
 #endif
-	for (size_t function_index = 0; function_index < starts.size(); ++function_index) {
+	// One function, step 1: decode it, analyse it, collect the instructions to rewrite. It only
+	// reads the function's own code (and its jump tables), so many functions can run at once.
+	struct Prepared {
+		size_t                                  index = 0;
+		DecodedFunction                         function;
+		std::map<uintptr_t, InstructionRewrite> rewrite_sites;
+	};
+	const auto prepare = [&](Prepared& prepared, GuestInstructionPatchResult& counts) {
+		const size_t    function_index = prepared.index;
 		const uintptr_t function_start = starts[function_index];
 		const uintptr_t function_end =
 		    function_index + 1 < starts.size() ? starts[function_index + 1] : segment_end;
 		if (function_end <= function_start) {
-			continue;
+			return;
 		}
 
-		++result.function_count;
-		auto function = DecodeFunction(function_start, function_end, segment_addr, segment_end);
+		++counts.function_count;
+		prepared.function = DecodeFunction(function_start, function_end, segment_addr, segment_end);
+		auto& function    = prepared.function;
 		if (analyze_red_zone) {
 			AnalyzeRedZoneLiveness(function);
 		}
-		result.instruction_count += function.instructions.size();
-
-		std::map<uintptr_t, InstructionRewrite> rewrite_sites;
+		counts.instruction_count += function.instructions.size();
 
 		if (function.uses_red_zone) {
-			++result.red_zone_function_count;
-			result.indirect_red_zone_function_count += function.has_indirect_branch;
+			++counts.red_zone_function_count;
+			counts.indirect_red_zone_function_count += function.has_indirect_branch;
 		}
 		if (protect_memory) {
-			CollectRedZoneMemoryInstructions(function, rewrite_sites, result);
+			CollectRedZoneMemoryInstructions(function, prepared.rewrite_sites, counts);
 		}
 		if (emulate_amd) {
-			CollectAmdInstructions(function, rewrite_sites, result, host_features);
+			CollectAmdInstructions(function, prepared.rewrite_sites, counts, host_features);
 #if defined(KYTY_SSE4A_TRAP_DIAG)
-			ApplyForcedSse4aTrap(function, rewrite_sites, result);
+			ApplyForcedSse4aTrap(function, prepared.rewrite_sites, counts);
 #endif
 		}
-		if (!rewrite_sites.empty()) {
-			RelocateGuestInstructions(module, function, rewrite_sites, result);
-			TrapUnrelocatedInstructions(*module, function, rewrite_sites, result);
+	};
+	// Step 2: rewrite the code. It writes the trampoline area, so it stays on this thread, in
+	// function order: the result is the same as with one thread.
+	const auto apply = [&](const Prepared& prepared) {
+		if (!prepared.rewrite_sites.empty()) {
+			RelocateGuestInstructions(module, prepared.function, prepared.rewrite_sites, result);
+			TrapUnrelocatedInstructions(*module, prepared.function, prepared.rewrite_sites, result);
 		}
+	};
+
+	const auto     patch_begin   = std::chrono::steady_clock::now();
+	const uint32_t patch_threads = PatchThreadCount(starts.size());
+	uint64_t       rewritten     = 0;
+	uint64_t       verify_bad    = 0;
+	const bool     verify        = patch_threads > 1 && PatchVerifyWanted();
+	if (patch_threads <= 1) {
+		for (size_t function_index = 0; function_index < starts.size(); ++function_index) {
+			Prepared prepared;
+			prepared.index = function_index;
+			prepare(prepared, result);
+			rewritten += prepared.rewrite_sites.empty() ? 0 : 1;
+			apply(prepared);
+		}
+	} else {
+		// A window of functions is prepared on all threads, then rewritten in order; the next
+		// window is prepared after that. Only functions with something to rewrite are kept.
+		constexpr size_t            Window = 8192;
+		constexpr size_t            Chunk  = 32;
+		GuestInstructionPatchResult verify_counts {};
+		GuestInstructionPatchResult prepared_counts {};
+		for (size_t window_begin = 0; window_begin < starts.size(); window_begin += Window) {
+			const size_t                             window_end = std::min(window_begin + Window, starts.size());
+			std::atomic<size_t>                      next {window_begin};
+			std::vector<std::vector<Prepared>>       found(patch_threads);
+			std::vector<GuestInstructionPatchResult> counts(patch_threads);
+			const auto                               work = [&](uint32_t thread_index) {
+                GuestInstructionPatchResult local {};
+                for (;;) {
+                    const size_t chunk_begin = next.fetch_add(Chunk, std::memory_order_relaxed);
+                    if (chunk_begin >= window_end) {
+                        break;
+                    }
+                    const size_t chunk_end = std::min(chunk_begin + Chunk, window_end);
+                    for (size_t function_index = chunk_begin; function_index < chunk_end; ++function_index) {
+                        Prepared prepared;
+                        prepared.index = function_index;
+                        prepare(prepared, local);
+                        if (!prepared.rewrite_sites.empty()) {
+                            found[thread_index].push_back(std::move(prepared));
+                        }
+                    }
+                }
+                counts[thread_index] = local;
+			};
+			{
+				std::vector<std::thread> pool;
+				pool.reserve(patch_threads - 1);
+				for (uint32_t thread_index = 1; thread_index < patch_threads; ++thread_index) {
+					pool.emplace_back(work, thread_index);
+				}
+				work(0);
+				for (auto& thread: pool) {
+					thread.join();
+				}
+			}
+			std::vector<const Prepared*> ordered;
+			for (uint32_t thread_index = 0; thread_index < patch_threads; ++thread_index) {
+				AddPatchCounts(prepared_counts, counts[thread_index]);
+				for (const auto& prepared: found[thread_index]) {
+					ordered.push_back(&prepared);
+				}
+			}
+			std::ranges::sort(ordered, {}, [](const Prepared* prepared) { return prepared->index; });
+			rewritten += ordered.size();
+			if (!verify) {
+				for (const Prepared* prepared: ordered) {
+					apply(*prepared);
+				}
+				continue;
+			}
+			// KYTY_DBG_PATCH_VERIFY=1: prepare each function again on this thread, at the moment
+			// the one-thread loop would (after the rewrites of all functions before it), and
+			// compare. Slow; for tests.
+			size_t ordered_pos = 0;
+			for (size_t function_index = window_begin; function_index < window_end; ++function_index) {
+				Prepared reference;
+				reference.index = function_index;
+				prepare(reference, verify_counts);
+				const Prepared* prepared = nullptr;
+				if (ordered_pos < ordered.size() && ordered[ordered_pos]->index == function_index) {
+					prepared = ordered[ordered_pos++];
+				}
+				const bool same =
+				    prepared == nullptr
+				        ? reference.rewrite_sites.empty()
+				        : std::ranges::equal(reference.rewrite_sites, prepared->rewrite_sites, [](const auto& a, const auto& b) {
+					          return a.first == b.first && a.second.protect_red_zone == b.second.protect_red_zone &&
+					                 a.second.protected_indirect_call == b.second.protected_indirect_call &&
+					                 a.second.replacement == b.second.replacement;
+				          }) &&
+				              reference.function.instructions.size() == prepared->function.instructions.size();
+				verify_bad += same ? 0 : 1;
+				if (prepared != nullptr) {
+					apply(*prepared);
+				}
+			}
+		}
+		if (verify) {
+			std::printf("NHL27PATCHVERIFY functions=%zu different=%llu counts=%s\n", starts.size(),
+			            static_cast<unsigned long long>(verify_bad),
+			            SamePatchCounts(verify_counts, prepared_counts) ? "same" : "DIFFERENT");
+		}
+		AddPatchCounts(result, prepared_counts);
+	}
+	if (starts.size() >= 1000) {
+		std::printf("NHL27PATCH: %zu functions, %llu rewritten, %u thread(s), %.0f ms\n", starts.size(),
+		            static_cast<unsigned long long>(rewritten), patch_threads,
+		            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - patch_begin).count());
+		std::fflush(stdout);
 	}
 	const auto trampoline_addr =
 	    reinterpret_cast<u64>(module->trampoline_gen.getCode()) + trampoline_begin;
