@@ -223,6 +223,15 @@ void Run(const RunOptions& options) {
 	Common::StartMark("game load begin");
 	LoadElf(options.elf);
 	Common::StartMark("game load end");
+	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
+	// (cold driver cache after a driver update) is then a wait before the game's first picture,
+	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
+	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
+	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
+		if (const auto& wait = Common::ShaderStartupWait(); wait) {
+			wait("game load end, shaders ready");
+		}
+	}
 	::Libs::Graphics::NvxSelfTest("T4_elf");
 
 	Execute(options.game_patch);

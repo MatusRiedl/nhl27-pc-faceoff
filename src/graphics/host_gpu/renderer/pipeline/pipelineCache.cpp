@@ -2690,6 +2690,7 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 			std::fflush(stdout);
 		}
 	}
+	Common::ShaderStartupWait() = [this](const char* what) { JoinStartup(what); };
 	// KYTY_SHADER_STARTUP_ASYNC (default 1): the start-up below runs beside the game's load.
 	const char* startup_async = std::getenv("KYTY_SHADER_STARTUP_ASYNC");
 	if (startup_async == nullptr || startup_async[0] != '0') {
@@ -2756,6 +2757,7 @@ void PipelineCache::JoinStartup(const char* first_request) {
 }
 
 PipelineCache::~PipelineCache() {
+	Common::ShaderStartupWait() = nullptr;
 	JoinStartup("pipeline cache closed");
 	// Before the workers, the driver cache and the pipelines it uses go.
 	if (m_async_graphics_thread.joinable()) {
