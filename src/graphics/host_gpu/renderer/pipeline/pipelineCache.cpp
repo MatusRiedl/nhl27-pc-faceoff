@@ -1985,6 +1985,28 @@ struct PipelineCache::ProgramCache {
 	// Jobs of the store (LoadStore) not finished yet: the late graphics pipelines wait for them
 	// (KYTY_ASYNC_GRAPHICS_PIPELINES), with either queue mode.
 	std::atomic<size_t>                            stored_pending {0};
+	// Start-up diagnosis (NHL27WARMUPJOBS): the time of the compile jobs and the slowest ones.
+	struct SlowJob {
+		uint64_t ns    = 0;
+		uint64_t hash  = 0;
+		int      stage = 0;
+	};
+	std::atomic<uint64_t>  job_ns_total {0};
+	std::atomic<uint64_t>  job_count_total {0};
+	std::mutex             slow_jobs_mutex;
+	std::array<SlowJob, 6> slow_jobs {};
+	void NoteJobTime(uint64_t ns, uint64_t hash, int stage) {
+		job_ns_total.fetch_add(ns, std::memory_order_relaxed);
+		job_count_total.fetch_add(1, std::memory_order_relaxed);
+		if (ns < 20'000'000) {
+			return;
+		}
+		const std::lock_guard lock(slow_jobs_mutex);
+		auto&                 least = *std::ranges::min_element(slow_jobs, {}, &SlowJob::ns);
+		if (ns > least.ns) {
+			least = {.ns = ns, .hash = hash, .stage = stage};
+		}
+	}
 	std::vector<std::jthread>                      workers;
 	// Execution thread (NHL27COMPILEQ).
 	uint64_t                                       waited_running = 0;
@@ -2098,6 +2120,7 @@ struct PipelineCache::ProgramCache {
 
 	template <typename InputInfo>
 	void RunCompileJob(CompileJob& job, InputInfo& input_info) {
+		const auto job_begin = std::chrono::steady_clock::now();
 		std::optional<ShaderRecompiler::IR::ResourceSpecialization> stored_specialization;
 		std::optional<Permutation>                        permutation;
 		std::optional<ShaderRecompiler::IR::ResourcePlan> plan;
@@ -2216,6 +2239,10 @@ struct PipelineCache::ProgramCache {
 		if (stored_specialization) {
 			Store(job.key, job.params, input_info, job.push_data_cursor, *stored_specialization);
 		}
+		NoteJobTime(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+		                                      std::chrono::steady_clock::now() - job_begin)
+		                                      .count()),
+		            job.params.hash, static_cast<int>(job.stage));
 		if (job.stored) {
 			stored_pending.fetch_sub(1, std::memory_order_release);
 		}
@@ -2993,8 +3020,10 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     // twice: 6.6 s for the step). KYTY_WARMUP_WORKERS=0: this thread translates the rest.
     const char* worker_flag = std::getenv("KYTY_WARMUP_WORKERS");
     size_t queued = 0;
+    auto stored_done = start;
     if (worker_flag == nullptr || worker_flag[0] != '0') {
         (void)m_program_cache->WaitIdle(std::chrono::minutes(2));
+        stored_done = std::chrono::steady_clock::now();
         const auto queue_unknown = [&](ShaderType stage, const auto& info, const PipelineRecord::Program& source,
                                        const ShaderParams& params) {
             if (!m_program_cache->ReplayKnown(source, stage, params, info)) {
@@ -3151,6 +3180,21 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         std::chrono::duration<double>(built - translated).count(),
         std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
         m_driver_cache_cold ? "cold" : "warm", warm_threads);
+    {
+        const std::lock_guard lock(m_program_cache->slow_jobs_mutex);
+        auto slow = m_program_cache->slow_jobs;
+        std::ranges::sort(slow, std::greater{}, &ProgramCache::SlowJob::ns);
+        std::printf("NHL27WARMUPJOBS: jobs=%llu worker_time=%.1f s; wait for the stored programs %.1f s, for the queued rest %.1f s; slowest:",
+            static_cast<unsigned long long>(m_program_cache->job_count_total.load()),
+            static_cast<double>(m_program_cache->job_ns_total.load()) / 1e9,
+            std::chrono::duration<double>(stored_done - start).count(),
+            std::chrono::duration<double>(workers_done - stored_done).count());
+        for (const auto& job: slow)
+            if (job.ns != 0) std::printf(" %.0f ms (stage %d, %016llx)", static_cast<double>(job.ns) / 1e6, job.stage,
+                                         static_cast<unsigned long long>(job.hash));
+        std::printf("\n");
+        std::fflush(stdout);
+    }
 }
 
 std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesystem::path& path) {
