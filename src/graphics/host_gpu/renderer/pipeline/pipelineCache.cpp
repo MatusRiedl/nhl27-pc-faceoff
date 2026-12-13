@@ -2715,6 +2715,11 @@ void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
 	}
 	PrebuildPipelines(stored_pipelines);
 	m_program_cache->EndStartup();
+	// KYTY_DBG_STARTUP_DELAY_MS=n (test, up to 300000): the start-up takes n ms longer, as with a
+	// cold driver cache after a graphics driver update (78.5 s on a player's PC, 2026-12-09).
+	if (const char* delay = std::getenv("KYTY_DBG_STARTUP_DELAY_MS"); delay != nullptr && delay[0] != 0) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(delay), 0, 300000)));
+	}
 	Common::StartMark("shader start-up end");
 	if (m_async_graphics) {
 		if (!m_late_records.empty()) {
