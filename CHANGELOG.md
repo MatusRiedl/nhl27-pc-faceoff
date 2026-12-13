@@ -2,6 +2,34 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.60.1
+
+- 🚀 **The game starts faster.** From the start of the emulator to the game's first picture: about 17 s before, about
+  8 s now (our test PC, 8 cores and 16 threads; a PC with fewer cores gains less). Three changes:
+  - The shader cache is made ready while the game loads. Before, the game loaded after the shaders. The game still
+    starts only when the shaders are ready.
+  - The emulator's check of the game's code (620 000 functions) uses all CPU threads. Before, it used one thread and
+    took 9-11 s; now it takes about 2.5 s alone and about 5 s beside the shader work.
+  - Spare CPU threads help with the shaders during the start.
+
+  If a start fails, these switches bring the old way back, one by one: `KYTY_SHADER_STARTUP_ASYNC=0`,
+  `KYTY_PATCH_THREADS=1`, `KYTY_STARTUP_HELPERS=0`. The code check was compared with the one-thread result for all
+  functions (`KYTY_DBG_PATCH_VERIFY=1`): no difference. Tested on an AMD CPU only.
+- ✨ **A fix for white sparkles in cutscenes** (by hilals). Some players see small white dots that flicker in
+  cutscenes. One lighting shader read shared memory before all its threads had written it; the emulator now makes
+  the threads wait there (only in that one shader). We could not reproduce the dots on our PC, with the fix on or
+  off, so we cannot confirm the result here. The fix costs no speed in our tests. `KYTY_DBG_LDS_BARRIER=0` turns it
+  off.
+- 📦 **Packed game folders work.** If your game folder has packed files (`ampr_zstd.index` and
+  `ampr_zstd-000.pak`, `-001.pak` and so on), the emulator now reads them as they are: you do not have to unpack
+  them. Files that are on the disk come first; the packed files are only read, never changed. `KYTY_PAK_OVERLAY=0`
+  turns this off. Not tested on our PC (we have no packed folder).
+- The first start after the update takes a little longer (about 1 s on our PC, more after a graphics driver
+  update): the emulator has a new shader store, and it compiles the shaders of your last build at start.
+- New log lines for start problems: `NHL27STARTTIME` (the time of each start step), `NHL27PATCH`, `NHL27WARMUPJOBS`.
+
+Thanks to hilals for the sparkle fix and the packed folders.
+
 ## v0.60.0
 
 - 🎮 **Frame generation: no lost card when it switches on.** On one player's PC the graphics card was lost (the game

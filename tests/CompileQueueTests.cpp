@@ -255,6 +255,26 @@ void Stress(bool two_classes) {
 	}
 }
 
+// TryPop (the start-up helpers): the same order as Pop, null at once on an empty or stopped queue.
+void TryPopNeverWaits() {
+	Queue queue(true);
+	CHECK(queue.TryPop() == nullptr);
+	Push(queue, 1, 10, CompileClass::Stored);
+	Push(queue, 2, 20, CompileClass::Live);
+	Push(queue, 3, 30, CompileClass::Stored);
+	CHECK(queue.Promote(30, CompileLevel::Urgent) == 1);
+	std::vector<int> ids;
+	while (auto job = queue.TryPop()) {
+		ids.push_back(job->id);
+	}
+	CHECK((ids == std::vector<int> {3, 2, 1}));
+	CHECK(queue.Empty());
+	CHECK(queue.TryPop() == nullptr);
+	Push(queue, 4, 40, CompileClass::Live);
+	queue.Stop();
+	CHECK(queue.TryPop() == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -266,6 +286,7 @@ int main() {
 	ManyJobsOfOneKey();
 	StatsCountWaitingJobs();
 	StopWakesWorkers();
+	TryPopNeverWaits();
 	Stress(false);
 	Stress(true);
 	if (g_failures != 0) {

@@ -88,6 +88,16 @@ public:
 		return Remove(list, list.begin());
 	}
 
+	// A start-up helper: the next job, or null at once when there is none (or the queue is stopped).
+	[[nodiscard]] std::unique_ptr<Job> TryPop() {
+		const std::lock_guard lock(m_mutex);
+		if (m_stopping || EmptyLocked()) {
+			return nullptr;
+		}
+		auto& list = !m_urgent.empty() ? m_urgent : (!m_live.empty() ? m_live : m_stored);
+		return Remove(list, list.begin());
+	}
+
 	// The queued live job of the key, removed from the queue. Null when there is none: the key
 	// has no job, a worker already runs it, or its jobs are stored ones. Null with one class.
 	[[nodiscard]] std::unique_ptr<Job> Take(const Key& key) {

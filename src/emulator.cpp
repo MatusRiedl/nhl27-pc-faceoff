@@ -6,10 +6,12 @@
 #include "common/failedFiles.h"
 #include "common/file.h"
 #include "common/logging/log.h"
+#include "common/pakOverlay.h"
 #include "common/processExit.h"
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
 #include "common/singleton.h"
+#include "common/startClock.h"
 #include "common/stringUtils.h"
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
@@ -129,7 +131,9 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 	subsystems.Initialize<Libs::LibKernel::FileSystem::Lifecycle>();
 	subsystems.Initialize<Libs::Controller::Lifecycle>();
 	subsystems.Initialize<Libs::Audio::Lifecycle>();
+	Common::StartMark("graphics init begin");
 	subsystems.Initialize<Libs::Graphics::Lifecycle>();
+	Common::StartMark("graphics init end");
 }
 
 static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = false,
@@ -167,6 +171,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 }
 
 void Run(const RunOptions& options) {
+	(void)Common::StartClockMs();
 	if (options.app0_dir.empty()) {
 		EXIT("app0 directory is required\n");
 	}
@@ -204,6 +209,8 @@ void Run(const RunOptions& options) {
 	ok = at_quick_exit(Common::Subsystems::EmergencyShutdownActive);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
+	// A game folder stored as an AMPRZPK1 pak set (ampr_zstd.index + .pak files): serve its files from the paks.
+	Common::PakOverlay::Init(options.app0_dir);
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0");
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
 
@@ -213,7 +220,18 @@ void Run(const RunOptions& options) {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
+	Common::StartMark("game load begin");
 	LoadElf(options.elf);
+	Common::StartMark("game load end");
+	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
+	// (cold driver cache after a driver update) is then a wait before the game's first picture,
+	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
+	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
+	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
+		if (const auto& wait = Common::ShaderStartupWait(); wait) {
+			wait("game load end, shaders ready");
+		}
+	}
 	::Libs::Graphics::NvxSelfTest("T4_elf");
 
 	Execute(options.game_patch);

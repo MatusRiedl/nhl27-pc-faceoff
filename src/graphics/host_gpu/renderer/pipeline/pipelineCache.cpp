@@ -10,6 +10,7 @@
 #include "common/logging/log.h"
 #include "common/profiler.h"
 #include "common/runtimeFlags.h"
+#include "common/startClock.h"
 #include "common/threads.h"
 #include "graphics/guest_gpu/gpu_format.h"
 #include "graphics/guest_gpu/hardwareContext.h"
@@ -1984,7 +1985,34 @@ struct PipelineCache::ProgramCache {
 	// Jobs of the store (LoadStore) not finished yet: the late graphics pipelines wait for them
 	// (KYTY_ASYNC_GRAPHICS_PIPELINES), with either queue mode.
 	std::atomic<size_t>                            stored_pending {0};
+	// Start-up diagnosis (NHL27WARMUPJOBS): the time of the compile jobs and the slowest ones.
+	struct SlowJob {
+		uint64_t ns    = 0;
+		uint64_t hash  = 0;
+		int      stage = 0;
+	};
+	std::atomic<uint64_t>  job_ns_total {0};
+	std::atomic<uint64_t>  job_count_total {0};
+	std::mutex             slow_jobs_mutex;
+	std::array<SlowJob, 6> slow_jobs {};
+	void NoteJobTime(uint64_t ns, uint64_t hash, int stage) {
+		job_ns_total.fetch_add(ns, std::memory_order_relaxed);
+		job_count_total.fetch_add(1, std::memory_order_relaxed);
+		if (ns < 20'000'000) {
+			return;
+		}
+		const std::lock_guard lock(slow_jobs_mutex);
+		auto&                 least = *std::ranges::min_element(slow_jobs, {}, &SlowJob::ns);
+		if (ns > least.ns) {
+			least = {.ns = ns, .hash = hash, .stage = stage};
+		}
+	}
 	std::vector<std::jthread>                      workers;
+	// Start-up only: extra threads that take compile jobs until the shader start-up has ended
+	// (KYTY_STARTUP_HELPERS). The start-up is CPU work (46 CPU-seconds for 2484 jobs, 2026-12-13);
+	// in play the workers alone stay, so the game keeps its CPU time.
+	std::vector<std::jthread>                      startup_helpers;
+	std::atomic_bool                               startup_done {false};
 	// Execution thread (NHL27COMPILEQ).
 	uint64_t                                       waited_running = 0;
 	uint64_t                                       queue_events   = 0;
@@ -2097,6 +2125,7 @@ struct PipelineCache::ProgramCache {
 
 	template <typename InputInfo>
 	void RunCompileJob(CompileJob& job, InputInfo& input_info) {
+		const auto job_begin = std::chrono::steady_clock::now();
 		std::optional<ShaderRecompiler::IR::ResourceSpecialization> stored_specialization;
 		std::optional<Permutation>                        permutation;
 		std::optional<ShaderRecompiler::IR::ResourcePlan> plan;
@@ -2215,6 +2244,10 @@ struct PipelineCache::ProgramCache {
 		if (stored_specialization) {
 			Store(job.key, job.params, input_info, job.push_data_cursor, *stored_specialization);
 		}
+		NoteJobTime(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+		                                      std::chrono::steady_clock::now() - job_begin)
+		                                      .count()),
+		            job.params.hash, static_cast<int>(job.stage));
 		if (job.stored) {
 			stored_pending.fetch_sub(1, std::memory_order_release);
 		}
@@ -2237,6 +2270,34 @@ struct PipelineCache::ProgramCache {
 				RunCompileJob(*job, *job->compute);
 			}
 		}
+	}
+
+	// A start-up helper: as a worker, but it never sleeps in the queue and it ends with the start-up.
+	void StartupHelper() {
+		KYTY_PROFILER_THREAD("Thread_ShaderStartup");
+		for (;;) {
+			const auto job = queue.TryPop();
+			if (job == nullptr) {
+				if (startup_done.load(std::memory_order_acquire)) {
+					return;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (job->vertex != nullptr) {
+				RunCompileJob(*job, *job->vertex);
+			} else if (job->pixel != nullptr) {
+				RunCompileJob(*job, *job->pixel);
+			} else {
+				RunCompileJob(*job, *job->compute);
+			}
+		}
+	}
+
+	// The shader start-up has ended (or the cache closes): the helpers finish their job and end.
+	void EndStartup() {
+		startup_done.store(true, std::memory_order_release);
+		startup_helpers.clear();
 	}
 
 	// Start-up: true once the workers have compiled every queued program (the store's).
@@ -2471,9 +2532,22 @@ struct PipelineCache::ProgramCache {
 		for (uint32_t i = 0; i < count; i++) {
 			workers.emplace_back([this](const std::stop_token& stop) { CompileWorker(stop); });
 		}
+		// KYTY_STARTUP_HELPERS=n (0..16; 0 = none, the start-up of every build before 2026-12-13).
+		// Unset: the logical processors the workers leave, less 2.
+		const uint32_t logical = topology.valid && topology.logical != 0 ? topology.logical : std::thread::hardware_concurrency();
+		uint32_t       helpers = logical > count + 2 ? std::min<uint32_t>(logical - count - 2, 16) : 0;
+		if (const char* value = std::getenv("KYTY_STARTUP_HELPERS"); value != nullptr && value[0] != '\0') {
+			helpers = static_cast<uint32_t>(std::clamp(std::atoi(value), 0, 16));
+		}
+		for (uint32_t i = 0; i < helpers; i++) {
+			startup_helpers.emplace_back([this] { StartupHelper(); });
+		}
+		std::printf("NHL27COMPILEQ: start-up helpers=%u (logical processors %u)\n", helpers, logical);
+		std::fflush(stdout);
 	}
 
 	void StopWorkers() {
+		EndStartup();
 		queue.Stop();
 		workers.clear();
 	}
@@ -2616,12 +2690,38 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 			std::fflush(stdout);
 		}
 	}
+	Common::ShaderStartupWait() = [this](const char* what) { JoinStartup(what); };
+	// KYTY_SHADER_STARTUP_ASYNC (default 1): the start-up below runs beside the game's load.
+	const char* startup_async = std::getenv("KYTY_SHADER_STARTUP_ASYNC");
+	if (startup_async == nullptr || startup_async[0] != '0') {
+		std::printf("NHL27STARTUP: the shader start-up runs on its own thread while the game loads\n");
+		std::fflush(stdout);
+		m_startup_thread = std::thread([this, stored = std::move(stored_pipelines)]() mutable {
+			KYTY_PROFILER_THREAD("Thread_ShaderStartup");
+			RunStartup(stored);
+		});
+		return;
+	}
+	RunStartup(stored_pipelines);
+}
+
+// The shader start-up: the record's warm-up, the stored pipelines, then the late graphics thread.
+// On m_startup_thread (KYTY_SHADER_STARTUP_ASYNC) or in the constructor.
+void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
+	Common::StartMark("shader start-up begin");
 	// After StartWorkers: the workers translate the record's programs (ProgramCache::QueueReplay).
 	if (m_warm_records != nullptr) {
 		WarmUp(*m_warm_records);
 		m_warm_records.reset();
 	}
 	PrebuildPipelines(stored_pipelines);
+	m_program_cache->EndStartup();
+	// KYTY_DBG_STARTUP_DELAY_MS=n (test, up to 300000): the start-up takes n ms longer, as with a
+	// cold driver cache after a graphics driver update (78.5 s on a player's PC, 2026-12-09).
+	if (const char* delay = std::getenv("KYTY_DBG_STARTUP_DELAY_MS"); delay != nullptr && delay[0] != 0) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(delay), 0, 300000)));
+	}
+	Common::StartMark("shader start-up end");
 	if (m_async_graphics) {
 		if (!m_late_records.empty()) {
 			std::printf("NHL27ASYNCGFX: on; a background thread builds the %zu stored graphics pipelines the "
@@ -2638,7 +2738,27 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 	}
 }
 
+// The first request to the cache (or Save, or the destructor): waits for the shader start-up.
+// NHL27STARTTIME says what came first and how long it waited (0 ms: the start-up had ended).
+void PipelineCache::JoinStartup(const char* first_request) {
+	const std::lock_guard lock(m_startup_mutex);
+	if (m_startup_passed.load(std::memory_order_acquire)) {
+		return;
+	}
+	const auto begin = std::chrono::steady_clock::now();
+	if (m_startup_thread.joinable()) {
+		m_startup_thread.join();
+	}
+	const auto waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+	std::printf("NHL27STARTTIME %s t=%.0f ms (waited %.0f ms for the shader start-up)\n", first_request,
+	            Common::StartClockMs(), waited);
+	std::fflush(stdout);
+	m_startup_passed.store(true, std::memory_order_release);
+}
+
 PipelineCache::~PipelineCache() {
+	Common::ShaderStartupWait() = nullptr;
+	JoinStartup("pipeline cache closed");
 	// Before the workers, the driver cache and the pipelines it uses go.
 	if (m_async_graphics_thread.joinable()) {
 		m_async_graphics_thread.request_stop();
@@ -2761,6 +2881,7 @@ void PipelineCache::InitializeDriverCache() {
 }
 
 void PipelineCache::Save() {
+	AwaitStartup("pipeline cache save");
 	if (m_save_thread.joinable()) {
 		m_save_thread.request_stop();
 		m_save_thread.join();
@@ -2777,11 +2898,18 @@ void PipelineCache::Save() {
 }
 
 // NHL27PIPEFIRST: a pipeline built on the execution thread at first use (the store did not have it),
-// with how long the driver took. Printed for the first 200 per session; costs nothing per draw.
+// with how long the driver took. Printed for the first 200 per session (KYTY_DBG_PIPEFIRST_MAX=n:
+// the first n); costs nothing per draw.
 void PipelineCache::LogFirstUse(const char* kind, std::chrono::steady_clock::time_point begin,
                                 uint64_t first_id, uint64_t second_id, int new_programs) {
+	static const uint32_t limit = [] {
+		const char* value = std::getenv("KYTY_DBG_PIPEFIRST_MAX");
+		return value != nullptr && value[0] != '\0'
+		           ? static_cast<uint32_t>(std::clamp(std::strtol(value, nullptr, 10), 0L, 100000L))
+		           : 200u;
+	}();
 	static std::atomic<uint32_t> printed {0};
-	if (printed.fetch_add(1, std::memory_order_relaxed) >= 200) {
+	if (printed.fetch_add(1, std::memory_order_relaxed) >= limit) {
 		return;
 	}
 	const auto now = std::chrono::steady_clock::now();
@@ -2946,8 +3074,10 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
     // twice: 6.6 s for the step). KYTY_WARMUP_WORKERS=0: this thread translates the rest.
     const char* worker_flag = std::getenv("KYTY_WARMUP_WORKERS");
     size_t queued = 0;
+    auto stored_done = start;
     if (worker_flag == nullptr || worker_flag[0] != '0') {
         (void)m_program_cache->WaitIdle(std::chrono::minutes(2));
+        stored_done = std::chrono::steady_clock::now();
         const auto queue_unknown = [&](ShaderType stage, const auto& info, const PipelineRecord::Program& source,
                                        const ShaderParams& params) {
             if (!m_program_cache->ReplayKnown(source, stage, params, info)) {
@@ -3104,6 +3234,21 @@ void PipelineCache::WarmUp(PipelineRecord::Records& records) {
         std::chrono::duration<double>(built - translated).count(),
         std::chrono::duration<double>(std::chrono::steady_clock::now() - built).count(),
         m_driver_cache_cold ? "cold" : "warm", warm_threads);
+    {
+        const std::lock_guard lock(m_program_cache->slow_jobs_mutex);
+        auto slow = m_program_cache->slow_jobs;
+        std::ranges::sort(slow, std::greater{}, &ProgramCache::SlowJob::ns);
+        std::printf("NHL27WARMUPJOBS: jobs=%llu worker_time=%.1f s; wait for the stored programs %.1f s, for the queued rest %.1f s; slowest:",
+            static_cast<unsigned long long>(m_program_cache->job_count_total.load()),
+            static_cast<double>(m_program_cache->job_ns_total.load()) / 1e9,
+            std::chrono::duration<double>(stored_done - start).count(),
+            std::chrono::duration<double>(workers_done - stored_done).count());
+        for (const auto& job: slow)
+            if (job.ns != 0) std::printf(" %.0f ms (stage %d, %016llx)", static_cast<double>(job.ns) / 1e6, job.stage,
+                                         static_cast<unsigned long long>(job.hash));
+        std::printf("\n");
+        std::fflush(stdout);
+    }
 }
 
 std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesystem::path& path) {
@@ -3548,6 +3693,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
     const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
     std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
     std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw, ProgramResolution* ahead) {
+	AwaitStartup("first graphics programs");
 	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_graphics_programs_ns,
 	                                 FrameBreakdown::DetailEnabled());
 	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
@@ -3741,6 +3887,7 @@ ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs
                                                const HW::ShaderRegisters&   sh,
                                                ShaderComputeInputInfo&      input_info,
                                                ProgramResolution*          ahead) {
+	AwaitStartup("first compute program");
 	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_compute_program_ns,
 	                                 FrameBreakdown::DetailEnabled());
 	const ShaderGuestReaderScope reader(ahead != nullptr ? ReadAheadShaderState : nullptr,
@@ -3767,6 +3914,7 @@ ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs
 ShaderProgram PipelineCache::GetComputeProgramAhead(const HW::ComputeShaderInfo& regs,
                                                     const HW::ShaderRegisters& sh,
                                                     ShaderComputeInputInfo& input_info, ProgramResolution& ahead) {
+	AwaitStartup("first compute program ahead");
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const ShaderGuestReaderScope reader(ReadAheadShaderState, &ahead.reads);
 	const auto params = PrepareProgram(regs, sh, input_info);
@@ -3802,6 +3950,7 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 	const auto& vertex_program = programs.vertex[0];
 	const auto& pixel_program  = programs.pixel;
 	KYTY_PROFILER_BLOCK("PipelineCache::CreatePipeline(Gfx)", profiler::colors::DeepOrangeA200);
+	AwaitStartup("first graphics pipeline");
 
 	EXIT_IF(colors.size() > RENDER_COLOR_ATTACHMENTS_MAX);
 	EXIT_IF(!vertex_program);
@@ -4076,6 +4225,7 @@ PipelineCache::Pipeline&
 PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
                                   const ShaderProgram&          compute_program) {
 	KYTY_PROFILER_BLOCK("PipelineCache::CreatePipeline(Compute)", profiler::colors::RedA100);
+	AwaitStartup("first compute pipeline");
 
 	EXIT_IF(!compute_program);
 
