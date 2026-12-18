@@ -240,6 +240,7 @@ private:
 		int         status_code    = 0;
 		std::string response_headers;
 		// CrossCrease online
+		std::string                                      pending_body; // sent so far, until content_length
 		std::shared_ptr<CrossCreaseOnline::HttpExchange> exchange;
 		std::shared_ptr<std::atomic<bool>>               exchange_done;
 		std::string                                      response_body;
@@ -692,6 +693,15 @@ int Network::HttpSend(Id req_id, const void* post_data, size_t size, bool* nonbl
 	}
 
 	if (request.exchange == nullptr) {
+		// A game may send a large body in several calls (NHL 27 uploads a 2 MB roster 16 KB at a time).
+		// The request goes out once the declared content length is there; until then a call only adds
+		// its piece.
+		if (post_data != nullptr && size != 0) {
+			request.pending_body.append(static_cast<const char*>(post_data), size);
+		}
+		if (size != 0 && request.pending_body.size() < request.content_length) {
+			return OK;
+		}
 		std::string url = request.url;
 		if (url.find("://") == std::string::npos) {
 			const auto& base = static_cast<const HttpConnection&>(request).url;
@@ -722,9 +732,7 @@ int Network::HttpSend(Id req_id, const void* post_data, size_t size, bool* nonbl
 		if (!has_agent && !request.user_agent.empty()) {
 			exchange->headers.emplace_back("User-Agent", request.user_agent);
 		}
-		if (post_data != nullptr && size != 0) {
-			exchange->body.assign(static_cast<const char*>(post_data), size);
-		}
+		exchange->body = std::move(request.pending_body);
 		exchange->connect_timeout_ms = std::clamp<uint32_t>(request.connect_timeout / 1000, 1000, 30000);
 		exchange->recv_timeout_ms    = std::clamp<uint32_t>(request.recv_timeout / 1000, 1000, 120000);
 		auto done                    = std::make_shared<std::atomic<bool>>(false);
