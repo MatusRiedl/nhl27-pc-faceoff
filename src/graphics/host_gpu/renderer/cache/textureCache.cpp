@@ -814,11 +814,11 @@ void TextureCache::MarkAsMaybeDirty(ImageId id, Image& image) {
 // or last page, that page leaves the page watch. A later write to the image's own bytes on that page
 // makes no fault, so the cached copy stays old. With the switch on, a hash of those bytes is kept when
 // the page leaves the watch, and compared when the image is tracked again or is about to be freed.
-// 0 = off (default), 1 = on, 2 = count only (prints NHL27EDGEHASH, changes nothing).
+// 1 = on (default since v0.61), 0 = off, 2 = count only (prints NHL27EDGEHASH, changes nothing).
 static int EdgeHashMode() {
 	static const int mode = [] {
 		const char* value = std::getenv("KYTY_IMAGE_EDGE_HASH");
-		if (value == nullptr || value[0] < '0' || value[0] > '2' || value[1] != 0) return 0;
+		if (value == nullptr || value[0] < '0' || value[0] > '2' || value[1] != 0) return 1;
 		return value[0] - '0';
 	}();
 	return mode;
