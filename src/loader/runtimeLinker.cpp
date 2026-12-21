@@ -378,6 +378,61 @@ void NhlPatchCutStores(uint64_t eboot_base) {
 #endif
 }
 
+// Size-keyed texture lookup fix (default on, KYTY_NHL_POOL_LOOKUP_FALLBACK=0 turns it off; NHL 27 PPSA34063
+// v01.003.001, other versions are left alone because the bytes are checked first): the game looks
+// textures up by size in a small hash map (eboot+0x93c3f00: key = height << 16 | width, EASTL buckets at
+// this+0x310, count at this+0x318) and dereferences the bucket array's end marker (-1) when the size is
+// missing: "Unhandled host exception ... address=0x7" on a Job thread, in two harness boots (requested
+// 1920x1080 at KYTY_NHL_RES_SCALE=0.5, 3840x2160 at 1). The patch keeps the function for every size it
+// finds; for a missing one it returns the first entry of the map (a texture of another size) instead of
+// crashing, or 0 for an empty map. Only the path that crashed before changes.
+void NhlPatchPoolLookup(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_POOL_LOOKUP_FALLBACK");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	constexpr uint64_t Offset = 0x93c3f00;
+	static constexpr uint8_t Expected[80] = {
+	    0x89, 0xd1, 0x31, 0xd2, 0xc1, 0xe1, 0x10, 0x09, 0xf1, 0x8b, 0xb7, 0x18, 0x03, 0x00, 0x00, 0x89,
+	    0xc8, 0xf7, 0xf6, 0x48, 0x8b, 0xbf, 0x10, 0x03, 0x00, 0x00, 0x48, 0x8b, 0x04, 0xd7, 0x48, 0x85,
+	    0xc0, 0x74, 0x1a, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x3b, 0x08, 0x74, 0x0d, 0x48, 0x8b, 0x40, 0x10, 0x48, 0x85, 0xc0, 0x75, 0xf3, 0x48, 0x8b, 0x04,
+	    0xf7, 0x48, 0x8b, 0x40, 0x08, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
+	// Same key and bucket, then: on a miss, the first non-empty bucket's first node (or 0).
+	static constexpr uint8_t Patched[72] = {
+	    0x89, 0xd1, 0xc1, 0xe1, 0x10, 0x09, 0xf1, 0x8b, 0xb7, 0x18, 0x03, 0x00, 0x00, 0x31, 0xd2, 0x89,
+	    0xc8, 0xf7, 0xf6, 0x4c, 0x8b, 0x87, 0x10, 0x03, 0x00, 0x00, 0x49, 0x8b, 0x04, 0xd0, 0x48, 0x85,
+	    0xc0, 0x74, 0x0a, 0x3b, 0x08, 0x74, 0x1c, 0x48, 0x8b, 0x40, 0x10, 0xeb, 0xf1, 0x31, 0xd2, 0x39,
+	    0xf2, 0x73, 0x0d, 0x49, 0x8b, 0x04, 0xd0, 0x48, 0x85, 0xc0, 0x75, 0x07, 0xff, 0xc2, 0xeb, 0xef,
+	    0x31, 0xc0, 0xc3, 0x48, 0x8b, 0x40, 0x08, 0xc3};
+	const uint64_t address = eboot_base + Offset;
+	if (!Common::VirtualMemory::IsReadable(address, sizeof(Expected))) {
+		::printf("NHL27POOL: lookup not patched: eboot+0x%llx is not readable\n", static_cast<unsigned long long>(Offset));
+		return;
+	}
+	if (std::memcmp(reinterpret_cast<const void*>(address), Expected, sizeof(Expected)) != 0) {
+		::printf("NHL27POOL: lookup not patched: the bytes at eboot+0x%llx differ (other game version?)\n",
+		         static_cast<unsigned long long>(Offset));
+		return;
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+	DWORD old_protect = 0;
+	if (VirtualProtect(ptr, sizeof(Expected), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+		::printf("NHL27POOL: lookup not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
+		return;
+	}
+	std::memcpy(ptr, Patched, sizeof(Patched));
+	DWORD unused = 0;
+	(void)VirtualProtect(ptr, sizeof(Expected), old_protect, &unused);
+	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Expected));
+	::printf("NHL27POOL: size lookup at eboot+0x%llx falls back to the first entry instead of crashing\n",
+	         static_cast<unsigned long long>(Offset));
+#else
+	::printf("NHL27POOL: lookup not patched: not supported on this platform\n");
+#endif
+}
+
 void StartNhlResolutionScale(uint64_t eboot_base) {
 	const char* env = std::getenv("KYTY_NHL_RES_SCALE");
 	if (env == nullptr || eboot_base == 0) {
@@ -2355,6 +2410,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseSocial::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
