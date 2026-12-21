@@ -12,7 +12,7 @@ Newest first. Download: [the release page](../../releases/latest).
   window, and `update_log.txt` names the part that failed.
 - ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
   updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
-  `"auto_start": false` in `faceoff.json`.
+  `"auto_start"` to `false` under `settings` in `faceoff.json`.
 - 🛑 **A rare crash in replays and cut-ins is fixed** (by Luke-F-Harris). The game sometimes asked for a picture size it
   did not have and stopped (`address=0x0000000000000007` in `play_log.txt`). It now gets another picture for that
   moment. `KYTY_NHL_POOL_LOOKUP_FALLBACK=0` turns this off.
