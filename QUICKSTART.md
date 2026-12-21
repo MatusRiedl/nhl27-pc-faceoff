@@ -2,10 +2,14 @@
 
 ## 1. Install
 
-1. Download `Faceoff-v0.50.0.zip` from the [release page](../../releases/latest).
+1. Download the newest `Faceoff-v….zip` from the [release page](../../releases/latest).
 2. Extract it anywhere you can write to, with at least 2 GB free. Not inside `Program Files`.
 3. Start `Faceoff.exe`. If Windows SmartScreen warns, choose **More info**, then **Run anyway**. If Faceoff asks for
    Microsoft's WebView2 Runtime, install it and start Faceoff again.
+
+**The Faceoff window stays black?** Wait: it closes and tries another way, up to 4 times, and remembers the one that
+works. If none works, it offers to start NHL 27 without the window. Overlay programs (RivaTuner Statistics Server, MSI
+Afterburner) are the usual cause. `update_log.txt` in the Faceoff folder names the part that failed.
 
 **Coming from RC3, RC4 or RC5:** extract the zip into your old folder and let it overwrite. Faceoff moves the old
 build into `builds/` on the first start, and your saves, shader cache and game folder stay. To keep saves from another
@@ -20,7 +24,7 @@ stops it while it loads.
 
 ## 3. Pick a build and settings
 
-- **Emulator build:** v0.50.0 is the default, and every update selects the new build. The dropdown also lists the
+- **Emulator build:** the newest build is the default, and every update selects the new build. The dropdown also lists the
   builds already on your PC, so you can switch back.
 - **Graphics tab:** 1440p windowed is the default. The upscaler is the game's own FSR 2 at Quality (it renders 67%
   of your resolution). DLSS (GeForce RTX cards) and XeSS (most cards) are the other choices. A lower resolution or a
@@ -38,7 +42,8 @@ stops it while it loads.
 
 ## 4. Play
 
-Plug in a controller first, then press **Play NHL 27**. The first arena load stutters for 30 s or longer while
+Plug in a controller first, then press **Play NHL 27**. To skip the window next time, turn on **Start the game right
+away** on the Play tab (hold Shift while Faceoff starts to open the window). The first arena load stutters for 30 s or longer while
 shaders compile; after that the shader cache is warm. Close the game window when you're done.
 
 Keyboard: J = Cross, L = Circle, I = Triangle, K = Square, arrow keys = D-pad, WASD = left stick, Enter = Options,

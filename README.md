@@ -25,12 +25,11 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 - ⚡ **A tuned emulator.** NHL 27 runs on our build of [duy64/KytyPS5-nhl](https://github.com/duy64/KytyPS5-nhl), a
   KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
-- 🚀 **New in v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
+- 🆕 **New in v0.61.0:** a fix for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the
+  game right away**, a fix for a rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
+- 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
   in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
-  a fix for white sparkles in cutscenes (both by hilals).
-- 🆕 **New in v0.60.0:** frame generation without a lost card at switch-on, faster matches, fewer long waits on cards
-  with 8 GB or less, **Game volume** (50-300 %) and **Game language** on the Play tab. All changes:
-  [CHANGELOG.md](CHANGELOG.md).
+  a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).
 - 🔀 **Pick your build.** A dropdown on the Play tab lists the newest build and the builds on your PC. Every update
   selects the new build; older ones stay so you can switch back. Downloads are checked against their SHA-256.
 - 🎛 **Graphics tab.** Resolution (720p to 4K; the game renders a share of it, so lower is faster), windowed or
@@ -60,7 +59,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.60.1.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
+1. Download `Faceoff-v0.61.0.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
    to (not inside `Program Files`, at least 2 GB free).
 2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
    **Run anyway**.
@@ -136,10 +135,11 @@ own legally obtained copy of NHL 27.
 
 duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superkeka, pengui07, pargi and the
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
-hilals (the sparkle fix and packed game folders in v0.60.1). AnyPS5 (boykopovar) was used as a reference only; no code
+hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.61.0) and
+wololo-wololo (roster uploads in v0.61.0). AnyPS5 (boykopovar) was used as a reference only; no code
 was copied from it.
 
-Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc15/licenses/` in the release zip):
+Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc16/licenses/` in the release zip):
 Intel XeSS SDK 3.0.2 (XeSS Super Resolution, (c) Intel Corporation, `libxess.dll`) and the NVIDIA DLSS SDK 310.9.16
 NGX library, (c) NVIDIA Corporation, linked into the emulator, with its `nvngx_dlss.dll`. DLSS needs a GeForce RTX
 card and a recent NVIDIA driver.

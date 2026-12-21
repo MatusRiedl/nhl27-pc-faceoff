@@ -2,6 +2,30 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.61.0
+
+- 🖥 **A fix for the black Faceoff window.** On some PCs the Faceoff window stayed black and closed again and again. In
+  the crash reports that we have, an overlay program (RivaTuner Statistics Server, which comes with MSI Afterburner)
+  stopped the window's browser part. Faceoff can now draw its window in a second way that avoids this: in our test the
+  old way stopped 2 times in 20 starts, the new way 0 times in 20. When a window does not draw, each new try uses
+  another way, and Faceoff remembers the one that works. If nothing works, Faceoff offers to start NHL 27 without the
+  window, and `update_log.txt` names the part that failed.
+- ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
+  updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
+  `"auto_start": false` in `faceoff.json`.
+- 🛑 **A rare crash in replays and cut-ins is fixed** (by Luke-F-Harris). The game sometimes asked for a picture size it
+  did not have and stopped (`address=0x0000000000000007` in `play_log.txt`). It now gets another picture for that
+  moment. `KYTY_NHL_POOL_LOOKUP_FALLBACK=0` turns this off.
+- 🔤 **A likely fix for broken letters in menus.** Some players see missing or wrong letters, for example in Franchise
+  Overview. The emulator could miss a change at the edge of a letter sheet. We never saw the broken letters on our PC,
+  so please tell us if you still do. `KYTY_IMAGE_EDGE_HASH=0` turns this off.
+- 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
+  needs an online server that supports it. Tested by the author, not by us.
+
+Your shader cache stays: this build uses the same one as v0.60.1.
+
+Thanks to Luke-F-Harris and wololo-wololo.
+
 ## v0.60.1
 
 - 🚀 **The game starts faster.** From the start of the emulator to the game's first picture: about 17 s before, about
