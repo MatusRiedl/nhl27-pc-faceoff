@@ -32,6 +32,7 @@
 #include "common/threads.h"
 #include "kernel/fileSystem.h"
 #include "kernel/pthread.h"
+#include "libs/httpBody.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
@@ -693,15 +694,6 @@ int Network::HttpSend(Id req_id, const void* post_data, size_t size, bool* nonbl
 	}
 
 	if (request.exchange == nullptr) {
-		// A game may send a large body in several calls (NHL 27 uploads a 2 MB roster 16 KB at a time).
-		// The request goes out once the declared content length is there; until then a call only adds
-		// its piece.
-		if (post_data != nullptr && size != 0) {
-			request.pending_body.append(static_cast<const char*>(post_data), size);
-		}
-		if (size != 0 && request.pending_body.size() < request.content_length) {
-			return OK;
-		}
 		std::string url = request.url;
 		if (url.find("://") == std::string::npos) {
 			const auto& base = static_cast<const HttpConnection&>(request).url;
@@ -720,6 +712,12 @@ int Network::HttpSend(Id req_id, const void* post_data, size_t size, bool* nonbl
 				request.status_code    = 0; // Faceoff: as HttpMarkRequestSent did
 				request.response_headers.clear();
 				return request.send_result;
+		}
+		// A game may send a large body in several calls (NHL 27 uploads a 2 MB roster 16 KB at a time).
+		// The request goes out once the declared content length is there; until then a call only adds
+		// its piece. After the route check: a host we do not talk to refuses the first piece, as before.
+		if (!HttpAddBody(&request.pending_body, post_data, size, request.content_length)) {
+			return OK;
 		}
 		auto exchange    = std::make_shared<CrossCreaseOnline::HttpExchange>();
 		exchange->method = request.method;

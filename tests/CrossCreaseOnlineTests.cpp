@@ -19,7 +19,9 @@
 #endif
 
 #include "libs/crosscreaseOnline.h"
+#include "libs/httpBody.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -312,6 +314,30 @@ void TraceHasNoSecret() {
 	Check(text.find("s3cr3tk3y") == std::string::npos, "the trace has no sign-in code");
 }
 
+// A body in several pieces goes out once, whole, when the declared length is there (NHL 27's roster upload).
+void BodyInPieces() {
+	using Libs::Network::HttpAddBody;
+	const std::string roster(40000, 'r');
+	std::string       body;
+	int               ready = 0;
+	for (size_t at = 0; at < roster.size(); at += 16384) {
+		const size_t n = std::min<size_t>(16384, roster.size() - at);
+		ready += HttpAddBody(&body, roster.data() + at, n, roster.size()) ? 1 : 0;
+		Check((ready == 1) == (at + n == roster.size()), "only the last piece completes the body");
+	}
+	Check(ready == 1 && body == roster, "the body is whole");
+
+	std::string one;
+	Check(HttpAddBody(&one, "abc", 3, 3) && one == "abc", "one piece with its length goes out at once");
+	std::string none;
+	Check(HttpAddBody(&none, "abc", 3, 0) && none == "abc", "no declared length: goes out at once");
+	std::string get;
+	Check(HttpAddBody(&get, nullptr, 0, 0) && get.empty(), "a request without a body goes out at once");
+	std::string cut;
+	Check(!HttpAddBody(&cut, "abc", 3, 10), "a part waits");
+	Check(HttpAddBody(&cut, nullptr, 0, 10) && cut == "abc", "a call without data ends the body");
+}
+
 struct Case {
 	const char* name;
 	void (*run)();
@@ -329,7 +355,8 @@ constexpr Case kCases[] = {{"offline", Offline},
                            {"online-no-hosts", OnlineNoHosts},
                            {"bad-gateway", BadGateway},
                            {"gateway", Gateway},
-                           {"trace", TraceHasNoSecret}};
+                           {"trace", TraceHasNoSecret},
+                           {"body-in-pieces", BodyInPieces}};
 
 } // namespace
 
