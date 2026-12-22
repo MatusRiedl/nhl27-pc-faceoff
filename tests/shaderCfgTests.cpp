@@ -17135,6 +17135,11 @@ int main(int argc, char **argv) {
     TestPixelFrontFaceEncoding();
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "--memory-barrier-only") == 0) {
+    TestMemoryBarriersDoNotJoinWorkgroup();
+    std::puts("TestMemoryBarriersDoNotJoinWorkgroup ok");
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--sports-only") == 0) {
     TestSportsPixelQuad();
     TestSportsRecordRoundTrip();

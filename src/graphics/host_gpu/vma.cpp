@@ -365,8 +365,9 @@ std::atomic<uint64_t> g_idle_releases {0};
 }
 
 // The last try of an image allocation (CreateImage, after the kept images were freed): video memory as before, then again
-// after images the game does not use now were freed; if the driver still refuses, a memory type outside video memory. Sampling from system memory goes over PCIe and is slower, but
-// the game keeps running instead of exiting (a 6 GB card fills up in a match, docs/notes/low-vram-crash-4050.md).
+// after images the game does not use now were freed; if the driver still refuses, a memory type outside video memory.
+// Sampling from system memory goes over PCIe and is slower, but the game keeps running instead of exiting (a 6 GB card
+// fills up in a match, docs/notes/low-vram-crash-4050.md).
 // Game buffers already end up there through VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE (streamBuffer.cpp). The image stays
 // where it lands. Noinline and noexcept: CreateImage swaps one call for this one and keeps its PGO profile.
 [[gnu::noinline]] VkResult CreateImageOrSpill(const GraphicContext& graphics, const VkImageCreateInfo* create,
