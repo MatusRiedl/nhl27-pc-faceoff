@@ -6,11 +6,14 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/shader/shader.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fmt/format.h>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -58,6 +61,9 @@ public:
 		if (m_file != nullptr) {
 			std::fclose(m_file);
 		}
+		if (m_mark_file != nullptr) {
+			std::fclose(m_mark_file);
+		}
 	}
 
 	// Loads the distinct valid records of `path` and keeps the file open for appending. Records
@@ -73,9 +79,13 @@ public:
 		m_mark                                 = path;
 		m_mark += ".building";
 		std::error_code error;
-		// A prebuild that did not finish (a record the driver crashed on, or a killed start-up)
-		// must not repeat at every start: the file starts empty again.
-		m_discarded = std::filesystem::exists(m_mark, error);
+		// A prebuild that did not finish (a record the driver crashed on, or a start-up the player
+		// closed) must not repeat at every start: the records it was building are dropped. The file
+		// starts empty again when the mark does not name them, or when it keeps happening.
+		std::unordered_set<uint64_t> dropped;
+		if (std::filesystem::exists(m_mark, error)) {
+			m_discarded = !ReadMark(dropped);
+		}
 		if (m_discarded) {
 			std::filesystem::remove(m_mark, error);
 		} else if (auto* file = std::fopen(text.c_str(), "rb"); file != nullptr) {
@@ -93,17 +103,32 @@ public:
 			    std::memcmp(data.data(), header.data(), header.size()) == 0) {
 				valid      = true;
 				valid_size = header.size();
+				std::vector<uint8_t> kept(data.begin(), data.begin() + static_cast<ptrdiff_t>(header.size()));
 				for (size_t offset = header.size();;) {
 					StoredPipeline pipeline;
 					const auto     next = Parse(data, offset, pipeline);
 					if (next == 0) {
 						break;
 					}
-					offset     = next;
-					valid_size = next;
+					const auto begin = offset;
+					offset           = next;
+					valid_size       = next;
+					if (!dropped.empty()) {
+						if (dropped.contains(Identity(pipeline))) {
+							m_dropped++;
+							continue;
+						}
+						kept.insert(kept.end(), data.begin() + static_cast<ptrdiff_t>(begin),
+						            data.begin() + static_cast<ptrdiff_t>(next));
+					}
 					if (m_seen.insert(Identity(pipeline)).second) {
 						pipelines.push_back(std::move(pipeline));
 					}
+				}
+				if (m_dropped != 0) {
+					// The file without them. When it cannot be written, the file starts empty.
+					valid     = Common::File::CreateDirectories(path.parent_path()) && Rewrite(path, kept);
+					file_size = valid_size;
 				}
 			}
 		}
@@ -133,6 +158,8 @@ public:
 	[[nodiscard]] bool IsOpen() const { return m_file != nullptr; }
 	// The file was emptied because the last prebuild did not finish.
 	[[nodiscard]] bool Discarded() const { return m_discarded; }
+	// Records left out because the last prebuild stopped while it built them.
+	[[nodiscard]] uint32_t Dropped() const { return m_dropped; }
 
 	// False when the pipeline is already in the file (or the file is not open).
 	bool Append(const StoredPipeline& pipeline) {
@@ -147,12 +174,23 @@ public:
 	}
 
 	void BeginPrebuild() {
-		if (auto* mark = std::fopen(Common::PathToString(m_mark).c_str(), "wb"); mark != nullptr) {
-			std::fclose(mark);
+		m_mark_file = std::fopen(Common::PathToString(m_mark).c_str(), "wb");
+		if (m_mark_file != nullptr) {
+			const auto header = fmt::format("{}{}:{}\n", MarkName, BootTime(), m_unfinished);
+			std::fwrite(header.data(), 1, header.size(), m_mark_file);
+			std::fflush(m_mark_file);
 		}
 	}
+	// The threads of the prebuild, around each creation: the mark names what is being built.
+	void BeginRecord(uint64_t identity) { MarkRecord('+', identity); }
+	void EndRecord(uint64_t identity) { MarkRecord('-', identity); }
 	void EndPrebuild() {
 		std::error_code error;
+		if (m_mark_file != nullptr) {
+			std::fclose(m_mark_file);
+			m_mark_file = nullptr;
+		}
+		m_unfinished = 0;
 		std::filesystem::remove(m_mark, error);
 	}
 
@@ -188,6 +226,89 @@ public:
 	}
 
 private:
+	static constexpr const char* MarkName = "KytyBuilding1:";
+	// So many unfinished prebuilds in a row empty the file: then no single record is the reason.
+	static constexpr uint32_t MaxUnfinished = 3;
+
+	// When this PC started, in seconds. A mark from before a restart may miss its last writes.
+	static int64_t BootTime() {
+		using namespace std::chrono;
+		return duration_cast<seconds>(system_clock::now().time_since_epoch()).count() -
+		       duration_cast<seconds>(steady_clock::now().time_since_epoch()).count();
+	}
+
+	void MarkRecord(char event, uint64_t identity) {
+		const std::lock_guard lock(m_mark_mutex);
+		if (m_mark_file != nullptr) {
+			char line[1 + sizeof(identity)] = {event};
+			std::memcpy(line + 1, &identity, sizeof(identity));
+			std::fwrite(line, 1, sizeof(line), m_mark_file);
+			// Written to the system, so a crash or a killed process does not lose it.
+			std::fflush(m_mark_file);
+		}
+	}
+
+	// The records an unfinished prebuild was building. False when the file must start empty.
+	bool ReadMark(std::unordered_set<uint64_t>& building) {
+		auto* file = std::fopen(Common::PathToString(m_mark).c_str(), "rb");
+		if (file == nullptr) {
+			return false;
+		}
+		std::string          text;
+		std::vector<uint8_t> buffer(1u << 16u);
+		for (size_t size = 0; (size = std::fread(buffer.data(), 1, buffer.size(), file)) != 0;) {
+			text.append(reinterpret_cast<const char*>(buffer.data()), size);
+		}
+		std::fclose(file);
+		const size_t name = std::strlen(MarkName);
+		const auto   end  = text.find('\n');
+		if (text.compare(0, name, MarkName) != 0 || end == std::string::npos) {
+			return false;
+		}
+		char*      next = nullptr;
+		const auto boot = std::strtoll(text.c_str() + name, &next, 10);
+		if (*next != ':' || std::abs(boot - BootTime()) > 300) {
+			return false;
+		}
+		m_unfinished = static_cast<uint32_t>(std::strtoul(next + 1, nullptr, 10)) + 1;
+		if (m_unfinished >= MaxUnfinished) {
+			m_unfinished = 0;
+			return false;
+		}
+		for (size_t at = end + 1; at + 1 + sizeof(uint64_t) <= text.size(); at += 1 + sizeof(uint64_t)) {
+			uint64_t identity = 0;
+			std::memcpy(&identity, text.data() + at + 1, sizeof(identity));
+			if (text[at] == '+') {
+				building.insert(identity);
+			} else if (text[at] == '-') {
+				building.erase(identity);
+			} else {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static bool Rewrite(const std::filesystem::path& path, const std::vector<uint8_t>& data) {
+		auto temporary = path;
+		temporary += ".new";
+		auto* file = std::fopen(Common::PathToString(temporary).c_str(), "wb");
+		if (file == nullptr) {
+			return false;
+		}
+		const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+		const bool closed  = std::fclose(file) == 0;
+		std::error_code error;
+		if (written && closed) {
+			std::filesystem::rename(temporary, path, error);
+			if (!error) {
+				return true;
+			}
+		}
+		std::filesystem::remove(temporary, error);
+		return false;
+	}
+
 	static std::string Header(uint32_t vendor, uint32_t device) {
 		// The layouts the records copy, and the GPU they were made on.
 		return fmt::format("KytyPipelines1:{}:{}:{}:{}:{}:{}:{:08x}:{:08x}\n",
@@ -292,7 +413,11 @@ private:
 
 	std::FILE*                   m_file = nullptr;
 	std::filesystem::path        m_mark;
-	bool                         m_discarded = false;
+	std::FILE*                   m_mark_file = nullptr;
+	std::mutex                   m_mark_mutex;
+	uint32_t                     m_unfinished = 0; // unfinished prebuilds in a row before this start
+	uint32_t                     m_dropped    = 0;
+	bool                         m_discarded  = false;
 	std::unordered_set<uint64_t> m_seen;
 };
 

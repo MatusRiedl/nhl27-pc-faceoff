@@ -3264,6 +3264,9 @@ std::vector<StoredPipeline> PipelineCache::OpenPipelineStore(const std::filesyst
 	if (m_pipeline_store->Discarded()) {
 		PipelineCacheLog("Pipeline store: the last start-up did not finish building; {} starts empty",
 		                 Common::PathToString(path));
+	} else if (m_pipeline_store->Dropped() != 0) {
+		PipelineCacheLog("Pipeline store: the last start-up did not finish building; {} keeps {} pipelines, {} left out",
+		                 Common::PathToString(path), pipelines.size(), m_pipeline_store->Dropped());
 	}
 	return pipelines;
 }
@@ -3499,6 +3502,8 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
                 const auto& record = *job.record;
                 const auto& handle = job.program->handle;
                 job.state          = Job::State::Failed;
+                const auto identity = PipelineStore::Identity(record);
+                m_pipeline_store->BeginRecord(identity);
                 try {
                     // The scope counts per thread.
                     const Common::SoftExitScope soft_exit(true);
@@ -3526,6 +3531,7 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
                 } catch (const Common::SoftExitError&) {
                     job.state = Job::State::Failed;
                 }
+                m_pipeline_store->EndRecord(identity);
             }
 		};
 		std::vector<std::jthread> helpers;
