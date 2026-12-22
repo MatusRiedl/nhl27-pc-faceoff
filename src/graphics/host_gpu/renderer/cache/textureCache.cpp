@@ -1475,8 +1475,9 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 		info.first_tail_level    = cached.info.first_tail_level;
 	}
 	if (cached.info.IsDepth() && !info.IsDepth() && cached.info.HasMetadata()) {
-		// Upstream 0f5133f5 applies a pending HTile clear here, before the depth image becomes a texel
-		// alias. Count first: is there such a case in this game? (No change of behaviour.)
+		// The last depth image to acquire an HTile range holds its pending clears. A texel alias has no
+		// HTile, so the old depth would come back: apply the clear first (upstream 0f5133f5). NHL 27 has
+		// the case about once in 25 runs. Array clears may be stale or outside the HTile: left alone.
 		const auto metadata = m_surface_metas.find(cached.info.metadata.range.address);
 		if (metadata != m_surface_metas.end() && metadata->second.owner == cached_id &&
 		    metadata->second.clear_mask.test(0)) {
@@ -1489,6 +1490,14 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested, BindingTyp
 				            cached.info.extent.height, cached.info.resources.layers,
 				            static_cast<unsigned long long>(n));
 				std::fflush(stdout);
+			}
+			if (cached.info.resources.levels == 1 && cached.info.resources.layers == 1 &&
+			    (ImageViewOps::DepthAspectMask(cached.backing.format) & vk::ImageAspectFlagBits::eDepth)) {
+				vk::ClearValue clear {};
+				clear.depthStencil.depth =
+				    std::bit_cast<float>(static_cast<uint32_t>(cached.info.metadata.clear_word));
+				ClearImage(m_scheduler.Current(), cached_id, cached.backing.format,
+				           {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1}, clear);
 			}
 		}
 	}

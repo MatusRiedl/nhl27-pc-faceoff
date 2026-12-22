@@ -1255,6 +1255,8 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		if (owner == nullptr || !owner->registered || owner->binding.needs_rebind) {
 			EXIT("depth target changed after render-state discovery\n");
 		}
+		// The image keeps the clear value for pending HTile clears applied outside a depth bind.
+		depth.desc.info.metadata.clear_word = std::bit_cast<uint32_t>(depth.depth_clear_value);
 		// A reused acquisition had no depth clear and no HTile clear to consume.
 		const auto depth_cleared = [&] {
 			const auto& metadata = depth.desc.info.metadata;
