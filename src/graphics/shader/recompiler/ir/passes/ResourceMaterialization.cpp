@@ -1261,25 +1261,29 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 	plan.resource_tracking_complete = program.resource_tracking_complete;
 
 	std::unordered_map<const Inst*, Inst*> cloned;
+	std::unordered_map<const Inst*, Value> forwarded; // The clone of an operation that has none.
 	std::function<Value(Value)>            Clone = [&](Value value) -> Value {
 		value              = value.Resolve();
 		const auto* source = value.TryInstruction();
 		if (source == nullptr) {
 			return value;
 		}
+		if (const auto found = cloned.find(source); found != cloned.end()) {
+			return Value(found->second);
+		}
+		if (const auto found = forwarded.find(source); found != forwarded.end()) {
+			return found->second;
+		}
 		if (source->GetOpcode() == ValueOpcode::ReadFirstLane &&
 		    ValidateRuntimeValue(program, source->Arg(0))) {
 			// Uniform values need no new EXEC context; preserve their shared evaluation memo.
-			return Clone(source->Arg(0));
+			return forwarded[source] = Clone(source->Arg(0));
 		}
 		if (source->GetOpcode() == ValueOpcode::Phi) {
 			const auto invariant = ResolveInvariantPhi(program, value);
 			if (!invariant.IsEmpty() && invariant != value) {
-				return Clone(invariant);
+				return forwarded[source] = Clone(invariant);
 			}
-		}
-		if (const auto found = cloned.find(source); found != cloned.end()) {
-			return Value(found->second);
 		}
 		if (source->GetOpcode() == ValueOpcode::LoadBufferU32) {
 			plan.requires_specialization_memory = true;
@@ -1396,7 +1400,7 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 		if (!inserted) return found->second;
 		auto& result = found->second;
 		if (ValidateRuntimeValue(program, value, RuntimeValueType::Integer)) {
-			capture_control_reads |=
+			capture_control_reads = capture_control_reads ||
 			    !ValidateRuntimeValue(program, value, RuntimeValueType::ImmutableInteger);
 			return result = Clone(value);
 		}

@@ -886,6 +886,15 @@ private:
 					CollectScalarRead(Value(&inst), inst.Flags<MemoryFlags>().pc);
 			}
 		}
+		// Flattening a read retargets the descriptor DWORDs that hold it.
+		std::unordered_multimap<const Inst*, Value*> read_dwords;
+		for (auto& entry: m_resolved_handles) {
+			for (uint32_t word = 0; word < entry.source.dword_count; ++word) {
+				auto& dword = entry.source.dwords[word];
+				if (const auto* inst = dword.Resolve().TryInstruction(); inst != nullptr)
+					read_dwords.emplace(inst, &dword);
+			}
+		}
 		for (auto* read: m_scalar_reads) {
 			const auto flags = read->Flags<MemoryFlags>();
 			auto& memory = m_program.memory_info[flags.index];
@@ -922,11 +931,8 @@ private:
 			    {resource, Value(slot)}, read->Flags<uint64_t>()));
 			const auto uses = read->Uses();
 			for (const auto& use: uses) use.user->SetArg(use.operand, flat);
-			for (auto& entry: m_resolved_handles) {
-				for (uint32_t word = 0; word < entry.source.dword_count; ++word)
-					if (entry.source.dwords[word].Resolve() == Value(read))
-						entry.source.dwords[word] = flat;
-			}
+			for (auto [dword, last] = read_dwords.equal_range(read); dword != last; ++dword)
+				*dword->second = flat;
 			for (auto* block: m_program.blocks) {
 				if (block->condition.Resolve() == Value(read)) block->condition = flat;
 				if (block->indirect_target.Resolve() == Value(read)) block->indirect_target = flat;
