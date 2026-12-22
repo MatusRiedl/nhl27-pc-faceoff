@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -129,6 +130,27 @@ static uint64_t GetHostThreadId() {
 #else
 	return static_cast<uint64_t>(::syscall(SYS_gettid));
 #endif
+}
+#endif
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// KYTY_GUEST_PRIORITY_FLAT=1: the game's high-priority threads run at the host priority of its normal threads. On a CPU with
+// few cores the high ones spin on every core, and the normal ones that make their work do not run. Unset: off.
+// Idea and measurements: Jetsku's KytyPS5 fork (7ffd73d0, "smallcpu").
+static bool GuestPriorityFlat() {
+	static const bool flat = [] {
+		const char* value = std::getenv("KYTY_GUEST_PRIORITY_FLAT");
+		return value != nullptr && value[0] == '1';
+	}();
+	return flat;
+}
+
+// Host priority of the three guest classes: high (up to 478), normal, low (from 733).
+static int GuestPriorityToHost(int guest_priority) {
+	if (guest_priority <= 478) {
+		return GuestPriorityFlat() ? 0 : +2;
+	}
+	return guest_priority >= 733 ? -2 : 0;
 }
 #endif
 
@@ -2191,13 +2213,7 @@ int KYTY_SYSV_ABI PthreadAttrSetschedparam(PthreadAttr* attr, const KernelSchedP
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	KernelSchedParam pparam {};
-	if (param->sched_priority <= 478) {
-		pparam.sched_priority = +2;
-	} else if (param->sched_priority >= 733) {
-		pparam.sched_priority = -2;
-	} else {
-		pparam.sched_priority = 0;
-	}
+	pparam.sched_priority = GuestPriorityToHost(param->sched_priority);
 
 	if (pthread_attr_setschedparam(&attr_value->p, &pparam) != 0) {
 		return KERNEL_ERROR_EINVAL;
@@ -3183,6 +3199,14 @@ int PthreadGetPriorityForKernel(Pthread thread) {
 		return 700;
 	}
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	// The kernel objects order their waiters by the guest class, which the host priority no longer shows.
+	if (GuestPriorityFlat() && thread->attr != nullptr) {
+		const int guest_priority = thread->attr->guest_priority;
+		return guest_priority <= 478 ? 256 : (guest_priority >= 733 ? 767 : 700);
+	}
+#endif
+
 	sched_param param {};
 	int         pol = 0;
 
@@ -3546,13 +3570,7 @@ int KYTY_SYSV_ABI PthreadSetprio(Pthread thread, int prio) {
 	}
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	if (prio <= 478) {
-		param.sched_priority = +2;
-	} else if (prio >= 733) {
-		param.sched_priority = -2;
-	} else {
-		param.sched_priority = 0;
-	}
+	param.sched_priority = GuestPriorityToHost(prio);
 
 	if (pthread_setschedparam(thread->p, pol, &param) != 0) {
 		return KERNEL_ERROR_EINVAL;
