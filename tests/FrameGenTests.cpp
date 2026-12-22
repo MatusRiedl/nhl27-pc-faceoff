@@ -440,6 +440,42 @@ void TestModeGate() {
 	CHECK(gate.Update(good).reason == "status:eFailReflexNotDetectedAtRuntime");
 }
 
+void TestStatusWatch() {
+	StatusWatch watch;
+	// A cut or a menu: many presents without a marked frame, each with a bad status. Never a failure.
+	CHECK(!watch.Update(true, true, true));
+	CHECK(!watch.Update(true, true, false));
+	for (int i = 0; i < 200; i++) {
+		CHECK(!watch.Update(true, false, false));
+	}
+	// The first marked present still reads the status of the one before it.
+	CHECK(!watch.Update(true, false, true));
+	CHECK(!watch.Update(true, true, true));
+	// Marked frames with a bad status: given up at the limit, not before.
+	for (uint32_t i = 1; i < StatusWatch::Limit; i++) {
+		CHECK(!watch.Update(true, false, true));
+	}
+	CHECK(watch.Update(true, false, true));
+	// A good status, or the mode off, restarts the count.
+	CHECK(!watch.Update(true, true, true));
+	for (uint32_t i = 1; i < StatusWatch::Limit; i++) {
+		CHECK(!watch.Update(true, false, true));
+	}
+	CHECK(!watch.Update(false, false, true));
+	CHECK(!watch.Update(true, false, true));
+	// Unmarked presents between marked ones neither count nor restart the count.
+	StatusWatch mixed;
+	uint32_t    marked = 0;
+	bool        failed = false;
+	CHECK(!mixed.Update(true, true, true));
+	for (int i = 0; i < 100 && !failed; i++) {
+		const bool next = i % 2 == 1;
+		marked += i % 2 == 0 ? 1 : 0;
+		failed = mixed.Update(true, false, next);
+	}
+	CHECK(failed && marked == StatusWatch::Limit);
+}
+
 void TestHold() {
 	ModeGate gate(ModeGate::Config {.on_after = 1, .off_after = 1, .hold = true});
 	for (int i = 0; i < 5; i++) {
@@ -678,6 +714,7 @@ int main() {
 	TestCameraTracker();
 	TestLoaderDecision();
 	TestModeGate();
+	TestStatusWatch();
 	TestHold();
 	TestFrameLedger();
 	TestModeSequencer();

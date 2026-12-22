@@ -216,7 +216,7 @@ struct State {
 	sl::FrameToken* present_token = nullptr;
 	uint32_t        frames_max    = 0;
 	uint32_t        min_size      = 0;
-	uint32_t        bad_status    = 0;
+	StatusWatch     status_watch;
 	bool            have_previous = false;
 	Mat4            previous_view_to_clip  = Mat4::Identity();
 	Mat4            previous_world_to_view = Mat4::Identity();
@@ -709,15 +709,12 @@ PresentStep BeforePresent(uint32_t width, uint32_t height) {
 		}
 		// Recovery (DLSS-G guide 14.3): a status other than OK turns the mode off. A few presents of
 		// grace after turning on, while Streamline sees the first markers.
-		if (g.sequencer.Current() == ModeSequencer::State::On && state.status != sl::DLSSGStatus::eOk) {
-			if (++g.bad_status >= 10) {
-				const char* reason = StatusName(state.status);
-				g.gate.Fail(reason);
-				Log("status=0x%x %s: frame generation off for this session", static_cast<unsigned>(state.status),
-				    reason);
-			}
-		} else {
-			g.bad_status = 0;
+		if (g.status_watch.Update(g.sequencer.Current() == ModeSequencer::State::On,
+		                          state.status == sl::DLSSGStatus::eOk, take.new_frame) &&
+		    !g.gate.Failed()) {
+			const char* reason = StatusName(state.status);
+			g.gate.Fail(reason);
+			Log("status=0x%x %s: frame generation off for this session", static_cast<unsigned>(state.status), reason);
 		}
 	}
 	const bool window_ok = width != 0 && height != 0 && std::min(width, height) >= g.min_size;

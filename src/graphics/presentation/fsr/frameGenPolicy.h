@@ -205,6 +205,32 @@ private:
 	std::deque<std::pair<uint64_t, uint64_t>>    m_bound; // (request, index) in request order
 };
 
+// When a bad Streamline status ends frame generation for the session (DLSS-G guide 14.3): after Limit
+// presents of marked frames. A present without the upscale pass (a cut, a menu) has no PresentStart
+// marker, so Streamline says eFailReflexNotDetectedAtRuntime for it. That is no failure: the ModeGate
+// turns the mode off after its off_after, and on again later. Before 2026-12-22 ten such presents in a
+// row ended frame generation until the next start (7 of 17 test games).
+class StatusWatch {
+public:
+	static constexpr uint32_t Limit = 10;
+
+	// Once per present, before it. status_ok is about the present before this one; marked: this present
+	// shows a new frame with a token. True: give up.
+	bool Update(bool mode_on, bool status_ok, bool marked) {
+		const bool judged = m_marked;
+		m_marked          = marked;
+		if (!mode_on || status_ok) {
+			m_bad = 0;
+			return false;
+		}
+		return judged && ++m_bad >= Limit;
+	}
+
+private:
+	bool     m_marked = false;
+	uint32_t m_bad    = 0;
+};
+
 // KYTY_DLSSG_DBG_TOGGLE=n (n > 0): blocks of n presents that count as eligible and not, in turn, so one
 // run switches frame generation many times through the real gate. Above on_after + off_after.
 [[nodiscard]] constexpr bool ToggleAllows(uint64_t present, uint32_t block) {
