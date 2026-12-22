@@ -52,6 +52,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - 📊 **What limits your frame rate.** After a game, **Last run** says what held the frame rate back: the graphics card, the
   processor, other programs or the frame rate setting. The overlay in the game (F2) shows it too.
 - ↩ **Undo** for **Use recommended settings** and **Reset graphics**: one click brings your old graphics settings back.
+- 🏒 **The app buttons at the top name the game:** NHL Legacy PC, NHL 19 PC and NHL 27 PC. Small windows show the names too.
 - 🧊 **Stops do not come back after an interrupted start.** When the game was closed while it built its shaders, the next
   start threw the whole list away, and every scene had to build again during play. It now keeps the list and leaves out
   only what it was building at that moment.

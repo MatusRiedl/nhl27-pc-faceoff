@@ -53,7 +53,8 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   Updates never touch them.
 - 🧾 **Crash reports one click away.** After a crash Faceoff shows the play log and jumps to the error. **Make a report**
   puts the logs and the PC data in one zip for a bug report; Faceoff uploads nothing.
-- 🏒 **The Puck Peak family.** Same look as Blueline and Overtime, with the app dock to jump between them.
+- 🏒 **The Puck Peak family.** Same look as Blueline (NHL Legacy PC) and Overtime (NHL 19 PC). The buttons at the top
+  open their pages.
 
 <div align="center">
 <img src="docs/shot_graphics.png" width="48%" alt="The Graphics tab: resolution, frame rate, upscaler, and the This PC card"> <img src="docs/shot_controls.png" width="48%" alt="The Controls tab: keyboard and controller rebinding">
