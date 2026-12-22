@@ -5,6 +5,7 @@
 #include "common/file.h"
 #include "common/freezeDump.h"
 #include "common/hostStats.h"
+#include "common/loadLog.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "common/virtualMemory.h"
@@ -592,6 +593,7 @@ static int Main(int argc, char* argv[]) {
 	}
 
 	Common::OptOutOfPowerThrottling();
+	Common::LoadLog::Start();
 	Common::FreezeDump::Start();
 
 	Run(options);

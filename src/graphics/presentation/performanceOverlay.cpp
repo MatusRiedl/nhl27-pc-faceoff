@@ -3,6 +3,7 @@
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
+#include "common/loadLog.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "imgui.h"
 #include "kernel/memory.h"
@@ -372,18 +373,40 @@ void Refresh(Snapshot& shown, const GraphicContext& graphics, Clock::time_point 
 	}
 }
 
+std::string CardLoad(const Common::HostStats& host) {
+	if (host.gpu_percent) {
+		return Percent(host.gpu_percent);
+	}
+	const auto load = Common::LoadLog::Latest();
+	return load.card < 0   ? std::string("n/a")
+	       : load.other >= 5 ? Fmt("%d%%  (other programs %d%%)", load.card, load.other)
+	                         : Fmt("%d%%", load.card);
+}
+
+void LimitRow(const Snapshot& shown) {
+	using Common::LoadLog::Limit;
+	switch (Common::LoadLog::LimitedBy(shown.fps, Common::LoadLog::Cap(), Common::LoadLog::Latest())) {
+		case Limit::Cap: Row("Limited by", Fmt("the frame rate setting (%u)", Common::LoadLog::Cap()), GOOD); break;
+		case Limit::Card: Row("Limited by", "the graphics card", MEDIUM); break;
+		case Limit::OtherPrograms: Row("Limited by", "other programs on the graphics card", BAD); break;
+		case Limit::Processor: Row("Limited by", "the processor", MEDIUM); break;
+		case Limit::Unknown: break;
+	}
+}
+
 void DrawCompact(const Snapshot& shown) {
 	if (!ImGui::BeginTable("##performance", 2, TABLE_FLAGS)) {
 		return;
 	}
 	const auto& host = shown.host;
+	LimitRow(shown);
 	if (shown.max_frame_ms > 0.0) {
 		Row("Worst frame", Fmt("%.1f ms", shown.max_frame_ms), FrameTimeColor(shown.max_frame_ms));
 	}
 	Row("CPU", host.process_cpu_percent
 	               ? Fmt("%.0f%%  of %u threads", *host.process_cpu_percent, host.logical_cores)
 	               : std::string("n/a"));
-	Row("GPU", Percent(host.gpu_percent));
+	Row("GPU", CardLoad(host));
 	GpuActivityRows(shown);
 	CompilationRows(shown);
 	if (shown.device_memory) {
@@ -467,7 +490,7 @@ void DrawGpu(const Snapshot& shown, const GraphicContext& graphics) {
 		              : host.gpu_cores
 		                  ? Fmt("%s (%u cores)", host.gpu_model.c_str(), *host.gpu_cores)
 		                  : host.gpu_model);
-		Row("Utilization", Percent(host.gpu_percent),
+		Row("Utilization", CardLoad(host),
 		    host.gpu_percent ? std::optional(LevelColor(*host.gpu_percent, 80, 95)) : std::nullopt);
 		if (host.gpu_renderer_percent || host.gpu_tiler_percent) {
 			Row("Renderer / tiler",

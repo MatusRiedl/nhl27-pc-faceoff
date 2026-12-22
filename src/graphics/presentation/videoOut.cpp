@@ -24,6 +24,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/fsr/frameGen.h"
+#include "common/loadLog.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/renderDoc.h"
@@ -1026,6 +1027,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		    hz > refresh) {
 			refresh = hz;
 		}
+		Common::LoadLog::SetCap(refresh);
 		period = std::max(frequency / refresh, uint64_t {1});
 
 		if (m_presenter.IsGuestPaused()) {
