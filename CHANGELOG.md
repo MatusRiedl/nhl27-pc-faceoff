@@ -15,6 +15,9 @@ Newest first. Download: [the release page](../../releases/latest).
   Larger processors run as before. Thanks to Jetsku for the lead.
 - 🎞 **Frame generation stays available.** After a cut or a goal scene it could turn itself off until the next start of the
   game. This happened in 7 of our 17 test games with frame generation. Now it goes on, or comes back by itself.
+- 🖼 **DLSS, FSR and frame generation no longer drop out for a whole scene.** In some scenes the emulator did not accept one
+  of the game's pictures. The upscaler and frame generation then stayed off until the next cut, up to 55 seconds. This
+  happened in about 4 of 10 of our test games.
 - ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
   updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
   `"auto_start"` to `false` under `settings` in `faceoff.json`.
