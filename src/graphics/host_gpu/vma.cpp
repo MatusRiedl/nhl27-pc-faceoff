@@ -338,12 +338,17 @@ std::atomic<uint64_t> g_idle_releases {0};
 
 // Video memory refused the image: frees images the game has not used for a while and tries video memory again (idea:
 // KytyPS5 PR 2551). At least 128 MB per step, so that a full card does not stop for each new image.
+// KYTY_FREE_IDLE_IMAGES=0 turns it off (the image goes to system memory at once, as before v0.70.0).
 [[nodiscard]] VkResult CreateImageAfterRelease(const GraphicContext& graphics, const VkImageCreateInfo* create,
                                                const VmaAllocationCreateInfo* alloc_info, VkImage* image,
                                                VmaAllocation* allocation) noexcept {
 	constexpr uint64_t MinRelease = 128ull * 1024 * 1024;
 	const uint64_t     bytes      = ImageMemoryBytes(graphics.allocator, create);
-	if (graphics.release_idle_images == nullptr) {
+	static const bool  enabled    = [] {
+		const char* value = std::getenv("KYTY_FREE_IDLE_IMAGES");
+		return value == nullptr || std::strcmp(value, "0") != 0;
+	}();
+	if (!enabled || graphics.release_idle_images == nullptr) {
 		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	}
 	const uint64_t freed = graphics.release_idle_images(graphics.release_idle_owner, std::max(bytes, MinRelease));
