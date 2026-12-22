@@ -10,6 +10,11 @@ Newest first. Download: [the release page](../../releases/latest).
   old way stopped 2 times in 20 starts, the new way 0 times in 20. When a window does not draw, each new try uses
   another way, and Faceoff remembers the one that works. If nothing works, Faceoff offers to start NHL 27 without the
   window, and `update_log.txt` names the part that failed.
+- ⚡ **More frames on small processors** (up to 8 threads). Parts of the emulator now wait for each other in a way that
+  leaves more processor time for the game. In our test with 3 cores and 6 threads, a match ran at 60 fps instead of 48.
+  Larger processors run as before. Thanks to Jetsku for the lead.
+- 🎞 **Frame generation stays available.** After a cut or a goal scene it could turn itself off until the next start of the
+  game. This happened in 7 of our 17 test games with frame generation. Now it goes on, or comes back by itself.
 - ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
   updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
   `"auto_start"` to `false` under `settings` in `faceoff.json`.
@@ -20,12 +25,24 @@ Newest first. Download: [the release page](../../releases/latest).
   Overview. The emulator could miss a change at the edge of a letter sheet. We never saw the broken letters on our PC,
   but in our test matches the new check caught such a missed change twice, in other pictures. Please tell us if you still
   see broken letters. `KYTY_IMAGE_EDGE_HASH=0` turns this off.
+- 🧩 **A Mods tab** with two community tools: **Roster Editor** by hilals and **Live Editor** by Friskky1. One click gets
+  a tool from its creator's own GitHub page, updates it and starts it. The tools are not part of Faceoff and Puck Peak
+  does not check them. Live Editor does not start in an online game.
+- 🖱 **Mouse buttons as keys.** On the Controls tab you can now set left, middle, right, back and forward.
+- 📊 **What limits your frame rate.** After a game, **Last run** says what held the frame rate back: the graphics card, the
+  processor, other programs or the frame rate setting. The overlay in the game (F2) shows it too.
+- ↩ **Undo** for **Use recommended settings** and **Reset graphics**: one click brings your old graphics settings back.
+- 🧊 **Stops do not come back after an interrupted start.** When the game was closed while it built its shaders, the next
+  start threw the whole list away, and every scene had to build again during play. It now keeps the list and leaves out
+  only what it was building at that moment.
+- 🎨 **A possible fix for glitches on AMD cards** (glowing helmets, broken trails). Two shader parts
+  now work around what can go wrong there. We have no AMD card, so please tell us if it helps.
 - 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
   needs an online server that supports it. Tested by the author, not by us.
 
-Your shader cache stays: this build uses the same one as v0.60.1.
+Your shader cache stays, but the first start takes longer: this build makes the shaders of v0.60.1 again, once.
 
-Thanks to Luke-F-Harris and wololo-wololo.
+Thanks to Luke-F-Harris, wololo-wololo, Jetsku, hilals and Friskky1.
 
 ## v0.60.1
 

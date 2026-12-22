@@ -25,8 +25,9 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 - ⚡ **A tuned emulator.** NHL 27 runs on our build of [duy64/KytyPS5-nhl](https://github.com/duy64/KytyPS5-nhl), a
   KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
-- 🆕 **New in v0.61.0:** a fix for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the
-  game right away**, a fix for a rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
+- 🆕 **New in v0.61.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, a fix
+  for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the game right away**, a fix for a
+  rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
 - 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
   in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
   a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).
@@ -40,7 +41,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
 - 📁 **Game folder tools.** Faceoff names the missing or wrong-size files in your game folder before you play.
   **Set up from archive** unpacks a zip, 7z or rar of your own game folder; **Shrink game files** uses Windows'
   compression to save disk space, with undo.
-- 🎮 **Controls tab.** Rebind the keyboard and the controller: click a box, then press the key or button.
+- 🎮 **Controls tab.** Rebind the keyboard, the mouse buttons and the controller: click a box, then press the key or button.
 - 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. The tab shows who plays now and
   the live games on a moving rink, also while you play. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA).** In the game: find players, friend requests, chat, and challenges to Online
@@ -135,8 +136,8 @@ own legally obtained copy of NHL 27.
 
 duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superkeka, pengui07, pargi and the
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
-hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.61.0) and
-wololo-wololo (roster uploads in v0.61.0). AnyPS5 (boykopovar) was used as a reference only; no code
+hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.61.0),
+wololo-wololo (roster uploads in v0.61.0) and Jetsku (the lead for small processors in v0.61.0). AnyPS5 (boykopovar) was used as a reference only; no code
 was copied from it.
 
 Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc16/licenses/` in the release zip):

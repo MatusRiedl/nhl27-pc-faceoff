@@ -48,7 +48,7 @@ shaders compile; after that the shader cache is warm. Close the game window when
 
 Keyboard: J = Cross, L = Circle, I = Triangle, K = Square, arrow keys = D-pad, WASD = left stick, Enter = Options,
 Q / E = L1 / R1. To change any key or controller button, open Faceoff's **Controls** tab: click a box, then press
-the key or button you want.
+the key, mouse button or controller button you want.
 
 ## 5. Play online (ALPHA)
 
