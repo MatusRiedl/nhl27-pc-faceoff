@@ -47,6 +47,8 @@ Newest first. Download: [the release page](../../releases/latest).
   a tool from its creator's own GitHub page, updates it and starts it. The tools are not part of Faceoff and Puck Peak
   does not check them. Live Editor does not start in an online game.
 - 🖱 **Mouse buttons as keys.** On the Controls tab you can now set left, middle, right, back and forward.
+- ☕ **Support the online servers.** The Multiplayer tab has a new button for tips. They go to the people who run the
+  online servers. The button under the tabs is still for Faceoff.
 - 📊 **What limits your frame rate.** After a game, **Last run** says what held the frame rate back: the graphics card, the
   processor, other programs or the frame rate setting. The overlay in the game (F2) shows it too.
 - ↩ **Undo** for **Use recommended settings** and **Reset graphics**: one click brings your old graphics settings back.
