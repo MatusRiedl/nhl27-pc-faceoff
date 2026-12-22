@@ -2,7 +2,7 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## v0.61.0
+## v0.70.0
 
 - 🖥 **A fix for the black Faceoff window.** On some PCs the Faceoff window stayed black and closed again and again. In
   the crash reports that we have, an overlay program (RivaTuner Statistics Server, which comes with MSI Afterburner)
@@ -19,6 +19,10 @@ Newest first. Download: [the release page](../../releases/latest).
   upscaler and frame generation went off in some scenes, for up to 55 seconds. The emulator did not accept one of the
   game's pictures. We found one cause and fixed it. It did not happen in four 10-minute games after that. Please tell us if
   you still see it.
+- 🧠 **Choose your own DLSS 5 file.** Until now Faceoff used only the file from our server and ignored every other one. On
+  the Graphics tab, **Choose file…** now takes your own `nvngx_dlssnr.dll`, so you can use DLSS 5 when our server cannot
+  be reached. One click goes back to Faceoff's file, and updates keep both. A file that you put next to the emulator is
+  found too. We test only the file from our server. If your version does not start, **Last run** says why.
 - ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
   updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
   `"auto_start"` to `false` under `settings` in `faceoff.json`.
