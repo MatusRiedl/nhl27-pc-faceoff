@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/hitchWhy.h"
+#include "common/spscQueue.h"
 
 #include <algorithm>
 #include <atomic>
@@ -295,6 +296,13 @@ const Thread::CpuTopology& Thread::GetCpuTopology() {
 		return result;
 	}();
 	return topology;
+}
+
+// 2026-12-22, 3 cores / 6 threads, 60 fps limit, in the order A F S S F A, all with a free card: 2 ms 47.7 and 48.0 fps
+// (1 % low 23.5 and 24.3), 20 us 60.0 and 60.0 (56.1 and 54.1).
+uint32_t DefaultSpinMicros() noexcept {
+	const auto& topology = Thread::GetCpuTopology();
+	return topology.valid && topology.logical <= 8 ? 20 : 2000;
 }
 
 uint32_t Thread::CompileWorkerCount(const CpuTopology& topology, const char* env, const char** rule) {

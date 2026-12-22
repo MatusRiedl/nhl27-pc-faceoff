@@ -4,6 +4,7 @@
 #include "common/experiments.h"
 #include "common/threads.h"
 #include "common/debugCounters.h"
+#include "common/spscQueue.h"
 
 #include <algorithm>
 #include <array>
@@ -337,9 +338,10 @@ static const std::array<int, 7>& GpuStageCpus() {
 			}
 		}
 		const char* value = std::getenv("KYTY_GPU_THREAD_CPUS");
-		std::printf("NHL27CPU: %u logical CPUs, %u cores, %u fast%s%s; stage CPUs %d,%d,%d,%d,%d,%d,%d%s%s\n",
+		std::printf("NHL27CPU: %u logical CPUs, %u cores, %u fast%s%s; stage wait %u us; stage CPUs %d,%d,%d,%d,%d,%d,%d%s%s\n",
 		            topology.logical, topology.cores, topology.fast_cores, topology.hybrid ? " (hybrid)" : "",
-		            topology.valid ? "" : " (topology unknown)", result[0], result[1], result[2], result[3],
+		            topology.valid ? "" : " (topology unknown)",
+		            static_cast<unsigned>(Common::SpinBudget().count() / 1000), result[0], result[1], result[2], result[3],
 		            result[4], result[5], result[6], value != nullptr ? " (KYTY_GPU_THREAD_CPUS overrides)" : "",
 		            HostCpuDescription().c_str());
 		std::fflush(stdout);
