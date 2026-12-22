@@ -38,8 +38,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🧊 **Stops do not come back after an interrupted start.** When the game was closed while it built its shaders, the next
   start threw the whole list away, and every scene had to build again during play. It now keeps the list and leaves out
   only what it was building at that moment.
-- 🎨 **A possible fix for glitches on AMD cards** (glowing helmets, broken trails). Two shader parts
-  now work around what can go wrong there. We have no AMD card, so please tell us if it helps.
+- 🎨 **AMD cards:** one shader no longer uses a step that AMD's Windows driver can get wrong. We have no AMD card, so we
+  do not know if it changes the glitches there (glowing helmets, broken trails). Please tell us.
 - 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
   needs an online server that supports it. Tested by the author, not by us.
 
