@@ -1545,8 +1545,13 @@ uint32_t LoadRawBuffer(ValueEmitContext& ctx, const IR::Inst& inst, const IR::Me
 	const auto snapshot = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpAtomicLoad, TypeU64(state), snapshot, pointer,
 	                          ConstantU32(state, spv::ScopeDevice),
-	                          ConstantU32(state, spv::MemorySemanticsAcquireMask |
-	                                                 spv::MemorySemanticsUniformMemoryMask));
+	                          ConstantU32(state, state.profile.fence_joins_workgroup
+	                                                 ? spv::MemorySemanticsMaskNone
+	                                                 : spv::MemorySemanticsAcquireMask |
+	                                                       spv::MemorySemanticsUniformMemoryMask));
+	if (state.profile.fence_joins_workgroup) {
+		EmitMemoryBarrier(state, spv::ScopeDevice, spv::MemorySemanticsAcquireMask);
+	}
 	const std::array<uint32_t, 4> words {
 	    EmitCompositeExtractU64(state, snapshot, IR::Value(0u)),
 	    EmitCompositeExtractU64(state, snapshot, IR::Value(1u))};
@@ -1911,17 +1916,23 @@ void EmitSharedAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
 		const auto old = state.builder.AllocateId();
 		const auto opcode = SpirvAtomicOpcode(inst.GetOpcode());
 		const auto scope = ConstantU32(state, spv::ScopeWorkgroup);
-		const auto acquire_release =
-		    ConstantU32(state, spv::MemorySemanticsAcquireReleaseMask | semantics);
+		// With the other fences the atomic itself is relaxed and a fence follows it.
+		const bool fence           = state.profile.fence_joins_workgroup;
+		const auto acquire_release = ConstantU32(
+		    state, fence ? spv::MemorySemanticsMaskNone : spv::MemorySemanticsAcquireReleaseMask | semantics);
 		if (opcode == spv::OpAtomicCompareExchange) {
 			// RDNA2 DS compares DATA and stores DATA2, opposite to BUFFER atomics.
 			state.builder.AddFunction(
 			    opcode, TypeU64(state), old, pointer, scope, acquire_release,
-			    ConstantU32(state, spv::MemorySemanticsAcquireMask | semantics),
+			    ConstantU32(state, fence ? spv::MemorySemanticsMaskNone
+			                             : spv::MemorySemanticsAcquireMask | semantics),
 			    ctx.Arg(inst, 2), ctx.Arg(inst, 1));
 		} else {
 			state.builder.AddFunction(opcode, TypeU64(state), old, pointer, scope,
 			                          acquire_release, ctx.Arg(inst, 1));
+		}
+		if (fence) {
+			EmitAtomicMemoryBarrier(state, mem.kind);
 		}
 		return old;
 	};

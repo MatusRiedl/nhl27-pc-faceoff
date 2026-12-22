@@ -13,6 +13,9 @@ namespace Libs::Graphics::ShaderRecompiler::Spirv {
 struct Profile {
 	bool maintenance8         = false; // Dynamic texel offsets on image samples.
 	bool native_float_min_max = false; // NMin/NMax give the guest's NaN and signed-zero results.
+	// The driver's compiler turns a memory fence into a workgroup barrier (AMD, RDNA1 and RDNA2 cards; KytyPS5 PR
+	// 2880): every fence gets the one form that it does not. False: the shaders are the same as without this switch.
+	bool fence_joins_workgroup = false;
 };
 
 inline constexpr Profile DefaultProfile {};

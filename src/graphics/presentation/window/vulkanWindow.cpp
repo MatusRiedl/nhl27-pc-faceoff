@@ -1527,7 +1527,9 @@ void WindowContext::CreateVulkan() {
 		EXIT("Could not find suitable device:%s", rejected_devices.c_str());
 	}
 
+	vk::PhysicalDeviceDriverProperties         driver_properties {};
 	vk::PhysicalDevicePushDescriptorProperties push_descriptor_properties {};
+	push_descriptor_properties.pNext = &driver_properties;
 	vk::PhysicalDeviceProperties2              physical_device_properties {};
 	physical_device_properties.pNext = &push_descriptor_properties;
 	graphic_ctx.physical_device.getProperties2(&physical_device_properties);
@@ -1551,6 +1553,23 @@ void WindowContext::CreateVulkan() {
 			            static_cast<unsigned long long>(
 			                graphic_ctx.physical_device_memory_properties.memoryHeaps[0].size >> 20u));
 		}
+	}
+
+	{
+		// AMD's Windows driver compiles shaders for RDNA1 and RDNA2 cards with its "AMD proprietary shader compiler",
+		// which turns a memory fence into a barrier for the whole workgroup (KytyPS5 PR 2880): when only some threads run
+		// the fence, every later barrier pairs with the wrong one. KYTY_AMD_FENCES=0/1 turns the other form of the
+		// fences off or on for every card.
+		const std::string_view info {driver_properties.driverInfo.data()};
+		const char*            forced = std::getenv("KYTY_AMD_FENCES");
+		graphic_ctx.fence_joins_workgroup =
+		    forced != nullptr && forced[0] != '\0'
+		        ? forced[0] == '1'
+		        : driver_properties.driverID == vk::DriverId::eAmdProprietary &&
+		              info.find("AMD proprietary shader compiler") != std::string_view::npos;
+		std::printf("GPU driver: %s, %s, fences=%s%s\n", driver_properties.driverName.data(),
+		            driver_properties.driverInfo.data(), graphic_ctx.fence_joins_workgroup ? "amd" : "standard",
+		            forced != nullptr && forced[0] != '\0' ? " (KYTY_AMD_FENCES)" : "");
 	}
 
 	const vk::PhysicalDeviceImageFormatInfo2 block_texel_view_info {

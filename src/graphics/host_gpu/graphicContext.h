@@ -38,6 +38,8 @@ struct GraphicContext {
 	vk::Device                         device                                = nullptr;
 	VmaAllocator                       allocator                             = nullptr;
 	bool                               memory_budget_ext_enabled             = false;
+	// AMD's own shader compiler (RDNA1 and RDNA2 cards): Spirv::Profile::fence_joins_workgroup.
+	bool                               fence_joins_workgroup                 = false;
 	bool                               compute_subgroup_size_control_enabled = false;
 	bool                               sample_rate_shading_enabled           = false;
 	bool                               shader_image_int64_atomics_enabled    = false;

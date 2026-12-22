@@ -680,6 +680,10 @@ uint32_t EmitIdentity(ValueEmitContext&, uint32_t value) {
 void EmitVoid(ValueEmitContext&) {}
 
 void EmitStoreCompletion(EmitterState& state) {
+	if (state.profile.fence_joins_workgroup) {
+		EmitMemoryBarrier(state, spv::ScopeDevice, spv::MemorySemanticsReleaseMask);
+		return;
+	}
 	state.builder.AddFunction(
 	    spv::OpControlBarrier, ConstantU32(state, spv::ScopeSubgroup),
 	    ConstantU32(state, spv::ScopeDevice),
@@ -689,10 +693,9 @@ void EmitStoreCompletion(EmitterState& state) {
 
 void EmitDataCacheInvalidate(EmitterState& state) {
 	// RDNA2 GL0/GL1 invalidation makes vector memory visible without a workgroup rendezvous.
-	state.builder.AddFunction(
-	    spv::OpMemoryBarrier, ConstantU32(state, spv::ScopeDevice),
-	    ConstantU32(state, spv::MemorySemanticsAcquireMask | spv::MemorySemanticsUniformMemoryMask |
-	                          spv::MemorySemanticsImageMemoryMask));
+	EmitMemoryBarrier(state, spv::ScopeDevice,
+	                  spv::MemorySemanticsAcquireMask | spv::MemorySemanticsUniformMemoryMask |
+	                      spv::MemorySemanticsImageMemoryMask);
 }
 
 void EmitBarrier(EmitterState& state) {
