@@ -24,6 +24,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
+#include <vulkan/vulkan_format_traits.hpp>
 
 namespace Libs::Graphics {
 namespace {
@@ -81,6 +83,8 @@ struct Nhl27Fsr3::Impl {
 	};
 	GraphicContext& graphics;
 	std::array<Owned, 7> images {}; // color, depth, raw motion, output, SDK depth/motion/previous
+	std::array<std::string_view, 7> input_note {}; // NoteInput: the last answer for each input
+	uint32_t input_notes = 0;
 	std::unique_ptr<Fsr3> fsr;
 	vk::Buffer constants = nullptr, transfer = nullptr;
 	VmaAllocation constants_alloc = nullptr, transfer_alloc = nullptr;
@@ -1191,16 +1195,53 @@ struct Nhl27Fsr3::Impl {
 		recorder.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
 		++cleaned;
 	}
+	// The texture cache can hold one of the game's inputs in an image of another format with the same bits (the
+	// view gives the right one). The copy below goes through a buffer, so the bits arrive unchanged.
+	static bool SameBits(vk::Format a, vk::Format b) {
+		const auto plain = [](vk::Format f) {
+			return !vk::hasDepthComponent(f) && !vk::hasStencilComponent(f) && !vk::isCompressed(f) &&
+				vk::planeCount(f) == 1;
+		};
+		return a == b || (plain(a) && plain(b) && vk::blockSize(a) == vk::blockSize(b));
+	}
+	// Says why an input was not taken, or was taken with another format: at the first event and at each change, at
+	// most 40 lines. A rejected input leaves the whole scene without the upscaler and without frame generation.
+	[[gnu::noinline]] bool NoteInput(std::string_view why, bool taken, const TextureBinding& binding,
+									 const Owned& owned, const Image* source) {
+		const size_t input = std::min<size_t>(static_cast<size_t>(&owned - images.data()), images.size() - 1);
+		auto& last = input_note[input];
+		if (last != why && input_notes < 40) {
+			++input_notes;
+			const auto   format = source ? source->backing.format : vk::Format::eUndefined;
+			const auto   extent = source ? source->backing.extent : vk::Extent3D {};
+			const auto   samples = source ? static_cast<uint32_t>(source->backing.samples) : 0u;
+			constexpr std::array<const char*, 3> names {"color", "depth", "motion"};
+			std::printf("NHL27FSR3GAME input=%s %s=%.*s frame=%u image=%s %ux%u samples=%u view=%s level=%u layer=%u "
+						"layout=%s want=%s %ux%u\n",
+						input < names.size() ? names[input] : "other", taken ? "taken" : "rejected",
+						static_cast<int>(why.size()), why.data(), captured.Frame(),
+						vk::to_string(format).c_str(), extent.width, extent.height, samples,
+						vk::to_string(binding.desc.view_info.format).c_str(), binding.desc.view_info.base_level,
+						binding.desc.view_info.base_layer, vk::to_string(binding.layout).c_str(),
+						vk::to_string(owned.resource.format).c_str(), owned.resource.extent.width,
+						owned.resource.extent.height);
+			std::fflush(stdout);
+		}
+		last = why;
+		return taken;
+	}
 	bool Snapshot(RenderContext& context, CommandBuffer& command, const TextureBinding& binding,
 				  Owned& owned, bool clean_color = false) {
-		if (!binding.image_id || binding.desc.view_info.base_level != 0 ||
-			binding.desc.view_info.base_layer != 0) return false;
+		if (!binding.image_id) return NoteInput("no-image", false, binding, owned, nullptr);
 		auto& source = context.GetTextureCache().GetImage(binding.image_id);
+		if (binding.desc.view_info.base_level != 0 || binding.desc.view_info.base_layer != 0)
+			return NoteInput("view", false, binding, owned, &source);
 		if (!source.backing.image || source.backing.samples != 1 ||
-			!(source.backing.usage & vk::ImageUsageFlagBits::eTransferSrc) ||
-			binding.layout == vk::ImageLayout::eUndefined ||
-			source.backing.extent != vk::Extent3D {owned.resource.extent.width,
-				owned.resource.extent.height, 1}) return false;
+			!(source.backing.usage & vk::ImageUsageFlagBits::eTransferSrc))
+			return NoteInput("image", false, binding, owned, &source);
+		if (binding.layout == vk::ImageLayout::eUndefined) return NoteInput("layout", false, binding, owned, &source);
+		if (source.backing.extent != vk::Extent3D {owned.resource.extent.width, owned.resource.extent.height, 1})
+			return NoteInput("size", false, binding, owned, &source);
 		auto full = vk::ImageAspectFlags(vk::ImageAspectFlagBits::eColor), aspect = full;
 		const auto format = source.backing.format;
 		if (format == vk::Format::eD32SfloatS8Uint) {
@@ -1208,12 +1249,13 @@ struct Nhl27Fsr3::Impl {
 			aspect = vk::ImageAspectFlagBits::eDepth;
 		} else if (format == vk::Format::eD32Sfloat) {
 			full = aspect = vk::ImageAspectFlagBits::eDepth;
-		} else if (format != owned.resource.format &&
-			!(owned.resource.format == vk::Format::eR32Sfloat && format == vk::Format::eR32Uint)) {
-			return false;
+		} else if (!SameBits(format, owned.resource.format)) {
+			return NoteInput("format", false, binding, owned, &source);
 		}
 		if (aspect != vk::ImageAspectFlagBits::eColor && owned.resource.format != vk::Format::eR32Sfloat)
-			return false;
+			return NoteInput("depth-image", false, binding, owned, &source);
+		NoteInput(format == owned.resource.format || aspect != vk::ImageAspectFlagBits::eColor ? "same" : "same-bits", true,
+				  binding, owned, &source);
 		auto recorder = command.Handle();
 		MemoryBarrier(recorder);
 		ImageBarrier(recorder, source.backing.image, binding.layout,
@@ -1226,7 +1268,8 @@ struct Nhl27Fsr3::Impl {
 								   transfer, 1, &copy);
 		MemoryBarrier(recorder);
 		vk::Buffer upload = transfer;
-		if (clean_color && clean && clean_pipeline && format == vk::Format::eB10G11R11UfloatPack32) {
+		if (clean_color && clean && clean_pipeline &&
+			owned.resource.format == vk::Format::eB10G11R11UfloatPack32) {
 			RecordClean(recorder, owned.resource.extent);
 			MemoryBarrier(recorder);
 			upload = clean;
