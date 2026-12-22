@@ -1782,6 +1782,14 @@ RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context
 	if (draw.programs.reads.Failed()) {
 		return nullptr;
 	}
+	if (PipelineCache::AheadMode() != 0) [[unlikely]] {
+		vk::PrimitiveTopology topology {};
+		if (state.programs.vertex[0] && GetDrawTopology(user_config, topology)) {
+			m_context.GetPipelineCache().NoteGraphicsAhead(context, user_config, state.vertex_info[0],
+			                                               state.ps_active ? &state.ps_input_info : nullptr,
+			                                               state.programs, topology, color_output_mask);
+		}
+	}
 	// Published to the execution thread with the operation that carries it.
 	draw.busy.store(true, std::memory_order_relaxed);
 	return &draw;

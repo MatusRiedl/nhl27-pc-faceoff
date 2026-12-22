@@ -1,4 +1,5 @@
 #include "graphics/guest_gpu/stageStats.h"
+#include "graphics/host_gpu/renderer/image/textureCommon.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
 
@@ -2680,6 +2681,12 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 	if (const char* async = std::getenv("KYTY_ASYNC_GRAPHICS_PIPELINES");
 	    async != nullptr && async[0] == '1' && async[1] == '\0') {
 		m_async_graphics = true;
+		m_late_graphics  = true;
+	}
+	if (const char* ahead = std::getenv("KYTY_PIPELINE_AHEAD"); ahead != nullptr && (ahead[0] == '1' || ahead[0] == '2')) {
+		s_ahead_mode     = ahead[0] - '0';
+		m_async_graphics = true; // AdoptAsyncGraphics sees every pipeline a draw has to create
+		std::printf("NHL27PIPEAHEAD: %s\n", s_ahead_mode == 1 ? "counting (nothing is built ahead)" : "on");
 	}
 	// KYTY_PIPELINE_WAIT_BUDGET_MS=n (default 0 = off): count-only (NHL27PIPEBUDGET).
 	if (const char* budget = std::getenv("KYTY_PIPELINE_WAIT_BUDGET_MS"); budget != nullptr && budget[0] != '\0') {
@@ -2722,7 +2729,8 @@ void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(delay), 0, 300000)));
 	}
 	Common::StartMark("shader start-up end");
-	if (m_async_graphics) {
+	StartAhead();
+	if (m_late_graphics) {
 		if (!m_late_records.empty()) {
 			std::printf("NHL27ASYNCGFX: on; a background thread builds the %zu stored graphics pipelines the "
 			            "start-up left\n",
@@ -2764,6 +2772,7 @@ PipelineCache::~PipelineCache() {
 		m_async_graphics_thread.request_stop();
 		m_async_graphics_thread.join();
 	}
+	StopAhead();
 	if (m_async_graphics) {
 		LogAsyncGraphics(true);
 	}
@@ -3344,7 +3353,7 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 		return;
 	}
 	const auto budget = PipelinePrebuildBudget();
-	if (m_async_graphics && budget.count() == 0) {
+	if (m_late_graphics && budget.count() == 0) {
 		// KYTY_PIPELINE_PREBUILD_MS=0: every stored graphics pipeline is left to the background thread.
 		for (auto& record: records) {
 			if (!record.compute) {
@@ -3562,7 +3571,7 @@ void PipelineCache::PrebuildPipelines(std::vector<StoredPipeline>& records) {
 				unresolved += job.state == Job::State::Unresolved ? 1 : 0;
 				late += job.state == Job::State::Unresolved ? 0 : 1;
 				// KYTY_ASYNC_GRAPHICS_PIPELINES: left to the background thread.
-				if (m_async_graphics && !record.compute) {
+				if (m_late_graphics && !record.compute) {
 					m_late_records.push_back(std::move(record));
 				}
 				break;
@@ -4457,8 +4466,12 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
                                                            std::span<const ShaderVertexInputInfo> vertex_info,
                                                            const ShaderPixelInputInfo*            ps_input_info,
                                                            const GraphicsPrograms&                programs) {
-	std::unique_ptr<Pipeline> pipeline;
-	{
+	if (s_ahead_mode == 1) {
+		NoteAheadMiss(key);
+	}
+	std::unique_ptr<Pipeline> pipeline = s_ahead_mode == 2 ? TakeAhead(key) : nullptr;
+	const bool                ahead    = pipeline != nullptr;
+	if (!ahead && m_late_graphics) {
 		const std::lock_guard lock(m_async_graphics_mutex);
 		if (auto found = m_async_graphics_pipelines.find(key); found != m_async_graphics_pipelines.end()) {
 			pipeline = std::move(found->second);
@@ -4475,6 +4488,12 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
 	const bool same_inputs =
 	    vertex_info.size() == 1 &&
 	    pipeline->input_check == GraphicsInputCheck(key.vertex_input, key.static_params, vertex_info[0], ps_input_info);
+	if (ahead) {
+		// Not from the store, as the late pipelines are: the next start builds it before play.
+		m_ahead_rebuilt += same_inputs ? 0 : 1;
+		RecordGraphicsPipeline(key, vertex_info, ps_input_info);
+		StoreGraphicsPipeline(key, vertex_info, ps_input_info);
+	}
 	if (same_inputs) {
 		m_async_graphics_adopted++;
 	} else {
@@ -4497,6 +4516,338 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
 		m_last_pipeline = iter->second.get();
 	}
 	return iter->second.get();
+}
+
+// The key GetGraphicsPipeline will build for a draw, from its registers and resolved programs alone:
+// no texture cache, no guest memory, and false instead of an EXIT for anything it does not know.
+// A wrong prediction is harmless (the draw creates its own pipeline), so this follows
+// GetGraphicsPipeline but is not shared with it: that function is hot and its profile is kept.
+bool PipelineCache::PredictGraphicsKey(const HW::Context& ctx, const HW::UserConfig& user_config,
+                                       const ShaderVertexInputInfo& vertex_info,
+                                       const ShaderPixelInputInfo* pixel_info, const GraphicsPrograms& programs,
+                                       vk::PrimitiveTopology topology, uint32_t color_output_mask,
+                                       GraphicsPipelineKey& key) const {
+	if (!programs.vertex[0] || programs.vertex[1] || (pixel_info != nullptr && !programs.pixel) ||
+	    vertex_info.stage.program == nullptr || vertex_info.stage.program->stage == ShaderType::Mesh) {
+		return false;
+	}
+	key.vertex_shader_ids[0] = programs.vertex[0].id;
+	key.ps_shader_id         = pixel_info != nullptr ? programs.pixel.id : 0;
+	auto& state              = key.static_params;
+	auto& rendering          = key.rendering;
+	uint32_t mrt_mask = 0;
+	if (pixel_info != nullptr) {
+		for (const auto& output: pixel_info->stage.program->info.outputs) {
+			if (output.kind == ShaderRecompiler::IR::StageOutputKind::Mrt ||
+			    output.kind == ShaderRecompiler::IR::StageOutputKind::ObjectPrimitiveId) {
+				mrt_mask |= 1u << output.location;
+			}
+		}
+	}
+	mrt_mask &= color_output_mask;
+	uint32_t samples = 0;
+	for (uint32_t slot = 0; slot < RENDER_COLOR_ATTACHMENTS_MAX; slot++) {
+		const auto& rt   = ctx.GetRenderTarget(slot);
+		const auto  mask = render_target_mask_slot(ctx.GetRenderTargetMask(), slot);
+		if ((mrt_mask & (1u << slot)) == 0 || rt.base.addr == 0 || mask == 0) {
+			continue;
+		}
+		const auto target = TextureGetRenderTargetFormat(rt.info.format, rt.info.channel_type, rt.info.channel_order);
+		const auto count  = render_sample_count(rt.attrib.num_fragments);
+		if (target.bytes_per_element == 0 || count == 0 || (samples != 0 && samples != count)) {
+			return false;
+		}
+		samples                       = count;
+		rendering.color_count         = slot + 1;
+		rendering.color_formats[slot] = target.format;
+		state.color_mask[slot]        = target.guest_format == Prospero::BufferFormat::k11_11_10UNorm
+		                                    ? 1u
+		                                    : target.export_mapping.ApplyMask(mask);
+		auto       blend  = ctx.GetBlendControl(slot);
+		const auto source = slot == 0 ? pixel_info->alpha_blend_source : ShaderAlphaBlendSource::None;
+		state.blend_enable[slot] = blend.enable && !rt.info.blend_bypass &&
+		                           (source != ShaderAlphaBlendSource::None ||
+		                            ClassifyBlendMapping(blend, target.export_mapping) == BlendMappingSupport::Direct);
+		if (!state.blend_enable[slot]) {
+			continue;
+		}
+		if (source == ShaderAlphaBlendSource::SourceAlpha) {
+			blend.color_srcblend       = RemapSourceAlphaFactor(blend.color_srcblend);
+			blend.color_destblend      = RemapSourceAlphaFactor(blend.color_destblend);
+			blend.separate_alpha_blend = false;
+		} else if (source != ShaderAlphaBlendSource::None) {
+			blend.color_srcblend       = static_cast<uint8_t>(Prospero::BlendFactor::kSrc1Color);
+			blend.color_destblend      = static_cast<uint8_t>(Prospero::BlendFactor::kOneMinusSrc1Alpha);
+			blend.separate_alpha_blend = false;
+		}
+		state.color_srcblend[slot]       = blend.color_srcblend;
+		state.color_comb_fcn[slot]       = blend.color_comb_fcn;
+		state.color_destblend[slot]      = blend.color_destblend;
+		state.separate_alpha_blend[slot] = blend.separate_alpha_blend;
+		if (blend.separate_alpha_blend) {
+			state.alpha_srcblend[slot]  = blend.alpha_srcblend;
+			state.alpha_comb_fcn[slot]  = blend.alpha_comb_fcn;
+			state.alpha_destblend[slot] = blend.alpha_destblend;
+		}
+	}
+	if (DepthStencilTargetWanted(ctx)) {
+		const auto& z      = ctx.GetDepthRenderTarget();
+		const auto  format = HostDepthAttachmentFormat(m_graphics, z);
+		if (format != vk::Format::eUndefined) {
+			const auto count   = render_sample_count(z.z_info.num_samples);
+			const auto aspects = ImageViewOps::DepthAspectMask(format);
+			if (samples != 0 && samples != count) {
+				return false;
+			}
+			samples = count;
+			if (aspects & vk::ImageAspectFlagBits::eDepth) {
+				rendering.depth_format = format;
+			}
+			if (aspects & vk::ImageAspectFlagBits::eStencil) {
+				rendering.stencil_format = format;
+			}
+		}
+	}
+	if (samples == 0) {
+		samples = render_sample_count(ctx.GetAaConfig().msaa_num_samples);
+	}
+	if (samples == 0) {
+		return false;
+	}
+	const auto& clip = ctx.GetClipControl();
+	const auto& mode = ctx.GetModeControl();
+	const bool  rect = Prospero::IsRectList(user_config.GetPrimType());
+	state.negative_one_to_one = !clip.dx_clip_space;
+	state.depth_clip_enable   = clip.IsZClipEnabled();
+	state.topology            = topology;
+	// As ResolvePrimitiveRestart for an indexed draw whose reset index is the largest index.
+	const bool strip = topology == vk::PrimitiveTopology::eLineStrip || topology == vk::PrimitiveTopology::eTriangleStrip ||
+	                   user_config.GetPrimType() == Prospero::PrimitiveType::kTriFan;
+	state.primitive_restart_enable = strip && (user_config.GetPrimitiveResetControl() & 0x1u) != 0 &&
+	                                 (ctx.GetPrimitiveResetIndex() & 0xffffu) == 0xffffu;
+	state.samples                  = samples;
+	state.sample_shading_enable    = pixel_info != nullptr && samples > 1 && pixel_info->ps_sample_shading;
+	if (state.sample_shading_enable && !m_graphics.sample_rate_shading_enabled) {
+		return false;
+	}
+	state.alpha_to_coverage_enable = pixel_info != nullptr && ctx.GetShaderRegisters().AlphaToMask();
+	state.cull_back                = !rect && mode.cull_back;
+	state.cull_front               = !rect && mode.cull_front;
+	state.face                     = mode.face;
+	state.provoking_vtx_last       = mode.provoking_vtx_last;
+	state.polygon_mode             = ResolvePolygonMode(mode, state.cull_front, state.cull_back);
+	if (vertex_info.buffers_num < 0 || vertex_info.buffers_num > ShaderVertexInputInfo::RES_MAX ||
+	    vertex_info.resources_num < 0 || vertex_info.resources_num > ShaderVertexInputInfo::RES_MAX) {
+		return false;
+	}
+	key.vertex_input.binding_count   = static_cast<uint8_t>(vertex_info.buffers_num);
+	key.vertex_input.attribute_count = static_cast<uint8_t>(vertex_info.resources_num);
+	for (int binding = 0; binding < vertex_info.buffers_num; binding++) {
+		const auto& buffer                 = vertex_info.buffers[binding];
+		key.vertex_input.bindings[binding] = {.stride = buffer.stride, .instance = buffer.fetch_index != 0};
+	}
+	for (int attribute = 0; attribute < vertex_info.resources_num; attribute++) {
+		const auto binding = vertex_info.resources_dst[attribute].buffer_index;
+		if (binding < 0 || binding >= vertex_info.buffers_num) {
+			return false;
+		}
+		key.vertex_input.attributes[attribute] = {
+		    .offset  = static_cast<uint32_t>(vertex_info.resources[attribute].Base48() - vertex_info.buffers[binding].addr),
+		    .binding = static_cast<uint8_t>(binding),
+		};
+	}
+	return true;
+}
+
+// Resolve threads: the draw's predicted key, at the first draw that has it.
+void PipelineCache::NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
+                                      const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
+                                      const GraphicsPrograms& programs, vk::PrimitiveTopology topology,
+                                      uint32_t color_output_mask) {
+	// Only near new pipelines: in play with a full store nothing is predicted.
+	if (s_ahead_mode == 2 &&
+	    (!m_ahead_ready.load(std::memory_order_acquire) ||
+	     std::chrono::steady_clock::now().time_since_epoch() >
+	         std::chrono::nanoseconds(m_ahead_until.load(std::memory_order_relaxed)))) {
+		return;
+	}
+	static const GraphicsPipelineKey default_key {};
+	GraphicsPipelineKey              key = default_key;
+	if (!PredictGraphicsKey(context, user_config, vertex_info, pixel_info, programs, topology, color_output_mask, key)) {
+		m_ahead_none.fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+	if (s_ahead_mode == 2) {
+		m_ahead.Offer(key, [&] {
+			// The resolution's storage is used again by a later draw: the builder gets copies. The
+			// create reads only the programs of the stages, never their resources (as at start-up).
+			static const ShaderRecompiler::IR::ResourceSnapshot no_resources {};
+			auto input              = std::make_unique<AheadInput>();
+			input->programs         = programs;
+			input->vertex           = std::make_unique<ShaderVertexInputInfo>(vertex_info);
+			input->vertex->stage.resources = &no_resources;
+			if (pixel_info != nullptr) {
+				input->pixel                  = std::make_unique<ShaderPixelInputInfo>(*pixel_info);
+				input->pixel->stage.resources = &no_resources;
+			}
+			return input;
+		});
+		return;
+	}
+	const std::lock_guard lock(m_ahead_mutex);
+	if (!m_ahead_seen.contains(key)) {
+		m_ahead_seen.emplace(key, AheadEntry {.seen = std::chrono::steady_clock::now()});
+	}
+}
+
+// The end of the start-up (KYTY_PIPELINE_AHEAD=2): the pipelines it built are known, and the builders start.
+void PipelineCache::StartAhead() {
+	if (s_ahead_mode != 2) {
+		return;
+	}
+	for (const auto& [key, pipeline]: m_graphics_pipelines) {
+		m_ahead.Know(key);
+	}
+	// Normal priority, as the compile workers: a draw may wait for one of them.
+	const auto& topology = Common::Thread::GetCpuTopology();
+	const auto  logical  = topology.valid && topology.logical != 0 ? topology.logical : std::thread::hardware_concurrency();
+	const auto  threads  = std::clamp(static_cast<int>(logical) / 2 - 2, 2, 6);
+	for (int i = 0; i < threads; i++) {
+		m_ahead_threads.emplace_back([this] { BuildAhead(); });
+	}
+	m_ahead_until.store((std::chrono::steady_clock::now() + std::chrono::minutes(2)).time_since_epoch() /
+	                        std::chrono::nanoseconds(1),
+	                    std::memory_order_relaxed);
+	m_ahead_ready.store(true, std::memory_order_release);
+	std::printf("NHL27PIPEAHEAD: %d builder threads, %zu pipelines known\n", threads, m_graphics_pipelines.size());
+	std::fflush(stdout);
+}
+
+void PipelineCache::StopAhead() {
+	if (m_ahead_threads.empty()) {
+		return;
+	}
+	m_ahead.Stop();
+	for (auto& thread: m_ahead_threads) {
+		thread.join();
+	}
+	m_ahead_threads.clear();
+	LogAhead(true);
+	m_ahead.Drain([this](Pipeline& pipeline) { DestroyPipeline(pipeline); });
+}
+
+// Builder threads.
+void PipelineCache::BuildAhead() {
+	KYTY_PROFILER_THREAD("Thread_AheadPipelines");
+	for (auto work = m_ahead.Next(); work.key != nullptr; work = m_ahead.Next()) {
+		const auto& key      = *work.key;
+		auto&       input    = *work.job->input;
+		auto        pipeline = std::make_unique<Pipeline>();
+		bool        ok       = false;
+		try {
+			const Common::SoftExitScope soft_exit(true);
+			const std::shared_lock      guard(m_driver_cache_guard);
+			CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input,
+			                       std::span<const ShaderVertexInputInfo>(input.vertex.get(), 1), input.pixel.get(),
+			                       input.programs, key.static_params, m_driver_cache);
+			ok = pipeline->pipeline != nullptr && pipeline->pipeline_layout != nullptr;
+		} catch (const Common::SoftExitError& error) {
+			std::printf("NHL27PIPEAHEAD: a build failed (%s); its draw makes it\n", error.what());
+			std::fflush(stdout);
+		}
+		if (ok) {
+			pipeline->input_check =
+			    GraphicsInputCheck(key.vertex_input, key.static_params, *input.vertex, input.pixel.get());
+			m_unsaved_pipelines.fetch_add(1, std::memory_order_relaxed);
+		} else {
+			DestroyPipeline(*pipeline);
+			pipeline.reset();
+		}
+		m_ahead.Finish(work, std::move(pipeline));
+	}
+}
+
+// Execution thread: a draw needs a pipeline that no draw used before. Null: the draw makes it.
+std::unique_ptr<PipelineCache::Pipeline> PipelineCache::TakeAhead(const GraphicsPipelineKey& key) {
+	const auto begin    = std::chrono::steady_clock::now();
+	auto       pipeline = m_ahead.Take(key);
+	const auto end      = std::chrono::steady_clock::now();
+	m_ahead_wait_ms += std::chrono::duration<double, std::milli>(end - begin).count();
+	m_ahead_until.store((end + std::chrono::minutes(1)).time_since_epoch() / std::chrono::nanoseconds(1),
+	                    std::memory_order_relaxed);
+	LogAhead(false);
+	return pipeline;
+}
+
+// NHL27PIPEAHEAD (execution thread): at most every 2 s.
+void PipelineCache::LogAhead(bool force) {
+	const auto now = std::chrono::steady_clock::now();
+	if (!force && now - m_ahead_logged < std::chrono::seconds(2)) {
+		return;
+	}
+	m_ahead_logged   = now;
+	const auto stats = m_ahead.Get();
+	std::printf("NHL27PIPEAHEAD queued=%llu built=%llu failed=%llu waiting=%zu ready=%llu waited=%llu wait_ms=%.0f "
+	            "self_queued=%llu self_unknown=%llu rebuilt=%llu none=%llu\n",
+	            static_cast<unsigned long long>(stats.queued), static_cast<unsigned long long>(stats.built),
+	            static_cast<unsigned long long>(stats.failed), stats.waiting,
+	            static_cast<unsigned long long>(stats.taken_done), static_cast<unsigned long long>(stats.taken_waited),
+	            m_ahead_wait_ms, static_cast<unsigned long long>(stats.inline_queued),
+	            static_cast<unsigned long long>(stats.inline_unknown), static_cast<unsigned long long>(m_ahead_rebuilt),
+	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)));
+	std::fflush(stdout);
+}
+
+// Execution thread, count only: a draw needs a pipeline that does not exist yet.
+void PipelineCache::NoteAheadMiss(const GraphicsPipelineKey& key) {
+	static const auto start = std::chrono::steady_clock::now();
+	const auto        now   = std::chrono::steady_clock::now();
+	const auto        ms    = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
+	const std::lock_guard lock(m_ahead_mutex);
+	m_ahead_misses++;
+	double      lead   = -1.0;
+	const char* differ = "-";
+	if (const auto found = m_ahead_seen.find(key); found != m_ahead_seen.end()) {
+		m_ahead_matches++;
+		found->second.drawn = true;
+		lead                = ms(now - found->second.seen);
+	} else {
+		differ = "not-seen";
+		for (const auto& [other, entry]: m_ahead_seen) {
+			if (other.vertex_shader_ids != key.vertex_shader_ids || other.ps_shader_id != key.ps_shader_id) {
+				continue;
+			}
+			const auto& a = other.static_params;
+			const auto& b = key.static_params;
+			differ = !(other.vertex_input == key.vertex_input)                      ? "vertex"
+			         : !(other.rendering == key.rendering)                          ? "targets"
+			         : a.topology != b.topology                                     ? "topology"
+			         : a.primitive_restart_enable != b.primitive_restart_enable     ? "restart"
+			         : a.samples != b.samples                                       ? "samples"
+			         : std::memcmp(a.color_mask, b.color_mask, sizeof(a.color_mask)) != 0 ? "color-mask"
+			         : std::memcmp(a.blend_enable, b.blend_enable, sizeof(a.blend_enable)) != 0 ? "blend-enable"
+			                                                                        : "other-state";
+		}
+	}
+	// The keys seen that no pipeline exists for: what workers could be building now.
+	size_t pending = 0;
+	for (auto& [other, entry]: m_ahead_seen) {
+		if (!entry.drawn) {
+			if (m_graphics_pipelines.contains(other)) {
+				entry.drawn = true;
+			} else {
+				pending++;
+			}
+		}
+	}
+	std::printf("NHL27PIPEAHEAD t_ms=%.1f vs=%llu ps=%llu match=%d lead_ms=%.1f pending=%zu differ=%s rect=%d "
+	            "misses=%llu matches=%llu none=%llu\n",
+	            ms(now - start), static_cast<unsigned long long>(key.vertex_shader_ids[0]),
+	            static_cast<unsigned long long>(key.ps_shader_id), lead >= 0.0 ? 1 : 0, lead, pending, differ,
+	            key.static_params.topology == vk::PrimitiveTopology::ePatchList ? 1 : 0,
+	            static_cast<unsigned long long>(m_ahead_misses), static_cast<unsigned long long>(m_ahead_matches),
+	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)));
+	std::fflush(stdout);
 }
 
 // NHL27ASYNCGFX (execution thread): the first 20 events, then at most every 2 s.

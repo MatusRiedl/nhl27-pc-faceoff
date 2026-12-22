@@ -5,6 +5,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/threads.h"
+#include "graphics/host_gpu/renderer/pipeline/aheadBuilds.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
@@ -273,6 +274,17 @@ public:
 	Pipeline& GetComputePipeline(const ShaderComputeInputInfo& input_info,
 	                             const ShaderProgram&          compute_program);
 
+	// KYTY_PIPELINE_AHEAD (default 0 = off): a draw's pipeline key is known when its programs are
+	// resolved, up to 192 draws before it executes. 1 = count only (NHL27PIPEAHEAD): for each
+	// pipeline a draw has to create, whether the key was predicted, and how long before. 2 = builder
+	// threads make the pipelines ahead of their draws, which take them or wait for the one being built
+	// (AheadBuilds): a scene with many new pipelines stops for the slowest one, not for their sum.
+	static int AheadMode() noexcept { return s_ahead_mode; }
+	void NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
+	                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
+	                       const GraphicsPrograms& programs, vk::PrimitiveTopology topology,
+	                       uint32_t color_output_mask);
+
 private:
 	friend struct PipelineCacheTestAccess;
 	struct ProgramCache;
@@ -345,7 +357,41 @@ private:
 	// m_async_graphics_pipelines; the execution thread adopts a pipeline when a draw asks for its
 	// key and brings the inputs it was built from, and makes it itself otherwise. Keys the
 	// execution thread created are listed so the thread does not build them again.
-	bool                                                    m_async_graphics = false;
+	bool                                                    m_async_graphics = false; // draws ask AdoptAsyncGraphics
+	bool                                                    m_late_graphics  = false; // KYTY_ASYNC_GRAPHICS_PIPELINES
+	static inline int                                       s_ahead_mode     = 0;
+	struct AheadEntry {
+		std::chrono::steady_clock::time_point seen;
+		bool                                  drawn = false;
+	};
+	std::mutex                                                               m_ahead_mutex; // count only
+	std::unordered_map<GraphicsPipelineKey, AheadEntry, GraphicsPipelineKeyHash> m_ahead_seen;
+	uint64_t                                                m_ahead_misses  = 0; // execution thread
+	uint64_t                                                m_ahead_matches = 0; // execution thread
+	std::atomic_uint64_t                                    m_ahead_none {0};    // draws without a prediction
+	[[nodiscard]] bool PredictGraphicsKey(const HW::Context& ctx, const HW::UserConfig& user_config,
+	                                      const ShaderVertexInputInfo& vertex_info,
+	                                      const ShaderPixelInputInfo* pixel_info, const GraphicsPrograms& programs,
+	                                      vk::PrimitiveTopology topology, uint32_t color_output_mask,
+	                                      GraphicsPipelineKey& key) const;
+	void               NoteAheadMiss(const GraphicsPipelineKey& key);
+	struct AheadInput {
+		GraphicsPrograms                      programs;
+		std::unique_ptr<ShaderVertexInputInfo> vertex;
+		std::unique_ptr<ShaderPixelInputInfo>  pixel;
+	};
+	AheadBuilds<GraphicsPipelineKey, GraphicsPipelineKeyHash, AheadInput, Pipeline> m_ahead;
+	std::vector<std::thread>                m_ahead_threads;
+	std::atomic_bool                        m_ahead_ready {false};  // the start-up's pipelines are known
+	std::atomic_int64_t                     m_ahead_until {0};      // steady clock ns: keys are predicted until then
+	uint64_t                                m_ahead_rebuilt = 0;    // execution thread
+	double                                  m_ahead_wait_ms = 0.0;  // execution thread
+	std::chrono::steady_clock::time_point   m_ahead_logged {};
+	void                      StartAhead();
+	void                      StopAhead();
+	void                      BuildAhead();
+	std::unique_ptr<Pipeline> TakeAhead(const GraphicsPipelineKey& key);
+	void                      LogAhead(bool force);
 	std::vector<StoredPipeline>                             m_late_records;
 	std::mutex                                              m_async_graphics_mutex;
 	std::unordered_map<GraphicsPipelineKey, std::unique_ptr<Pipeline>, GraphicsPipelineKeyHash>

@@ -106,11 +106,10 @@ static vk::StencilOpState ConvertStencilState(
 	        state.compareMask, state.writeMask, reference};
 }
 
-[[nodiscard]] static vk::Format ResolveHostDepthAttachmentFormat(const CommandBuffer&     buffer,
+[[nodiscard]] static vk::Format ResolveHostDepthAttachmentFormat(const GraphicContext&    graphics,
                                                                  const DepthFormatPolicy& policy,
                                                                  bool     has_stencil,
                                                                  uint32_t samples) {
-	auto&      graphics         = buffer.GetGraphics();
 	const auto required_samples = vulkan_sample_count(samples);
 	const auto supports         = [&](vk::Format format) {
 		vk::ImageFormatProperties properties {};
@@ -130,6 +129,16 @@ static vk::StencilOpState ConvertStencilState(
 		}
 	}
 	return vk::Format::eUndefined;
+}
+
+vk::Format HostDepthAttachmentFormat(const GraphicContext& graphics, const HW::DepthRenderTarget& z) {
+	const auto* policy  = FindDepthFormatPolicy(z.z_info.format);
+	const auto  samples = render_sample_count(z.z_info.num_samples);
+	if (policy == nullptr || samples == 0) {
+		return vk::Format::eUndefined;
+	}
+	return ResolveHostDepthAttachmentFormat(graphics, *policy,
+	                                        z.stencil_info.format != Prospero::StencilFormat::kInvalid, samples);
 }
 
 static TextureCache::ImageDesc MakeDepthTargetDesc(const CommandBuffer& buffer,
@@ -192,7 +201,7 @@ static TextureCache::ImageDesc MakeDepthTargetDesc(const CommandBuffer& buffer,
 		DepthFatal("unsupported depth/stencil format pair");
 	}
 	const auto ideal_format = DepthAttachmentFormat(*policy, has_stencil);
-	const auto format = ResolveHostDepthAttachmentFormat(buffer, *policy, has_stencil, samples);
+	const auto format = ResolveHostDepthAttachmentFormat(buffer.GetGraphics(), *policy, has_stencil, samples);
 	if (format == vk::Format::eUndefined) {
 		DepthFatal("no host depth/stencil format supports required usage for %s",
 		           vk::to_string(ideal_format).c_str());

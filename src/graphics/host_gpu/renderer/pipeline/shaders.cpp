@@ -1,3 +1,4 @@
+#include "common/startClock.h"
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/emulatorConfig.h"
@@ -27,9 +28,12 @@
 #include <array>
 
 #include <bit>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <string>
+#include <thread>
 #include <limits>
 #include <span>
 #include <vector>
@@ -709,6 +713,20 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	if (stats) {
 		pipeline_info.flags |= vk::PipelineCreateFlagBits::eCaptureStatisticsKHR |
 		                       vk::PipelineCreateFlagBits::eCaptureInternalRepresentationsKHR;
+	}
+	// KYTY_DBG_PIPELINE_DELAY_MS=n: test only, the driver of a slower PC (a cold driver cache takes about
+	// 95 ms for a pipeline on a player's laptop; this PC's driver keeps a cache of its own).
+	// KYTY_DBG_PIPELINE_DELAY_FROM_S=n: from n seconds after the start, so a timed menu script still works.
+	static const int debug_delay = [] {
+		const char* value = std::getenv("KYTY_DBG_PIPELINE_DELAY_MS");
+		return value != nullptr ? std::clamp(std::atoi(value), 0, 5000) : 0;
+	}();
+	static const double debug_delay_from = [] {
+		const char* value = std::getenv("KYTY_DBG_PIPELINE_DELAY_FROM_S");
+		return value != nullptr ? std::atof(value) * 1000.0 : 0.0;
+	}();
+	if (debug_delay != 0 && Common::StartClockMs() >= debug_delay_from) [[unlikely]] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay));
 	}
 	result = graphics.device.createGraphicsPipelines(stats ? nullptr : driver_cache, 1, &pipeline_info,
 	                                                 nullptr, &pipeline.pipeline);

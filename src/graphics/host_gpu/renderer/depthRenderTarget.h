@@ -19,9 +19,15 @@ inline constexpr bool depth_htile_stencil_acceleration_compatible(bool has_stenc
 }
 
 struct RenderDepthInfo;
+struct GraphicContext;
 namespace HW {
 class Context;
+struct DepthRenderTarget;
 } // namespace HW
+
+// The host format a draw's depth target gets, from the registers alone (no texture cache), or
+// eUndefined when the registers do not name one.
+[[nodiscard]] vk::Format HostDepthAttachmentFormat(const GraphicContext& graphics, const HW::DepthRenderTarget& z);
 
 // Whether the registers ask for a depth/stencil target at all.
 [[nodiscard]] bool DepthStencilTargetWanted(const HW::Context& hw);
