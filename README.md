@@ -27,7 +27,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
 - 🆕 **New in v0.70.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, your own
   DLSS 5 file, a fix for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the game right
-  away**, a fix for a rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
+  away**, likely fixes for a rare crash in replays (by Luke-F-Harris) and for broken letters in menus.
 - 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
   in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
   a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).

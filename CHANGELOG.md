@@ -26,9 +26,10 @@ Newest first. Download: [the release page](../../releases/latest).
 - ▶ **Start the game right away.** A new setting on the Play tab (off by default): Faceoff checks everything, looks for
   updates and then starts NHL 27 by itself. Hold Shift while Faceoff starts to open the window, or set
   `"auto_start"` to `false` under `settings` in `faceoff.json`.
-- 🛑 **A rare crash in replays and cut-ins is fixed** (by Luke-F-Harris). The game sometimes asked for a picture size it
-  did not have and stopped (`address=0x0000000000000007` in `play_log.txt`). It now gets another picture for that
-  moment. `KYTY_NHL_POOL_LOOKUP_FALLBACK=0` turns this off.
+- 🛑 **A rare crash in replays and cut-ins should be gone** (by Luke-F-Harris). The game sometimes asked for a picture
+  size it did not have and stopped (`address=0x0000000000000007` in `play_log.txt`). It now gets another picture for that
+  moment. The crash is rare, so more test games are needed to be sure: please tell us if you still see it.
+  `KYTY_NHL_POOL_LOOKUP_FALLBACK=0` turns this off.
 - 🔤 **A likely fix for broken letters in menus.** Some players see missing or wrong letters, for example in Franchise
   Overview. The emulator could miss a change at the edge of a letter sheet. We never saw the broken letters on our PC,
   but in our test matches the new check caught such a missed change twice, in other pictures. Please tell us if you still
