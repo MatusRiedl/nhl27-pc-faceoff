@@ -18,7 +18,8 @@ Newest first. Download: [the release page](../../releases/latest).
   moment. `KYTY_NHL_POOL_LOOKUP_FALLBACK=0` turns this off.
 - 🔤 **A likely fix for broken letters in menus.** Some players see missing or wrong letters, for example in Franchise
   Overview. The emulator could miss a change at the edge of a letter sheet. We never saw the broken letters on our PC,
-  so please tell us if you still do. `KYTY_IMAGE_EDGE_HASH=0` turns this off.
+  but in our test matches the new check caught such a missed change twice, in other pictures. Please tell us if you still
+  see broken letters. `KYTY_IMAGE_EDGE_HASH=0` turns this off.
 - 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
   needs an online server that supports it. Tested by the author, not by us.
 
