@@ -77,8 +77,8 @@ uint64_t EnvironmentMask() {
 	// fewer it would take time from the game's threads, so it stays off there unless asked for.
 	// Also needs 8 fast cores (2026-11-19): its CPU is fast core 7, an E-core or a missing core
 	// on smaller or hybrid CPUs (a 6P+8E laptop has 20 logical CPUs).
-	const unsigned cpus       = std::thread::hardware_concurrency();
 	const auto&    topology   = Common::Thread::GetCpuTopology();
+	const unsigned cpus       = topology.valid ? topology.logical : std::thread::hardware_concurrency();
 	const bool     fast_cores = !topology.valid || topology.fast_cores >= 8;
 	set("KYTY_DRAW_RESOLVER", DrawResolver, cpus >= 16 && fast_cores);
 	set("KYTY_GPU_COLOR_CLEAR", GpuColorClear, true);

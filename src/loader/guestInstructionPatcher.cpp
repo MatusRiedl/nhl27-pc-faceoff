@@ -6,6 +6,7 @@
 #include "common/assert.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
+#include "common/threads.h"
 #include "common/virtualMemory.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -1544,7 +1545,8 @@ static uint32_t PatchThreadCount(size_t functions) {
 	(void)functions;
 	return 1;
 #else
-	uint32_t threads = std::clamp<uint32_t>(std::thread::hardware_concurrency(), 1, 16);
+	const auto& topology = Common::Thread::GetCpuTopology();
+	uint32_t threads = std::clamp<uint32_t>(topology.valid ? topology.logical : std::thread::hardware_concurrency(), 1, 16);
 	if (const char* value = std::getenv("KYTY_PATCH_THREADS"); value != nullptr && value[0] != '\0') {
 		threads = static_cast<uint32_t>(std::clamp(std::atoi(value), 1, 32));
 	}

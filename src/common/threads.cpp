@@ -240,6 +240,13 @@ const Thread::CpuTopology& Thread::GetCpuTopology() {
 		if (::GetLogicalProcessorInformationEx(RelationProcessorCore, first, &length) == 0) {
 			return result;
 		}
+		// Only the CPUs this process may use count: with a limit (Task Manager, a CPU tool, a test) the rules for small
+		// CPUs must see a small CPU. 0 (no answer, or threads in more than one processor group) is no limit.
+		DWORD_PTR process_cpus = 0;
+		DWORD_PTR system_cpus  = 0;
+		if (::GetProcessAffinityMask(::GetCurrentProcess(), &process_cpus, &system_cpus) == 0 || process_cpus == 0) {
+			process_cpus = ~DWORD_PTR {0};
+		}
 		struct Core {
 			uint64_t mask;
 			BYTE     efficiency;
@@ -258,7 +265,10 @@ const Thread::CpuTopology& Thread::GetCpuTopology() {
 			    info->Processor.GroupMask[0].Group != 0 || info->Processor.GroupMask[0].Mask == 0 || count == 64) {
 				continue;
 			}
-			const auto mask = static_cast<uint64_t>(info->Processor.GroupMask[0].Mask);
+			const auto mask = static_cast<uint64_t>(info->Processor.GroupMask[0].Mask & process_cpus);
+			if (mask == 0) {
+				continue;
+			}
 			cores[count++]  = {mask, info->Processor.EfficiencyClass};
 			fastest         = std::max(fastest, info->Processor.EfficiencyClass);
 			slowest         = std::min(slowest, info->Processor.EfficiencyClass);
