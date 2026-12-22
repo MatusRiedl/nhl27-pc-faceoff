@@ -62,8 +62,8 @@ router. Details: `docs/online.md` in the source.
 
 - **The game won't start and a window names `MSVCP140.dll` or `VCRUNTIME140.dll`:** install the latest Microsoft
   Visual C++ Redistributable (x64).
-- **The game closes in a long match, or Faceoff's This PC card says the memory room is short:** set the paging
-  file to "System managed" and close other large apps. A match needs about 28 GB of commit room.
+- **The game closes in a long match, or Faceoff's This PC card says the memory room is short:** press **Fix it**
+  there (it sets the paging file to "System managed"; then restart Windows) and close other large apps. A match needs about 28 GB of commit room.
 - **Nothing happens on a CPU without AVX2:** the build needs AVX2 (Intel Haswell / AMD Zen or newer).
 - **`could not reserve 13824 MB for guest direct memory`:** you started again too soon after closing. Wait a few
   seconds.

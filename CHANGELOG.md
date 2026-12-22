@@ -19,6 +19,17 @@ Newest first. Download: [the release page](../../releases/latest).
   upscaler and frame generation went off in some scenes, for up to 55 seconds. The emulator did not accept one of the
   game's pictures. We found one cause and fixed it. It did not happen in four 10-minute games after that. Please tell us if
   you still see it.
+- 💾 **8 GB cards: less slowdown when the card is full.** The emulator now frees pictures that the game no longer uses,
+  and only then moves new ones to the much slower system memory. Idea by Nawid3333 (KytyPS5).
+- 🧮 **One click for the paging file.** When Windows cannot give NHL 27 enough memory, **Fix it** (Graphics tab, Memory)
+  lets Windows manage the paging file. Windows asks for permission, and then you restart the PC. **Put it back** brings
+  your old setting back.
+- 🔋 **Tips for this PC.** Faceoff now says when Windows saves power, when a laptop runs on its battery, and when the RAM
+  runs well under its own speed.
+- 🎞 **Frame generation on RTX 20 and 30, as a test.** The Graphics tab has a button for **MFG Unlocker**, a free
+  community tool by dashdogy. Faceoff downloads it from the creator's GitHub page, checks the file, and uses it only in games
+  with frame generation. One click removes it. We have no RTX 20 or 30 card, so we do not know if it works with NHL 27.
+  Please tell us.
 - 🧠 **Choose your own DLSS 5 file.** Until now Faceoff used only the file from our server and ignored every other one. On
   the Graphics tab, **Choose file…** now takes your own `nvngx_dlssnr.dll`, so you can use DLSS 5 when our server cannot
   be reached. One click goes back to Faceoff's file, and updates keep both. A file that you put next to the emulator is
@@ -44,14 +55,16 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🧊 **Stops do not come back after an interrupted start.** When the game was closed while it built its shaders, the next
   start threw the whole list away, and every scene had to build again during play. It now keeps the list and leaves out
   only what it was building at that moment.
-- 🎨 **AMD cards:** one shader no longer uses a step that AMD's Windows driver can get wrong. We have no AMD card, so we
-  do not know if it changes the glitches there (glowing helmets, broken trails). Please tell us.
+- 🎨 **AMD cards:** two changes for graphics glitches. On RX 5000 and RX 6000 cards, the shaders now use memory steps
+  that AMD's Windows driver handles correctly (by Nawid3333, KytyPS5), and one shader no longer uses a step that the driver
+  can get wrong. We have no AMD card, so we do not know if they change the glowing helmets and the broken trails. Please tell
+  us. `KYTY_AMD_FENCES=0` turns the first one off.
 - 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
   needs an online server that supports it. Tested by the author, not by us.
 
 Your shader cache stays, but the first start takes longer: this build makes the shaders of v0.60.1 again, once.
 
-Thanks to Luke-F-Harris, wololo-wololo, Jetsku, hilals and Friskky1.
+Thanks to Luke-F-Harris, wololo-wololo, Jetsku, Nawid3333, hilals, Friskky1 and dashdogy.
 
 ## v0.60.1
 

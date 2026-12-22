@@ -26,8 +26,10 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
 - 🆕 **New in v0.70.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, your own
-  DLSS 5 file, a fix for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the game right
-  away**, likely fixes for a rare crash in replays (by Luke-F-Harris) and for broken letters in menus.
+  DLSS 5 file, less slowdown on 8 GB cards when they are full, a one-click fix for the Windows paging file, **MFG Unlocker**
+  for frame generation on RTX 20 and 30 (a test), a fix for the black Faceoff window (most of all with RivaTuner or MSI
+  Afterburner), **Start the game right away**, two changes for glitches on AMD cards, and likely fixes for a rare crash in
+  replays (by Luke-F-Harris) and for broken letters in menus.
 - 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
   in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
   a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).
@@ -81,10 +83,12 @@ Step by step, with controls and troubleshooting: [QUICKSTART.md](QUICKSTART.md).
   32 GB recommended. About 8-9 GB of video memory at 1440p. With 8 GB or less, use 1080p (**Graphics tab → Use
   recommended settings**).
   Windows also needs room to commit about 28 GB for a match (RAM plus pagefile), so keep the pagefile
-  system-managed and close other large apps. Faceoff's **This PC** card shows whether your PC has that room.
+  system-managed and close other large apps. Faceoff's **This PC** card shows whether your PC has that room, and **Fix it**
+  there sets the pagefile for you.
 - The latest Microsoft Visual C++ Redistributable (x64) and a current GPU driver.
 - For frame generation (experimental): a GeForce RTX 40 or 50 series card (3x and 4x: RTX 50) and
-  Hardware-accelerated GPU scheduling on in Windows (Settings → Display → Graphics).
+  Hardware-accelerated GPU scheduling on in Windows (Settings → Display → Graphics). RTX 20 and 30: only with **MFG
+  Unlocker**, a community tool that Faceoff downloads from its creator's page when you press its button. Not tested.
 - For DLSS 5 (experimental): any GeForce RTX card. Faceoff downloads the DLSS 5 file (276 MB) the first time, or you
   choose your own `nvngx_dlssnr.dll` on the Graphics tab.
 - Your own dump of NHL 27: **PPSA34063, tested with 01.003.001**.
@@ -138,7 +142,8 @@ own legally obtained copy of NHL 27.
 duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superkeka, pengui07, pargi and the
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
 hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.70.0),
-wololo-wololo (roster uploads in v0.70.0) and Jetsku (the lead for small processors in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code
+wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors in v0.70.0) and Nawid3333 (KytyPS5: the fix
+for AMD's shader compiler and the idea for full 8 GB cards in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code
 was copied from it.
 
 Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc16/licenses/` in the release zip):
@@ -147,7 +152,7 @@ NGX library, (c) NVIDIA Corporation, linked into the emulator, with its `nvngx_d
 card and a recent NVIDIA driver.
 Frame generation uses NVIDIA DLSS Frame Generation (`nvngx_dlssg.dll`, (c) NVIDIA Corporation, NVIDIA RTX SDK
 licence) through the NVIDIA Streamline SDK 2.14.16 (`sl.*.dll`, MIT licence). It needs a GeForce RTX 40 or 50
-series card.
+series card. MFG Unlocker for RTX 20 and 30 is by dashdogy (MIT licence) and is not in the release zip.
 DLSS 5 needs the file `nvngx_dlssnr.dll` ((c) NVIDIA Corporation). It is not in the release zip: Faceoff downloads it when you
 turn DLSS 5 on, or you choose your own. The one that Faceoff downloads is a community build for all GeForce RTX cards, not
 NVIDIA's original file. The emulator loads it through its own small forwarder
