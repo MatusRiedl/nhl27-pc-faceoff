@@ -232,6 +232,10 @@ private:
 	}
 
 	[[nodiscard]] ImageId     InsertImage(const ImageInfo& info);
+	// Video memory refused the image that InsertImage makes now: frees at least `bytes` of images the game has not used
+	// for some frames and that can be uploaded again from its memory. Caller holds m_lock (InsertImage). Returns the
+	// bytes freed.
+	uint64_t ReleaseIdleImages(uint64_t bytes);
 	void                      RegisterImage(ImageId id);
 	void                      UnregisterImage(ImageId id);
 	void                      DeleteImage(ImageId id);
@@ -363,6 +367,7 @@ private:
 	uint64_t                                          m_pressure_gc_memory = 1536ull * 1024 * 1024;
 	uint64_t         m_critical_gc_memory     = 3ull * 1024 * 1024 * 1024;
 	uint64_t         m_gc_tick                = 0;
+	const ImageInfo* m_inserting              = nullptr; // the image InsertImage makes now
 	mutable uint32_t m_image_query_epoch      = 0;
 	uint64_t         m_image_set_epoch        = 0;
 	bool             m_stencil_own_plane      = false; // tests; KYTY_STENCIL_OWN_PLANE=1 in the game

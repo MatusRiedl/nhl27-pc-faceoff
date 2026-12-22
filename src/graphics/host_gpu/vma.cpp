@@ -309,15 +309,76 @@ uint64_t ImageMemoryBytes(VmaAllocator allocator, const VkImageCreateInfo* creat
 	return requirements.memoryRequirements.size;
 }
 
-// The last try of an image allocation (CreateImage, after the kept images were freed): video memory as before; if the
-// driver refuses, a memory type outside video memory. Sampling from system memory goes over PCIe and is slower, but
+// KYTY_DBG_FAIL_IMAGE_ALLOC=N (test only): video memory "refuses" every Nth new image, so the steps below can be checked
+// without filling the card.
+thread_local bool g_injected_refusal = false;
+
+[[nodiscard]] bool InjectImageRefusal() noexcept {
+	static const uint64_t every = [] {
+		const char* value = std::getenv("KYTY_DBG_FAIL_IMAGE_ALLOC");
+		return value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {0};
+	}();
+	static std::atomic<uint64_t> created {0};
+	return every != 0 && (created.fetch_add(1, std::memory_order_relaxed) + 1) % every == 0;
+}
+
+// The first try of an image allocation. Noinline and noexcept: CreateImage swaps one call for this one and keeps its
+// PGO profile.
+[[gnu::noinline]] VkResult CreateImageFirstTry(VmaAllocator allocator, const VkImageCreateInfo* create,
+                                               const VmaAllocationCreateInfo* alloc_info, VkImage* image,
+                                               VmaAllocation* allocation) noexcept {
+	g_injected_refusal = InjectImageRefusal();
+	if (g_injected_refusal) {
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	return vmaCreateImage(allocator, create, alloc_info, image, allocation, nullptr);
+}
+
+std::atomic<uint64_t> g_idle_releases {0};
+
+// Video memory refused the image: frees images the game has not used for a while and tries video memory again (idea:
+// KytyPS5 PR 2551). At least 128 MB per step, so that a full card does not stop for each new image.
+[[nodiscard]] VkResult CreateImageAfterRelease(const GraphicContext& graphics, const VkImageCreateInfo* create,
+                                               const VmaAllocationCreateInfo* alloc_info, VkImage* image,
+                                               VmaAllocation* allocation) noexcept {
+	constexpr uint64_t MinRelease = 128ull * 1024 * 1024;
+	const uint64_t     bytes      = ImageMemoryBytes(graphics.allocator, create);
+	if (graphics.release_idle_images == nullptr) {
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	const uint64_t freed = graphics.release_idle_images(graphics.release_idle_owner, std::max(bytes, MinRelease));
+	if (freed == 0) {
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	DestroyRecycledImages(graphics.allocator);
+	*image             = VK_NULL_HANDLE;
+	*allocation        = nullptr;
+	const auto result  = vmaCreateImage(graphics.allocator, create, alloc_info, image, allocation, nullptr);
+	const auto count   = g_idle_releases.fetch_add(1, std::memory_order_relaxed) + 1;
+	if ((count & (count - 1)) == 0) { // the 1st, 2nd, 4th, 8th...
+		std::printf("NHL27VRAM: video memory full, freed %.1f MB of unused images for a new one of %.1f MB: %s n=%llu\n",
+		            static_cast<double>(freed) / (1024.0 * 1024.0), static_cast<double>(bytes) / (1024.0 * 1024.0),
+		            vk::to_string(static_cast<vk::Result>(result)).c_str(), static_cast<unsigned long long>(count));
+		std::fflush(stdout);
+	}
+	return result;
+}
+
+// The last try of an image allocation (CreateImage, after the kept images were freed): video memory as before, then again
+// after images the game does not use now were freed; if the driver still refuses, a memory type outside video memory. Sampling from system memory goes over PCIe and is slower, but
 // the game keeps running instead of exiting (a 6 GB card fills up in a match, docs/notes/low-vram-crash-4050.md).
 // Game buffers already end up there through VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE (streamBuffer.cpp). The image stays
 // where it lands. Noinline and noexcept: CreateImage swaps one call for this one and keeps its PGO profile.
-[[gnu::noinline]] VkResult CreateImageOrSpill(VmaAllocator allocator, const VkImageCreateInfo* create,
+[[gnu::noinline]] VkResult CreateImageOrSpill(const GraphicContext& graphics, const VkImageCreateInfo* create,
                                               const VmaAllocationCreateInfo* alloc_info, VkImage* image,
                                               VmaAllocation* allocation) noexcept {
-	const VkResult device_result = vmaCreateImage(allocator, create, alloc_info, image, allocation, nullptr);
+	const VmaAllocator allocator     = graphics.allocator;
+	VkResult           device_result = std::exchange(g_injected_refusal, false)
+	                                       ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+	                                       : vmaCreateImage(allocator, create, alloc_info, image, allocation, nullptr);
+	if (device_result != VK_SUCCESS) {
+		device_result = CreateImageAfterRelease(graphics, create, alloc_info, image, allocation);
+	}
 	if (device_result == VK_SUCCESS) {
 		return VK_SUCCESS;
 	}
@@ -878,15 +939,15 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 	if (native_image == VK_NULL_HANDLE) {
-		auto result = static_cast<vk::Result>(vmaCreateImage(
+		auto result = static_cast<vk::Result>(CreateImageFirstTry(
 		    allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info), &alloc_info,
-		    &native_image, &image.allocation, nullptr));
+		    &native_image, &image.allocation));
 		if (result != vk::Result::eSuccess) {
 			// Memory kept for reuse may be what the new image needs; if video memory still refuses,
 			// the image goes to system memory (CreateImageOrSpill).
 			DestroyRecycledImages(allocator);
 			result = static_cast<vk::Result>(CreateImageOrSpill(
-			    allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info),
+			    *this, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info),
 			    &alloc_info, &native_image, &image.allocation));
 		}
 		if (result != vk::Result::eSuccess) {

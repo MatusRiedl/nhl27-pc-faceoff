@@ -232,6 +232,10 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
       m_readback_tiled_images(Config::ReadbackTiledImagesEnabled()),
       m_readback_stills(ReadbackStillsEnabled()),
       m_readback_tiny(ReadbackTinyEnabled()) {
+	m_graphics.release_idle_owner  = this;
+	m_graphics.release_idle_images = [](void* owner, uint64_t bytes) {
+		return static_cast<TextureCache*>(owner)->ReleaseIdleImages(bytes);
+	};
 	if (m_graphics.CanReportMemoryUsage()) {
 		constexpr int64_t GiB = 1024ll * 1024 * 1024;
 		const auto        budget =
@@ -266,6 +270,7 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 }
 
 TextureCache::~TextureCache() {
+	m_graphics.release_idle_images = nullptr;
 	m_slot_images.ForEach([&](ImageId id, const Image& image) {
 		if (image.registered) {
 			UnregisterImage(id);
@@ -461,13 +466,56 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	// ResolveOverlap candidates are exactly the registered images overlapping the T# range). Images without
 	// guest data are never registered, so no T# lookup can find them.
 	GenCount(FrameBreakdown::g_delta.gen_insert);
+	m_inserting   = &info;
 	const auto id = m_slot_images.insert(m_graphics, m_scheduler, info);
+	m_inserting   = nullptr;
 	if (!info.data.Empty()) {
 		RegisterImage(id);
 		BumpGeneration(info.data.address, info.data.address + info.data.size);
 	}
 
 	return id;
+}
+
+uint64_t TextureCache::ReleaseIdleImages(uint64_t bytes) {
+	if (m_inserting == nullptr || !m_scheduler.Active() || CommandScheduler::InDeferredOperation()) {
+		return 0;
+	}
+	// As the cleaner's shortest age (RunGarbageCollector, about 5 frames): an image the current command buffer or a draw
+	// in preparation uses is never this old.
+	constexpr uint64_t IdleAge = 80;
+	const auto         tick    = m_scheduler.CurrentTick();
+	if (m_gc_tick <= IdleAge || tick == 0) {
+		return 0;
+	}
+	const auto           wanted = m_inserting->data;
+	std::vector<ImageId> released;
+	uint64_t             freed = 0;
+	m_lru_cache.ForEachItemBelow(m_gc_tick - IdleAge, [&](ImageId id) {
+		const auto* image = m_slot_images.try_get(id);
+		// Only what the game's memory still holds: nothing the card wrote, no depth or stencil planes.
+		if (image != nullptr && image->registered && image->backing.image != nullptr && !image->IsGpuModified() &&
+		    !image->info.IsDepth() && !image->depth_id && !image->stencil_associated && image->stencil_ids.empty() &&
+		    image->heap_refs.load(std::memory_order_relaxed) == 0u && !image->binding.is_bound &&
+		    !image->binding.is_target && !image->usage.video_out && image->tick_accessed_last < tick &&
+		    (wanted.Empty() || !image->Overlaps(wanted.address, wanted.size, true))) {
+			released.push_back(id);
+			freed += image->AccountedSize();
+		}
+		return freed >= bytes;
+	});
+	if (released.empty()) {
+		return 0;
+	}
+	// The card may still read them for work already handed over, never for the command buffer in progress.
+	m_scheduler.Wait(tick - 1);
+	for (const auto id: released) {
+		BufferCache::PerfCount(BufferCache::PerfEvent::ImageGcFree);
+		FreeImage(id); // the slot itself is erased later, with the current command buffer
+		m_slot_images[id].ReleaseBacking();
+		Common::DebugCounters::Add(Common::DebugCounters::Counter::TextureEvictions);
+	}
+	return freed;
 }
 
 TextureCache::RegisteredPageCounts::RegisteredPageCounts(): m_leaves(std::make_unique<Table>()) {}
