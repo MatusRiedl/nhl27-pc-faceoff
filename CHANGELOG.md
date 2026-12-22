@@ -19,10 +19,6 @@ Newest first. Download: [the release page](../../releases/latest).
   upscaler and frame generation went off in some scenes, for up to 55 seconds. The emulator did not accept one of the
   game's pictures. We found one cause and fixed it. It did not happen in four 10-minute games after that. Please tell us if
   you still see it.
-- 💾 **Full graphics cards.** When the card has no room left for a new picture, the emulator now frees pictures that the
-  game no longer uses, and only then uses the much slower system memory. We know this case from a player with a 6 GB
-  card; it did not happen in our own tests with less video memory. Idea by Nawid3333 (KytyPS5). `KYTY_FREE_IDLE_IMAGES=0`
-  turns this off.
 - 🧮 **One click for the paging file.** When Windows cannot give NHL 27 enough memory, **Fix it** (Graphics tab, Memory)
   lets Windows manage the paging file. Windows asks for permission, and then you restart the PC. **Put it back** brings
   your old setting back.

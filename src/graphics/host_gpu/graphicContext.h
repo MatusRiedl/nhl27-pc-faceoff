@@ -130,10 +130,6 @@ struct GraphicContext {
 	void               DestroyAllocator();
 	void               LogMemoryBudget() const;
 	void               ReleaseRecycledImages();
-	// Frees at least `bytes` of images the game has not used for a while, for a new image that video memory refused
-	// (TextureCache::ReleaseIdleImages). Returns the bytes freed, 0 when there is nothing to free or it is not safe now.
-	uint64_t (*release_idle_images)(void* owner, uint64_t bytes) = nullptr;
-	void*    release_idle_owner                                  = nullptr;
 	[[nodiscard]] bool CanReportMemoryUsage() const noexcept { return memory_budget_ext_enabled; }
 	[[nodiscard]] uint64_t GetDeviceMemoryUsage() const;
 	[[nodiscard]] uint64_t GetTotalMemoryBudget() const;

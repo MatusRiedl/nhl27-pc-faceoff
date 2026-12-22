@@ -54,9 +54,6 @@ class Image final {
 public:
 	Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageInfo& info);
 	~Image();
-	// Gives the video memory back before the image itself goes (TextureCache::ReleaseIdleImages). The card must be done
-	// with it.
-	void ReleaseBacking();
 	KYTY_CLASS_NO_COPY(Image);
 
 	[[nodiscard]] vk::ImageView FindView(const ImageViewInfo& view_info);

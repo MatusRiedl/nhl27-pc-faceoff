@@ -1057,18 +1057,6 @@ void Image::FlushShadowStorage() {
 	m_shadow->pending.clear();
 }
 
-void Image::ReleaseBacking() {
-	for (const auto& cached: views) {
-		if (cached.view != nullptr) {
-			m_graphics.device.destroyImageView(cached.view, nullptr);
-		}
-	}
-	views.clear();
-	if (backing.image != nullptr) {
-		m_graphics.DeleteImage(backing);
-	}
-}
-
 Image::~Image() {
 	KYTY_PROFILER_FUNCTION();
 	for (const auto& cached: views) {

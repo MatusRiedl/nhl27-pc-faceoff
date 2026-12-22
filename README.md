@@ -26,7 +26,7 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
 - 🆕 **New in v0.70.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, your own
-  DLSS 5 file, a one-click fix for the Windows paging file, a better way out when the graphics card is full, **MFG Unlocker**
+  DLSS 5 file, a one-click fix for the Windows paging file, **MFG Unlocker**
   for frame generation on RTX 20 and 30 (a test), a fix for the black Faceoff window (most of all with RivaTuner or MSI
   Afterburner), **Start the game right away**, two changes for glitches on AMD cards, and likely fixes for a rare crash in
   replays (by Luke-F-Harris) and for broken letters in menus.
@@ -143,7 +143,7 @@ duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superk
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
 hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.70.0),
 wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors in v0.70.0) and Nawid3333 (KytyPS5: the fix
-for AMD's shader compiler and the idea for full graphics cards in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code
+for AMD's shader compiler in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code
 was copied from it.
 
 Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc16/licenses/` in the release zip):
