@@ -26,9 +26,8 @@ Support the development, updates and maintenance: **[Buy me a coffee](https://ko
   KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
   background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
 - 🆕 **New in v0.70.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, your own
-  DLSS 5 file, a fix
-  for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the game right away**, a fix for a
-  rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
+  DLSS 5 file, a fix for the black Faceoff window (most of all with RivaTuner or MSI Afterburner), **Start the game right
+  away**, a fix for a rare crash in replays (by Luke-F-Harris) and a likely fix for broken letters in menus.
 - 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
   in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
   a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).
@@ -149,8 +148,9 @@ card and a recent NVIDIA driver.
 Frame generation uses NVIDIA DLSS Frame Generation (`nvngx_dlssg.dll`, (c) NVIDIA Corporation, NVIDIA RTX SDK
 licence) through the NVIDIA Streamline SDK 2.14.16 (`sl.*.dll`, MIT licence). It needs a GeForce RTX 40 or 50
 series card.
-DLSS 5 uses NVIDIA's DLSS 5 file (`nvngx_dlssnr.dll`, (c) NVIDIA Corporation), which Faceoff downloads when you
-turn DLSS 5 on; it is not in the release zip. The emulator loads it through its own small forwarder
+DLSS 5 needs the file `nvngx_dlssnr.dll` ((c) NVIDIA Corporation). It is not in the release zip: Faceoff downloads it when you
+turn DLSS 5 on, or you choose your own. The one that Faceoff downloads is a community build for all GeForce RTX cards, not
+NVIDIA's original file. The emulator loads it through its own small forwarder
 (`nvngx.dll_dlssnr.dll`, built from `src/dlss5Forwarder/`).
 NVIDIA, GeForce RTX, DLSS, Intel and XeSS are trademarks of their owners; this project is not affiliated with or endorsed by them.
 

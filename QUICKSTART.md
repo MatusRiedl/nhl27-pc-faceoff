@@ -33,7 +33,7 @@ stops it while it loads.
   generation**. About twice as many frames reach the screen; input lag goes up a little. It needs
   Hardware-accelerated GPU scheduling on in Windows (Settings → Display → Graphics). **Generated frames** picks
   2x, 3x or 4x (3x and 4x need an RTX 50 series card).
-- **DLSS 5 (experimental):** on any GeForce RTX card, turn on **DLSS 5**. Faceoff downloads NVIDIA's DLSS 5 file
+- **DLSS 5 (experimental):** on any GeForce RTX card, turn on **DLSS 5**. Faceoff downloads the DLSS 5 file
   (276 MB) the first time; **Choose file…** takes your own `nvngx_dlssnr.dll` instead.
   It costs about 3 ms a frame and about 1.3 GB more RAM.
 - **A card with 8 GB or less:** press **Use recommended settings** on the Graphics tab (1080p, DLSS or FSR Performance,
