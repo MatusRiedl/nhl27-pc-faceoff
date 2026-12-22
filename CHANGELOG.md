@@ -45,7 +45,7 @@ Newest first. Download: [the release page](../../releases/latest).
   see broken letters. `KYTY_IMAGE_EDGE_HASH=0` turns this off.
 - 🧩 **A Mods tab** with two community tools: **Roster Editor** by hilals and **Live Editor** by Friskky1. One click gets
   a tool from its creator's own GitHub page, updates it and starts it. The tools are not part of Faceoff and Puck Peak
-  does not check them. Live Editor does not start in an online game.
+  does not check them.
 - 🖱 **Mouse buttons as keys.** On the Controls tab you can now set left, middle, right, back and forward.
 - ☕ **Support the online servers.** The Multiplayer tab has a new button for tips. They go to the people who run the
   online servers. The button under the tabs is still for Faceoff.
