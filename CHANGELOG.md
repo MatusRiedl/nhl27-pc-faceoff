@@ -19,8 +19,10 @@ Newest first. Download: [the release page](../../releases/latest).
   upscaler and frame generation went off in some scenes, for up to 55 seconds. The emulator did not accept one of the
   game's pictures. We found one cause and fixed it. It did not happen in four 10-minute games after that. Please tell us if
   you still see it.
-- 💾 **8 GB cards: less slowdown when the card is full.** The emulator now frees pictures that the game no longer uses,
-  and only then moves new ones to the much slower system memory. Idea by Nawid3333 (KytyPS5).
+- 💾 **Full graphics cards.** When the card has no room left for a new picture, the emulator now frees pictures that the
+  game no longer uses, and only then uses the much slower system memory. We know this case from a player with a 6 GB
+  card; it did not happen in our own tests with less video memory. Idea by Nawid3333 (KytyPS5). `KYTY_FREE_IDLE_IMAGES=0`
+  turns this off.
 - 🧮 **One click for the paging file.** When Windows cannot give NHL 27 enough memory, **Fix it** (Graphics tab, Memory)
   lets Windows manage the paging file. Windows asks for permission, and then you restart the PC. **Put it back** brings
   your old setting back.
@@ -55,9 +57,9 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🧊 **Stops do not come back after an interrupted start.** When the game was closed while it built its shaders, the next
   start threw the whole list away, and every scene had to build again during play. It now keeps the list and leaves out
   only what it was building at that moment.
-- 🎨 **AMD cards:** two changes for graphics glitches. On RX 5000 and RX 6000 cards, the shaders now use memory steps
-  that AMD's Windows driver handles correctly (by Nawid3333, KytyPS5), and one shader no longer uses a step that the driver
-  can get wrong. We have no AMD card, so we do not know if they change the glowing helmets and the broken trails. Please tell
+- 🎨 **AMD cards:** two changes for graphics glitches. On RX 5000 and RX 6000 cards, the shaders now avoid a memory step
+  that AMD's Windows driver can get wrong (by Nawid3333, KytyPS5), and one shader no longer uses another step of that
+  kind. We have no AMD card, so we do not know if they change the glowing helmets and the broken trails. Please tell
   us. `KYTY_AMD_FENCES=0` turns the first one off.
 - 📤 **Roster Sharing can upload your roster** (by wololo-wololo). The emulator sent only the first 16 KB of a roster. It
   needs an online server that supports it. Tested by the author, not by us.
