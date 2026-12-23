@@ -1,176 +1,214 @@
 <div align="center">
 
+[![Faceoff: NHL 27 on your PC. DLSS 5, frame generation up to 4x, up to 4K, and 60, 120, 144 or unlimited fps. Brought to you by PuckPeak.com](docs/hero.png)](../../releases/latest)
+
 # 🏒 FACEOFF: NHL 27 on PC
 
-### Play **NHL 27** on your Windows PC: menus at 30 fps, play at 60, the game on screen in about 8 seconds.
-*One launcher picks the emulator build, sets it up and starts the game. Brought to you by [Puck Peak](https://www.puckpeak.com).*
+### One free launcher: it sets up the emulator, starts NHL 27 and updates itself.
 
-[**⬇ Download the latest version**](../../releases/latest)
-&nbsp;·&nbsp; [Quick start](QUICKSTART.md) &nbsp;·&nbsp; [What's new](CHANGELOG.md)
+DLSS, XeSS and FSR 2 upscaling · DLSS 5 and frame generation (experimental) · mods · online play (ALPHA)<br>
+*You need your own copy of NHL 27.*
 
+[![Download Faceoff](https://img.shields.io/github/v/release/MatusRiedl/nhl27-pc-faceoff?style=for-the-badge&label=Download&labelColor=1f9d55&color=14532d&logo=github&logoColor=white)](../../releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/MatusRiedl/nhl27-pc-faceoff/total?style=for-the-badge&label=Downloads&labelColor=3b2a7a&color=7C4DFF)](../../releases)
 [![Join the Puck Peak Discord](https://img.shields.io/badge/Discord-Join_Puck_Peak-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://gg.puckpeak.com)
 [![Buy me a coffee](https://img.shields.io/badge/Ko--fi-Buy_me_a_coffee-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/iksperial)
 
-Questions, news and help: **[gg.puckpeak.com](https://gg.puckpeak.com)**<br>
-Support the development, updates and maintenance: **[Buy me a coffee](https://ko-fi.com/iksperial)** ☕
-
-<img src="docs/shot_play.png" width="720" alt="The Faceoff launcher, ready to play NHL 27">
+[Quick start](QUICKSTART.md) &nbsp;·&nbsp; [What's new](CHANGELOG.md) &nbsp;·&nbsp; [Play online](docs/online.md) &nbsp;·&nbsp; [Known issues](#known-issues)
 
 </div>
 
-## ✨ What you get
-
-- 🖥 **A launcher, not a pile of scripts.** Unzip, start `Faceoff.exe`, point it at your NHL 27 folder and press
-  **Play NHL 27**. Faceoff checks the game, the emulator and the shader cache and shows a check mark for each.
-- ⚡ **A tuned emulator.** NHL 27 runs on our build of [duy64/KytyPS5-nhl](https://github.com/duy64/KytyPS5-nhl), a
-  KytyPS5 fork: the game's own frame pacing (30 fps menus, 60 fps play), PGO and AVX2 builds, shaders built in the
-  background, no full-match GPU hang, less memory, and fixes for Be a Pro crashes and broken images.
-- 🆕 **New in v0.70.0:** more frames on small processors (up to 8 threads), a **Mods** tab, mouse buttons as keys, your own
-  DLSS 5 file, a one-click fix for the Windows paging file, **MFG Unlocker**
-  for frame generation on RTX 20 and 30 (a test), a fix for the black Faceoff window (most of all with RivaTuner or MSI
-  Afterburner), **Start the game right away**, two changes for glitches on AMD cards, and likely fixes for a rare crash in
-  replays (by Luke-F-Harris) and for broken letters in menus.
-- 🚀 **Since v0.60.1: a start in about half the time.** From the start of the emulator to the game's first picture
-  in about 8 s, before about 17 s (test PC, 8 cores). Packed game folders (`ampr_zstd-*.pak`) work as they are, and
-  a fix for white sparkles in cutscenes (both by hilals). All changes: [CHANGELOG.md](CHANGELOG.md).
-- 🔀 **Pick your build.** A dropdown on the Play tab lists the newest build and the builds on your PC. Every update
-  selects the new build; older ones stay so you can switch back. Downloads are checked against their SHA-256.
-- 🎛 **Graphics tab.** Resolution (720p to 4K; the game renders a share of it, so lower is faster), windowed or
-  fullscreen, Keep 16:9 or Stretch on an ultrawide or 4:3 screen, the upscaler (the game's own FSR 2, NVIDIA DLSS or
-  Intel XeSS) with quality presets, DLSS frame generation 2x/3x/4x (experimental, RTX 40/50), DLSS 5 (experimental,
-  any RTX card), sharpening, **Frame rate** (60, 120, 144 or Unlimited; menus at 60 if you want), and an Advanced
-  section. **Use recommended settings** picks settings for a card with 8 GB or less. Trophy pop-ups on the Play tab.
-- 📁 **Game folder tools.** Faceoff names the missing or wrong-size files in your game folder before you play.
-  **Set up from archive** unpacks a zip, 7z or rar of your own game folder; **Shrink game files** uses Windows'
-  compression to save disk space, with undo.
-- 🎮 **Controls tab.** Rebind the keyboard, the mouse buttons and the controller: click a box, then press the key or button.
-- 🌐 **Multiplayer tab (ALPHA).** Online play through a community server, as a test. The tab shows who plays now and
-  the live games on a moving rink, also while you play. [How to play online](docs/online.md).
-- 👥 **Friends panel (F3, ALPHA).** In the game: find players, friend requests, chat, and challenges to Online
-  Versus. One friends list with the server's NHL 17 and NHL 20 players. Online play only.
-- 🔄 **Updates itself.** Faceoff checks for a new release at every start and every 30 minutes, then installs it and restarts by itself.
-- 🔒 **Your saves stay put.** Saves, trophies and the shader cache live next to `Faceoff.exe`, shared by every build.
-  Updates never touch them.
-- 🧾 **Crash reports one click away.** After a crash Faceoff shows the play log and jumps to the error. **Make a report**
-  puts the logs and the PC data in one zip for a bug report; Faceoff uploads nothing.
-- 🏒 **The Puck Peak family.** Same look as Blueline (NHL Legacy PC) and Overtime (NHL 19 PC). The buttons at the top
-  open their pages.
+## 🎬 See it in action
 
 <div align="center">
-<img src="docs/shot_graphics.png" width="48%" alt="The Graphics tab: resolution, frame rate, upscaler, and the This PC card"> <img src="docs/shot_controls.png" width="48%" alt="The Controls tab: keyboard and controller rebinding">
-<img src="docs/shot_running.png" width="48%" alt="In game: the Play button shows the time played"> <img src="docs/shot_log.png" width="48%" alt="The play log after a crash, with the session's fps and Jump to error">
+
+[![Play the video: NHL 27 on PC with DLSS 5 and frame generation](https://i.ytimg.com/vi/e2d0sAg7Z9w/maxresdefault.jpg)](https://youtu.be/e2d0sAg7Z9w)
+
+**[▶ Watch on YouTube: NHL 27 on PC with DLSS 5 and frame generation](https://youtu.be/e2d0sAg7Z9w)**
+
 </div>
 
 ## 🚀 Get started
 
-1. Download `Faceoff-v0.70.1.zip` from the [release page](../../releases/latest) and extract it anywhere you can write
-   to (not inside `Program Files`, at least 2 GB free).
-2. Start `Faceoff.exe`. Windows SmartScreen warns because the exe is not signed: choose **More info**, then
-   **Run anyway**.
+1. **Download** the newest `Faceoff-v….zip` from the [release page](../../releases/latest). Extract it to a folder that
+   you can write to (not `Program Files`), with at least 2 GB free.
+2. **Start `Faceoff.exe`.** Windows SmartScreen warns because the exe is not signed: choose **More info**, then **Run anyway**.
 3. **Browse** to your NHL 27 folder, the one that holds `eboot.bin`.
-4. Press the green **Play NHL 27** button. The first start takes longer while the shaders compile, and the first
-   arena load can stutter; that happens once (and again after a graphics driver update).
+4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter.
+   This happens once, and again after a graphics driver update.
 
-**Coming from RC5:** Faceoff offers the update by itself and keeps your saves and shader cache. Take the new
-`Faceoff.exe` out of the release zip once and put it over the old one: RC5's launcher reads 0.10.x and later as older. From v0.10.0 on, everything updates by itself.
+Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKSTART.md).
 
-Step by step, with controls and troubleshooting: [QUICKSTART.md](QUICKSTART.md).
+## ✨ What you get
 
-## What you need
+<table>
+<tr>
+<td width="50%"><img src="docs/shot_graphics.png" alt="The Graphics tab: frame rate, upscaler, frame generation, and the This PC card"></td>
+<td width="50%"><img src="docs/shot_controls.png" alt="The Controls tab with mouse buttons set as keys"></td>
+</tr>
+<tr>
+<td align="center"><b>Graphics:</b> every setting on one page, and a card that checks your PC</td>
+<td align="center"><b>Controls:</b> keyboard, mouse buttons and controller</td>
+</tr>
+<tr>
+<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals and Live Editor by Friskky1"></td>
+<td><img src="docs/shot_rink.png" alt="A sample live game on the moving rink, with the score and the stats"></td>
+</tr>
+<tr>
+<td align="center"><b>Mods:</b> community tools, one click to get and start</td>
+<td align="center"><b>Live rink:</b> watch online games as they happen (sample game)</td>
+</tr>
+</table>
 
-- Windows 10 or 11, 64-bit.
-- A CPU with AVX2 (Intel Haswell / AMD Zen or newer). Without AVX2 the game won't start.
-- 16 GB of RAM at least (tight: close other large apps; tested with an imitation of a 16 GB PC, not on a real one);
-  32 GB recommended. About 8-9 GB of video memory at 1440p. With 8 GB or less, use 1080p (**Graphics tab → Use
-  recommended settings**).
-  Windows also needs room to commit about 28 GB for a match (RAM plus pagefile), so keep the pagefile
-  system-managed and close other large apps. Faceoff's **This PC** card shows whether your PC has that room, and **Fix it**
-  there sets the pagefile for you.
-- The latest Microsoft Visual C++ Redistributable (x64) and a current GPU driver.
-- For frame generation (experimental): a GeForce RTX 40 or 50 series card (3x and 4x: RTX 50) and
-  Hardware-accelerated GPU scheduling on in Windows (Settings → Display → Graphics). RTX 20 and 30: only with **MFG
-  Unlocker**, a community tool that Faceoff downloads from its creator's page when you press its button. Not tested.
-- For DLSS 5 (experimental): any GeForce RTX card. Faceoff downloads the DLSS 5 file (276 MB) the first time, or you
-  choose your own `nvngx_dlssnr.dll` on the Graphics tab.
-- Your own dump of NHL 27: **PPSA34063, tested with 01.003.001**.
+**Picture and speed**
+- 🖥 **720p to 4K**, in a window or fullscreen. Keep 16:9 or stretch to an ultrawide or 4:3 screen.
+- ⏱ **60, 120, 144 or Unlimited fps** in play. Menus and replays can run at 60 too.
+- 🔍 **Three upscalers:** NVIDIA DLSS, Intel XeSS and the game's own FSR 2, with quality presets and sharpening.
+- 🧠 **DLSS 5** (experimental) on any GeForce RTX card. Use the file that Faceoff downloads, or your own.
+- 🎞 **Frame generation 2x, 3x or 4x** (experimental) on RTX 40 and 50.
+- ⚡ **A quick start:** the game's first picture in about 8 seconds on our test PC.
 
-Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. Other GPUs have not been tried here.
+**Easy to use**
+- 🔄 **It updates itself.** Faceoff looks for a new release, installs it and restarts. Your saves stay.
+- ✅ **It checks before you play:** game files, memory, graphics card and shader cache. **Use recommended settings** helps
+  cards with 8 GB or less.
+- ▶ **Start the game right away:** open Faceoff, and NHL 27 starts by itself (off by default).
+- 📁 **Game folder tools:** set up from a zip, 7z or rar of your own game folder, or shrink the game files to save disk space.
+- 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
+
+**Mods and online**
+- 🧩 **Mods tab:** Roster Editor by hilals and Live Editor by Friskky1. Faceoff gets them from their creators' own GitHub
+  pages. Puck Peak does not check them.
+- 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
+- 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
+
+> 🆕 **New in v0.70:** more frames on processors with up to 8 threads, the Mods tab, mouse buttons as keys, your own DLSS 5
+> file, a one-click fix for the Windows paging file, and a fix for the black Faceoff window. All changes: [CHANGELOG.md](CHANGELOG.md).
+
+## 💻 What you need
+
+| Part | What to have |
+|---|---|
+| **Game** | Your own dump of NHL 27: **PPSA34063**, tested with 01.003.001 |
+| **Windows** | 10 or 11, 64-bit, with the latest Microsoft Visual C++ Redistributable (x64) |
+| **Processor** | With AVX2 (Intel Haswell, AMD Zen or newer). Without AVX2 the game does not start |
+| **RAM** | 32 GB recommended, 16 GB at least (tight: close other large apps) |
+| **Graphics card** | A current driver. About 8-9 GB of video memory at 1440p; with 8 GB or less, use 1080p |
+| **Paging file** | Managed by Windows. A match needs about 28 GB of RAM and paging file together. **Fix it** on the Graphics tab sets this for you |
+| **Frame generation** | GeForce RTX 40 or 50 (3x and 4x: RTX 50), with hardware-accelerated GPU scheduling on in Windows |
+| **DLSS 5** | Any GeForce RTX card. The file (276 MB) downloads the first time you turn it on |
+
+Tested on a Ryzen 7 9800X3D, an RTX 5080 and 32 GB of RAM. We have not tried other graphics cards ourselves; 16 GB of RAM
+and 8 GB of video memory were tested with an imitation. For frame generation on RTX 20 and 30, the Graphics tab offers
+**MFG Unlocker**, a community tool. We have no such card, so it is not tested.
 
 ## Known issues
 
+The main ones are short heavy moments in some replays, stutter the first time a scene is shown, and slowdowns on cards with
+8 GB or less.
+
+<details>
+<summary><b>Show all known issues</b></summary>
+
 - **Short heavy moments** at a few points of a match, for example some goal replays: 1-6 s of slower frames.
-- **Cards with 8 GB or less:** the game can slow to 10-20 fps for 2-5 s after a scene change, with single stops of up
-  to about 2 s. **Use recommended settings** helps: in three test matches the stops added up to 12-14 s, against 22 s
-  with the default settings (tested with an imitation of an 8 GB card).
-- **Stutter** when a cutscene cuts to the next one, and when play starts.
-- **Shadows** can look blocky in places.
-- **Rare crashes:** inside the NVIDIA driver while compiling a shader on a fresh cache, while creating a Be a Pro
-  player, and a silent exit right after the window opens.
-- **Starting again right after closing** can fail with `could not reserve 13824 MB for guest direct memory`. Wait a
-  few seconds and try again.
-- **Frame generation** (experimental): input lag goes up a little, the HUD can smear in fast moves, and VSync is
-  off from its first turn-on until you close the game. 3x, 4x and DLSS 5 together with frame generation had little testing.
-- **A broken intro picture** now and then.
-- **Unlimited frame rate:** the frame rate goes up and down with the scene (50-120 fps on the test PC). Use 60 if you
-  want even frames.
-- If your profile shows "Sign in required", press OK. Offline modes work; online play is ALPHA (Multiplayer tab, see
-  [docs/online.md](docs/online.md)).
-- The upstream known bugs (jersey cloth, some skin tones, facial hair, bright pixels, logos) are unchanged.
+- **Stutter** when a cutscene cuts to the next one, when play starts, and when your PC shows a scene for the first time.
+- **Cards with 8 GB or less:** the game can slow to 10-20 fps for 2-5 s after a scene change, with single stops of up to
+  about 2 s. **Use recommended settings** makes this shorter.
+- **AMD cards:** glowing helmets and broken trails were reported on an RX 5700 XT. v0.70.0 has two changes for this, but we
+  have no AMD card to check them. Please tell us what you see.
+- **Frame generation:** input lag goes up a little, the HUD can smear in fast moves, and VSync is off from its first turn-on
+  until you close the game.
+- **Unlimited frame rate:** the frame rate goes up and down with the scene (50-120 fps on the test PC). Use 60 if you want
+  even frames.
+- **Rare crashes:** inside the NVIDIA driver while it compiles a shader on a fresh cache, while creating a Be a Pro player,
+  and a silent exit right after the window opens.
+- **Starting again right after closing** can fail with `could not reserve 13824 MB for guest direct memory`. Wait a few
+  seconds and try again.
+- **"Sign in required"** in your profile: press OK. Offline modes work.
+- **Picture faults:** shadows can look blocky in places. The known faults of the KytyPS5 emulator (jersey cloth, some skin
+  tones, facial hair, bright pixels, logos) are still there.
+
+</details>
 
 Hit a crash? Press **Make a report** in Faceoff's Log window and send the zip on [Discord](https://gg.puckpeak.com).
 
+## 🏒 The Puck Peak family
+
+| Game | App | |
+|---|---|---|
+| **NHL 27 PC** | Faceoff | You are here |
+| **NHL 19 PC** | Overtime | [Open the page](https://github.com/MatusRiedl/nhl19-pc-online-overtime) |
+| **NHL Legacy PC** | Blueline | [Open the page](https://github.com/MatusRiedl/nhl-legacy-pc-online-blueline) |
+
 ## How it works
+
+NHL 27 runs on our build of [duy64/KytyPS5-nhl](https://github.com/duy64/KytyPS5-nhl), a fork of the KytyPS5 emulator, with
+changes for speed, memory, stability and picture faults in this game.
+
+<details>
+<summary><b>What is in the folder</b></summary>
 
 | Part | What it does |
 |---|---|
-| `Faceoff.exe` | The launcher (pywebview): game folder, build picker, settings, auto-update, crash log |
-| `builds/<build>/` | One emulator build each: `kyty_emulator.exe`, its `cfgGlobal.json` and assets |
+| `Faceoff.exe` | The launcher (pywebview): game folder, build picker, settings, mods, updates, crash log |
+| `builds/<build>/` | One emulator build each: `kyty_emulator.exe`, its `cfgGlobal.json` and assets. Old builds stay, so you can switch back |
 | `_SaveData`, `_Trophies`, `_PipelineCache` | Saves, trophies and the shader cache, next to `Faceoff.exe`, shared by every build |
 | `src/` (this repository) | The emulator source: KytyPS5 with the NHL 27 changes |
 | `tools/nhl27/` | The start script and settings shipped in the zip |
 
-The emulator runs with the Faceoff folder as its working folder, so whichever build you pick, it uses the same saves
-and cache. `Play-NHL27.cmd` is a plain fallback that starts the build Faceoff last picked. Don't start
-`kyty_emulator.exe` directly: it would run without the NHL 27 settings.
+The emulator runs with the Faceoff folder as its working folder, so whichever build you pick, it uses the same saves and
+cache. `Play-NHL27.cmd` is a plain fallback that starts the build Faceoff last picked. Don't start `kyty_emulator.exe`
+directly: it would run without the NHL 27 settings. Downloads are checked against their SHA-256.
+
+</details>
 
 ## What this project does not ship
 
-No game files, eboot, firmware, keys or extracted EA assets are in this repository or in the release. You need your
-own legally obtained copy of NHL 27.
+No game files, eboot, firmware, keys or extracted EA assets are in this repository or in the release. You need your own
+legally obtained copy of NHL 27.
 
 ## Credits
 
 duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superkeka, pengui07, pargi and the
 [KytyPS5](https://github.com/KytyPS5/KytyPS5) authors, on top of the original [Kyty](https://github.com/InoriRus/Kyty).
+
 hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.70.0),
 wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors in v0.70.0) and Nawid3333 (KytyPS5: the fix
-for AMD's shader compiler in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code
-was copied from it.
+for AMD's shader compiler in v0.70.0). AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
-Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/rc16/licenses/` in the release zip):
-Intel XeSS SDK 3.0.2 (XeSS Super Resolution, (c) Intel Corporation, `libxess.dll`) and the NVIDIA DLSS SDK 310.9.16
-NGX library, (c) NVIDIA Corporation, linked into the emulator, with its `nvngx_dlss.dll`. DLSS needs a GeForce RTX
-card and a recent NVIDIA driver.
-Frame generation uses NVIDIA DLSS Frame Generation (`nvngx_dlssg.dll`, (c) NVIDIA Corporation, NVIDIA RTX SDK
-licence) through the NVIDIA Streamline SDK 2.14.16 (`sl.*.dll`, MIT licence). It needs a GeForce RTX 40 or 50
-series card. MFG Unlocker for RTX 20 and 30 is by dashdogy (MIT licence) and is not in the release zip.
-DLSS 5 needs the file `nvngx_dlssnr.dll` ((c) NVIDIA Corporation). It is not in the release zip: Faceoff downloads it when you
-turn DLSS 5 on, or you choose your own. The one that Faceoff downloads is a community build for all GeForce RTX cards, not
-NVIDIA's original file. The emulator loads it through its own small forwarder
-(`nvngx.dll_dlssnr.dll`, built from `src/dlss5Forwarder/`).
-NVIDIA, GeForce RTX, DLSS, Intel and XeSS are trademarks of their owners; this project is not affiliated with or endorsed by them.
+<details>
+<summary><b>NVIDIA and Intel SDKs, DLSS 5 and trademarks</b></summary>
 
-The changes, measurements and notes were made with an AI coding assistant (Claude) driving the builds, test runs and
-log analysis; play testing is by hand. Each release's details are in [CHANGELOG.md](CHANGELOG.md).
+Upscaling SDKs (binaries only, under their own licences; the texts are in `builds/<build>/licenses/` in the release zip):
+Intel XeSS SDK 3.0.2 (XeSS Super Resolution, (c) Intel Corporation, `libxess.dll`) and the NVIDIA DLSS SDK 310.9.16 NGX
+library, (c) NVIDIA Corporation, linked into the emulator, with its `nvngx_dlss.dll`. DLSS needs a GeForce RTX card and a
+recent NVIDIA driver.
+
+Frame generation uses NVIDIA DLSS Frame Generation (`nvngx_dlssg.dll`, (c) NVIDIA Corporation, NVIDIA RTX SDK licence)
+through the NVIDIA Streamline SDK 2.14.16 (`sl.*.dll`, MIT licence). It needs a GeForce RTX 40 or 50 series card. MFG
+Unlocker for RTX 20 and 30 is by dashdogy (MIT licence) and is not in the release zip.
+
+DLSS 5 needs the file `nvngx_dlssnr.dll` ((c) NVIDIA Corporation). It is not in the release zip: Faceoff downloads it when
+you turn DLSS 5 on, or you choose your own. The one that Faceoff downloads is a community build for all GeForce RTX cards,
+not NVIDIA's original file. The emulator loads it through its own small forwarder (`nvngx.dll_dlssnr.dll`, built from
+`src/dlss5Forwarder/`).
+
+NVIDIA, GeForce RTX, DLSS, Intel and XeSS are trademarks of their owners; this project is not affiliated with or endorsed
+by them.
+
+</details>
+
+The changes, measurements and notes were made with an AI coding assistant (Claude) driving the builds, test runs and log
+analysis; play testing is by hand. Each release's details are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Disclaimer
 
-Faceoff is an unofficial fan project by [Puck Peak](https://www.puckpeak.com). It is not affiliated with, endorsed by
-or sponsored by Electronic Arts, EA SPORTS, Sony Interactive Entertainment, the NHL or the NHLPA. All trademarks
-belong to their owners. Faceoff is free and nothing is sold; donations are voluntary and unlock nothing.
+Faceoff is an unofficial fan project by [Puck Peak](https://www.puckpeak.com). It is not affiliated with, endorsed by or
+sponsored by Electronic Arts, EA SPORTS, Sony Interactive Entertainment, the NHL or the NHLPA. All trademarks belong to
+their owners. Faceoff is free and nothing is sold; donations are voluntary and unlock nothing.
 
 ## License
 
-The emulator is [GPL-2.0](LICENSE); bundled libraries' licences are in `licenses/` in the release zip. The source of
-each release is tagged in this repository (the release page's "Source code" downloads); releases up to v0.10.1 also
-attach it as `*-src.zip`.
+The emulator is [GPL-2.0](LICENSE); bundled libraries' licences are in `licenses/` in the release zip. The source of each
+release is tagged in this repository (the release page's "Source code" downloads); releases up to v0.10.1 also attach it as
+`*-src.zip`.
