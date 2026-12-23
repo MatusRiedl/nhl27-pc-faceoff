@@ -1,6 +1,6 @@
 <div align="center">
 
-[![Faceoff: NHL 27 on your PC. DLSS 5, frame generation up to 4x, up to 4K, and 60, 120, 144 or unlimited fps. Brought to you by PuckPeak.com](docs/hero.png)](../../releases/latest)
+[![Faceoff: NHL 27 on your PC. DLSS 5, frame generation up to 4x (RTX 50), up to 4K, and an fps limit of 60, 120, 144 or off. Brought to you by PuckPeak.com](docs/hero.png)](../../releases/latest)
 
 # 🏒 FACEOFF: NHL 27 on PC
 
@@ -62,10 +62,11 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 
 **Picture and speed**
 - 🖥 **720p to 4K**, in a window or fullscreen. Keep 16:9 or stretch to an ultrawide or 4:3 screen.
-- ⏱ **60, 120, 144 or Unlimited fps** in play. Menus and replays can run at 60 too.
+- ⏱ **Frame rate limit:** 60, 120, 144 or Unlimited in play. The real frame rate depends on your PC. Menus and replays can
+  run at 60 too.
 - 🔍 **Three upscalers:** NVIDIA DLSS, Intel XeSS and the game's own FSR 2, with quality presets and sharpening.
 - 🧠 **DLSS 5** (experimental) on any GeForce RTX card. Use the file that Faceoff downloads, or your own.
-- 🎞 **Frame generation 2x, 3x or 4x** (experimental) on RTX 40 and 50.
+- 🎞 **Frame generation** (experimental): 2x on RTX 40, up to 4x on RTX 50.
 - ⚡ **A quick start:** the game's first picture in about 8 seconds on our test PC.
 
 **Easy to use**
@@ -117,7 +118,7 @@ The main ones are short heavy moments in some replays, stutter the first time a 
 - **AMD cards:** glowing helmets and broken trails were reported on an RX 5700 XT. v0.70.0 has two changes for this, but we
   have no AMD card to check them. Please tell us what you see.
 - **Frame generation:** input lag goes up a little, the HUD can smear in fast moves, and VSync is off from its first turn-on
-  until you close the game.
+  until you close the game. 3x, 4x and DLSS 5 together with frame generation had little testing.
 - **Unlimited frame rate:** the frame rate goes up and down with the scene (50-120 fps on the test PC). Use 60 if you want
   even frames.
 - **Rare crashes:** inside the NVIDIA driver while it compiles a shader on a fresh cache, while creating a Be a Pro player,
