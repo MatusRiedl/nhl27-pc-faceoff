@@ -2,6 +2,14 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.70.1
+
+- 📋 **The lists on the Play tab open again.** With RivaTuner Statistics Server (MSI Afterburner) running, v0.70.0 opened
+  the **Emulator build** list and the **game language** list without showing them. A click could then pick an old build or
+  another language by accident. Faceoff now draws both lists inside its own window. The update selects the newest build
+  again. Please check the game language once.
+- The emulator is the same as in v0.70.0.
+
 ## v0.70.0
 
 - 🖥 **A fix for the black Faceoff window.** On some PCs the Faceoff window stayed black and closed again and again. In
