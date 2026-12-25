@@ -8,6 +8,7 @@
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
+#include "graphics/host_gpu/renderer/depthMerge.h"
 #include "graphics/host_gpu/regionDefinitions.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
@@ -236,6 +237,8 @@ public:
 
 	void SetDebugInfo(uint32_t op, uint64_t submit_id, uint32_t arg0 = 0, uint32_t arg1 = 0,
 	                  uint32_t arg2 = 0, uint32_t arg3 = 0, uint64_t arg4 = 0);
+	bool CanContinueDepth(const RenderState& state) const;
+	mutable DepthMerge::Gate depth_gate;
 	void BeginRendering(const RenderState& state) const;
 	void EndRendering() const;
 	[[nodiscard]] bool IsRendering() const { return m_rendering; }
@@ -495,7 +498,8 @@ private:
 	[[nodiscard]] RenderState AcquireRenderTargets(CommandBuffer& buffer, RenderColorInfo* colors,
 	                                               uint32_t color_count, RenderDepthInfo& depth,
 	                                               vk::ImageAspectFlags& feedback_aspects,
-	                                               std::span<PreparedBindings* const> stages = {});
+	                                               std::span<PreparedBindings* const> stages = {},
+	                                               DepthMerge::Key* candidate = nullptr);
 	[[nodiscard]] bool        ConsumeMetadataColorOperation(CommandBuffer& buffer,
 	                                                        uint32_t render_target_slice_offset);
 	[[nodiscard]] bool        ResolveColorTargets(CommandBuffer& buffer,

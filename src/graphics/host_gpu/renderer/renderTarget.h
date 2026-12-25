@@ -19,6 +19,8 @@ struct RenderAttachment {
 	bool                    depth_clear   = false;
 	bool                    has_stencil   = false;
 	bool                    stencil_clear = false;
+	// Part of pass identity. Never inherit a STORE pass for sampled read-only depth.
+	bool                    no_depth_stencil_store = false;
 
 	bool operator==(const RenderAttachment&) const = default;
 };

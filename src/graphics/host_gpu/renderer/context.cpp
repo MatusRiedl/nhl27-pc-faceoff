@@ -89,8 +89,15 @@ static bool SameRenderState(const RenderState& a, const RenderState& b) {
 	return true;
 }
 
+bool CommandBuffer::CanContinueDepth(const RenderState& state) const {
+	return m_rendering && SameRenderState(m_render_state, state);
+}
+
 void CommandBuffer::BeginRendering(const RenderState& state) const {
-	if (m_rendering && SameRenderState(m_render_state, state)) {
+	if (CanContinueDepth(state)) {
+		if (depth_gate.last && depth_gate.Continue()) {
+			DepthMerge::Report(true, state);
+		}
 		return;
 	}
 	EXIT_IF(state.width == 0 || state.height == 0 || state.num_layers == 0 ||
@@ -116,7 +123,7 @@ void CommandBuffer::BeginRendering(const RenderState& state) const {
 	depth.imageLayout = depth_stencil.image_layout;
 	depth.loadOp =
 	    depth_stencil.depth_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
-	depth.storeOp                       = vk::AttachmentStoreOp::eStore;
+	depth.storeOp                       = DepthMerge::StoreOp(depth_stencil);
 	depth.clearValue.depthStencil.depth = std::bit_cast<float>(depth_stencil.clear_value[0]);
 
 	vk::RenderingAttachmentInfo stencil {};
@@ -124,7 +131,7 @@ void CommandBuffer::BeginRendering(const RenderState& state) const {
 	stencil.imageLayout = depth_stencil.image_layout;
 	stencil.loadOp =
 	    depth_stencil.stencil_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
-	stencil.storeOp                         = vk::AttachmentStoreOp::eStore;
+	stencil.storeOp                         = depth.storeOp;
 	stencil.clearValue.depthStencil.stencil = depth_stencil.clear_value[1];
 
 	vk::RenderingInfo rendering {};
@@ -151,6 +158,17 @@ void CommandBuffer::EndRendering() const {
 	}
 	FrameBreakdown::GpuBusyScope busy_scope(FrameBreakdown::GB_RENDER_PASS);
 	Handle().endRendering();
+	if (depth_gate.pending) {
+		const auto barrier = depth_gate.End();
+		DepthMerge::Report(false, m_render_state);
+		vk::DependencyInfo dependency{};
+		dependency.imageMemoryBarrierCount = 1;
+		dependency.pImageMemoryBarriers = &barrier;
+		Handle().pipelineBarrier2(dependency);
+	} else if (depth_gate.last) {
+		depth_gate.last = {};
+	}
+
 	if (FrameDump::Active()) {
 		FrameDump::OnEndRendering(*this, m_render_state);
 	}

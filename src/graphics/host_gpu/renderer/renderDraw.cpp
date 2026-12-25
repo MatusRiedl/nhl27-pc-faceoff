@@ -1128,7 +1128,8 @@ private:
 RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderColorInfo* colors,
                                                  uint32_t color_count, RenderDepthInfo& depth,
                                                  vk::ImageAspectFlags& feedback_aspects,
-                                                 std::span<PreparedBindings* const> stages) {
+                                                 std::span<PreparedBindings* const> stages,
+                                                 DepthMerge::Key* candidate) {
 	EXIT_IF(colors == nullptr || color_count > RENDER_COLOR_ATTACHMENTS_MAX);
 	feedback_aspects = {};
 	auto&       cache = m_context.GetTextureCache();
@@ -1330,16 +1331,20 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			             ? vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT
 			             : vk::ImageLayout::eGeneral;
 		}
-		// The attachment store writes even when guest depth/stencil tests do not.
+		// Keep the conservative tracker mask even when a read-only pass omits the store.
 		const auto access = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
 		                    vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
 		image.binding.attachment_layout = layout;
 		image.binding.attachment_access = access;
 		const auto& view                = depth.desc.view_info;
-		image.Transit(layout, access,
-		              ImageSubresourceRange {view.base_level, view.level_count, view.base_layer,
-		                                     view.layer_count},
-		              buffer.Handle());
+		auto prepare_depth = [&](vk::AccessFlags2 mask) {
+			image.Transit(layout, mask,
+			              ImageSubresourceRange {view.base_level, view.level_count, view.base_layer,
+			                                     view.layer_count}, buffer.Handle());
+		};
+		if (!candidate) {
+			prepare_depth(access);
+		}
 		const auto depth_extent =
 		    ClampToBacking(image, view.base_level,
 		                   {depth.desc.info.extent.width, depth.desc.info.extent.height},
@@ -1361,6 +1366,72 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 		attachment.has_stencil    = static_cast<bool>(aspects & vk::ImageAspectFlagBits::eStencil);
 		attachment.stencil_clear =
 		    static_cast<bool>(depth.load_clear_aspects & vk::ImageAspectFlagBits::eStencil);
+		if (candidate) {
+			// Compute the same final read mask as CommitBindings, but only for the
+			// measured whole-image, read-only case. No descriptor is rewritten.
+			auto eligible = [&]() {
+				if (!DepthMerge::Shape(state) || feedback_aspects || draw_writes ||
+				    depth.depth_clear_enable || depth.stencil_clear_enable ||
+				    (memo && depth_cleared()) || !image.info.IsDepth() ||
+				    !image.registered || image.info.data.Empty() || image.info.IsVolume() || !image.binding.is_target ||
+				    image.binding.shader_write || image.binding.needs_rebind ||
+				    !DepthMerge::Whole(view.base_level, view.level_count, view.base_layer, view.layer_count,
+				                       image.info.HostLevels(), image.info.resources.layers))
+					return false;
+				const auto &color = cache.GetImage(colors[0].image_id);
+				const auto planes = [](const ImageInfo& info) {
+					return DepthMerge::Planes{info.data, info.stencil, info.metadata.range};
+				};
+				const auto z = planes(image.info), c = planes(color.info);
+				if (!color.registered || color.info.data.Empty() || color.binding.shader_write ||
+				    color.binding.needs_rebind || !z.Valid() || !c.Valid() || !z.Separate(c))
+					return false;
+				bool sampled = false;
+				auto valid = [&](const TextureBinding &binding) {
+					if (binding.desc.type != TextureCache::BindingType::Texture || !binding.image_id ||
+					    binding.image_id == colors[0].image_id)
+						return false;
+					if (binding.image_id == depth.image_id) {
+						const auto &v = binding.desc.view_info;
+						const auto native = std::ranges::find(image.views, binding.image_view, &CachedImageView::view);
+						if (native == image.views.end() || !native->info.aspect ||
+						    (native->info.aspect & ~DepthReadableAspects(layout))) return false;
+						sampled = true;
+						return DepthMerge::Whole(v.base_level, v.level_count, v.base_layer, v.layer_count,
+						                         image.info.HostLevels(), image.info.resources.layers);
+					}
+					const auto &other = cache.GetImage(binding.image_id);
+					if (other.backing.image == image.backing.image || other.backing.image == color.backing.image ||
+					    other.binding.shader_write || other.binding.needs_rebind) return false;
+					const auto sample = planes(other.info);
+					return sample.data.ValidOrEmpty() && z.Separate(sample) && c.Separate(sample);
+				};
+				for (const auto *stage : stages) {
+					for (const auto& source : stage->buffer_sources) {
+						const GuestRange range{source.address, source.size};
+						if (!z.Disjoint(range) || !c.Disjoint(range)) return false;
+					}
+					if (stage->gds.buffer || HasShaderBufferWrites(*stage->runtime) ||
+					    !std::ranges::all_of(stage->images, valid) ||
+					    !std::ranges::all_of(stage->table_images, valid))
+						return false;
+				}
+				if (!sampled)
+					return false;
+				*candidate = {color.backing.image, image.backing.image, color.image_generation,
+				              image.image_generation};
+				return true;
+			};
+			const auto &tracked = image.backing.state;
+			const bool ready = eligible();
+			// Select NONE from the first draw, before comparing to the open pass.
+			attachment.no_depth_stencil_store = ready;
+			const bool join =
+			    ready && buffer.depth_gate.Arm(*candidate, buffer.CanContinueDepth(state),
+			                                  tracked.layout, tracked.access_mask, tracked.pl_stage,
+			                                  !image.backing.subresource_states.empty());
+			prepare_depth(join ? DepthMerge::combined : access);
+		}
 	}
 	if (color_count == 0 && !depth.image_id) {
 		const auto& limits = buffer.GetGraphics().GetPhysicalDeviceProperties().limits;
@@ -2213,9 +2284,18 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	vk::ImageAspectFlags feedback_aspects;
 	FrameBreakdown::Timer targets_timer(FrameBreakdown::g_pl.targets_ns, FrameBreakdown::Verbose());
 	FrameBreakdown::Timer attach_timer(FrameBreakdown::g_counters.dp_prof_attach_ns);
+	DepthMerge::Key depth_key {};
+	const bool consider_depth =
+	    DepthMerge::Enabled() && state.ps_active && state.ps_input_info.stage &&
+	    vertex_stages.size() == 1 && state.vertex_info[0].stage && !mesh_active &&
+	    state.depth->image_id && state.color_count == 1 && state.colors[0].target_slot == 0 &&
+	    state.colors[0].desc.info.pixel_format == vk::Format::eB10G11R11UfloatPack32 &&
+	    DepthMerge::Pair(state.vertex_info[0].stage.program->shader_hash,
+	                     state.ps_input_info.stage.program->shader_hash) &&
+	    !FrameDump::Active();
 	const auto rendering =
-	    AcquireRenderTargets(buffer, state.colors, state.color_count, *state.depth,
-	                         feedback_aspects, stages);
+	    AcquireRenderTargets(buffer, state.colors, state.color_count, *state.depth, feedback_aspects,
+	                         stages, consider_depth ? &depth_key : nullptr);
 	attach_timer.Stop();
 	attachments_section.Stop();
 	BufferCache::PerfTimerScope commit_section(BufferCache::PerfTimer::DrawCommit);
@@ -2416,6 +2496,9 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			std::fflush(stdout);
 		}
 	} else {
+		if (depth_key && !shader_write_stages) {
+			buffer.depth_gate.last = depth_key;
+		}
 		const auto crumb =
 		    BreadcrumbBegin(m_context.GetGraphics(), vk_buffer, mesh_active ? "draw-mesh" : "draw",
 		                    crumb_vs, crumb_ps, crumb_info, crumb_aux);
