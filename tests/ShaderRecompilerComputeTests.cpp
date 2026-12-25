@@ -9859,6 +9859,54 @@ public:
       texture_cache.UnmapMemory(reused_stencil_color.info.data.address,
                                 reused_stencil_color.info.data.size);
 
+      // Up to 128x128, D32 and S8 planes both fill one 64 KiB block, so a depth
+      // image with a stencil plane of its own can match another depth's stencil
+      // range and be adopted as its plane.
+      {
+        auto inner_depth = reused_stencil_depth;
+        inner_depth.info.data.address = base + 0x2200000;
+        inner_depth.info.stencil = {base + 0x2210000, 0x10000};
+        const auto inner_depth_id = texture_cache.FindImage(inner_depth);
+        TextureCacheTestAccess::AssociateStencil(texture_cache, inner_depth_id,
+                                                 inner_depth.info.stencil);
+        const auto inner_plane = texture_cache.FindImageFromRange(
+            inner_depth.info.stencil.address, inner_depth.info.stencil.size,
+            false);
+        auto outer_depth = inner_depth;
+        outer_depth.info.data.address = base + 0x2220000;
+        outer_depth.info.stencil = inner_depth.info.data;
+        const auto outer_depth_id = texture_cache.FindImage(outer_depth);
+        TextureCacheTestAccess::AssociateStencil(texture_cache, outer_depth_id,
+                                                 outer_depth.info.stencil);
+        Require(name, "depth image adopted as a stencil plane",
+                inner_plane &&
+                    texture_cache.GetImage(inner_plane).depth_id ==
+                        inner_depth_id &&
+                    texture_cache.GetImage(inner_depth_id).depth_id ==
+                        outer_depth_id,
+                "the nested stencil association was not set up");
+        texture_cache.UnmapMemory(outer_depth.info.data.address,
+                                  outer_depth.info.data.size);
+        const bool inner_plane_retired =
+            !TextureCacheTestAccess::Contains(texture_cache, inner_plane);
+        // Run the deferred erases: the old owner's slot is free from here on.
+        scheduler.Finish();
+        auto next_depth = outer_depth;
+        next_depth.info.stencil = inner_depth.info.stencil;
+        const auto next_depth_id = texture_cache.FindImage(next_depth);
+        TextureCacheTestAccess::AssociateStencil(texture_cache, next_depth_id,
+                                                 next_depth.info.stencil);
+        const auto next_plane = texture_cache.FindImageFromRange(
+            next_depth.info.stencil.address, next_depth.info.stencil.size,
+            false);
+        Require(name, "adopted depth image retires its own stencil plane",
+                inner_plane_retired && next_plane && next_plane != inner_plane &&
+                    texture_cache.GetImage(next_plane).depth_id == next_depth_id,
+                "a stencil plane outlived the depth image it belonged to");
+        texture_cache.UnmapMemory(next_depth.info.data.address,
+                                  next_depth.info.data.size);
+      }
+
       constexpr uint64_t exact_image_offset = 0x334100;
       constexpr uint64_t dirty_sibling_offset = 0x334200;
       constexpr uint32_t dirty_sibling_value = 0xc001d00du;

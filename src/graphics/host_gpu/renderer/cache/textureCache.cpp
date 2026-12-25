@@ -619,7 +619,11 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	if (image->depth_id) {
 		std::erase(m_slot_images[image->depth_id].stencil_ids, id);
-	} else if (image->stencil_associated) {
+	}
+	// Not an else: up to 128x128 a D32 and an S8 plane fill the same 64 KiB block, so a depth image with a
+	// stencil plane of its own can be another depth's plane (AssociateStencil). Its plane kept the deleted
+	// image as its owner, and the next depth to use that stencil memory stopped the emulator.
+	if (image->stencil_associated) {
 		// Detach first: deleting each association also unlinks it from its depth owner.
 		for (const auto association: std::exchange(image->stencil_ids, {})) {
 			FreeImage(association);
