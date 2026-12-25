@@ -1,3 +1,4 @@
+#include "graphics/host_gpu/renderer/depthMerge.h"
 #include "common/inlineFunction.h"
 #include "common/spscQueue.h"
 #include "graphics/host_gpu/renderer/commandRecorder.h"
@@ -546,7 +547,129 @@ void TestProgramStore() {
 	std::filesystem::remove_all(dir, error);
 }
 
+static void TestDepthMerge() {
+	using namespace Libs::Graphics;
+	using namespace DepthMerge;
+	static_assert(Pair(0x91ccc22f882c4ab5ULL, 0x9eaaf80c6d8ef848ULL));
+	static_assert(!Pair(0x91ccc22f882c4ab5ULL, 0x136eed67e0cb25f8ULL));
+	Check(Whole(0, 1, 0, 1, 1, 1) && !Whole(1, 1, 0, 1, 2, 1) && !Whole(0, 1, 0, 1, 1, 2),
+	      "whole depth range");
+	RenderState s {};
+	s.width = 2560;
+	s.height = 1440;
+	s.num_color_attachments = 1;
+	auto &c = s.color_attachments[0];
+	c.image_view = (VkImageView)(uintptr_t)1;
+	c.image_layout = vk::ImageLayout::eColorAttachmentOptimal;
+	auto &d = s.depth_stencil_attachment;
+	d.image_view = (VkImageView)(uintptr_t)2;
+	d.image_layout = readOnly;
+	d.has_stencil = d.has_depth = true;
+	Check(Shape(s), "read-only candidate");
+	const auto ordinary = d;
+	Check(StoreOp(d) == vk::AttachmentStoreOp::eStore, "default store");
+	d.no_depth_stencil_store = true;
+	Check(d != ordinary && StoreOp(d) == vk::AttachmentStoreOp::eNone, "distinct no-store pass");
+	d.depth_clear = true;
+	Check(StoreOp(d) == vk::AttachmentStoreOp::eStore, "keep depth clear");
+	d.depth_clear = false;
+	d.stencil_clear = true;
+	Check(StoreOp(d) == vk::AttachmentStoreOp::eStore, "keep stencil clear");
+	d.stencil_clear = false;
+	d.image_layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+	Check(StoreOp(d) == vk::AttachmentStoreOp::eStore, "keep writable attachment");
+	d = ordinary;
+	static_assert(!SupportedExtent(2560,1080) && !SupportedExtent(1920,1440));
+	static_assert(!SupportedExtent(3840,2160) && !SupportedExtent(1280,720));
+	static_assert(!SupportedExtent(1920,1088) && !SupportedExtent(1919,1080));
+	s.width=1920; s.height=1080;
+	Check(Shape(s), "1080p");
+	const auto color_view = c.image_view;
+	c.image_view = d.image_view;
+	Check(!Shape(s), "attachment view alias");
+	c.image_view = nullptr;
+	Check(!Shape(s), "missing color view");
+	c.image_view = color_view;
+	Check(!Whole(0, 1, 0, 2, 1, 1), "layer count mismatch");
+	s.num_layers=2;
+	Check(!Shape(s), "array target");
+	s.num_layers=1; s.num_color_attachments=2;
+	Check(!Shape(s), "multiple targets");
+	s.num_color_attachments=1; d.has_stencil=false;
+	Check(!Shape(s), "depth alone");
+	d.has_stencil=true; d.has_depth=false;
+	Check(!Shape(s), "stencil alone");
+	d.has_depth=true; c.image_layout=vk::ImageLayout::eGeneral;
+	Check(!Shape(s), "color feedback");
+	c.image_layout=vk::ImageLayout::eColorAttachmentOptimal;
+	Check(!Whole(0,1,1,1,1,1) && !Whole(0,1,0,1,2,1) && !Whole(0,0,0,0,0,0), "partial ranges");
+	const Planes z{{0x10000,4096},{0x20000,512},{0x30000,64}};
+	Check(z.Valid() && z.Disjoint({0x11000,16}) && z.Disjoint({}), "adjacent and absent ranges");
+	Check(!z.Disjoint({0xffff,2}) && !z.Disjoint({0x201ff,32}) && !z.Disjoint({0x30001,1}),
+	      "depth, stencil and HTile aliases");
+	Check(!z.Disjoint({UINT64_MAX,2}) && !z.Disjoint({0x20000,0}), "malformed range");
+	Check(!z.Separate({{0x40000,16},{0x30000,16},{}}) &&
+	      !z.Separate({{0x40000,16},{},{0x10000,8}}), "cross-plane aliases");
+	d.stencil_clear = true;
+	Check(!Shape(s), "stencil clear");
+	d.stencil_clear = false;
+	d.depth_clear = true;
+	Check(!Shape(s), "depth clear");
+	d.depth_clear = false;
+	c.is_clear = true;
+	Check(!Shape(s), "color clear");
+	c.is_clear = false;
+	d.image_layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+	Check(!Shape(s), "writable layout");
+	Gate g {};
+	Key k {(VkImage)(uintptr_t)3, (VkImage)(uintptr_t)4, 7, 9};
+	auto arm = [&] { return g.Arm(k, true, readOnly, combined, stages, false); };
+	Check(!arm(), "first draw cannot join");
+	g.last=k; g.last.depth=k.color;
+	Check(!g.Arm(g.last,true,readOnly,combined,stages,false), "aliased handles");
+	g.last=k; g.last.colorGen=0;
+	Check(!g.Arm(g.last,true,readOnly,combined,stages,false), "untracked generation");
+	g.last = k;
+	Check(!g.Arm(k, false, readOnly, combined, stages, false), "closed or changed pass");
+	Check(!g.Arm(k, true, readOnly, combined, stages, true), "split mip state");
+	Check(!g.Arm(k, true, readOnly, combined, vk::PipelineStageFlagBits2::eTransfer, false),
+	      "stage changed");
+	Check(!g.Arm(k, true, readOnly, vk::AccessFlagBits2::eShaderRead, stages, false),
+	      "mask changed");
+	Check(!g.Arm(k, true, vk::ImageLayout::eGeneral, combined, stages, false), "layout changed");
+	++g.last.depthGen;
+	Check(!arm(), "recycled depth");
+	g.last = k;
+	++g.last.colorGen;
+	Check(!arm(), "recycled color");
+	g.last = k;
+	g.last.depth = k.color;
+	Check(!arm(), "different backing");
+	g.last = k;
+	for (int i = 0; i < 20; i++) {
+		Check(arm() && !arm() && g.Continue() && !g.pending && !g.last, "consume once");
+		g.last = k;
+	}
+	Check(!g.End().image && !arm(), "no extra barrier after successful chain");
+	g.last = k;
+	Check(arm(), "arm before interruption");
+	Check(!g.Arm(k, true, readOnly, combined, stages, false), "cannot replace pending dependency");
+	auto b = g.End();
+	Check(b.image == k.depth && b.oldLayout == readOnly && b.newLayout == readOnly &&
+	          b.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED && b.dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED &&
+	          !b.subresourceRange.baseMipLevel && !b.subresourceRange.baseArrayLayer &&
+	          b.srcAccessMask == combined && b.dstAccessMask == combined &&
+	          b.srcStageMask == stages && b.dstStageMask == stages &&
+	          b.subresourceRange.aspectMask ==
+	              (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil) &&
+	          b.subresourceRange.levelCount == VK_REMAINING_MIP_LEVELS &&
+	          b.subresourceRange.layerCount == VK_REMAINING_ARRAY_LAYERS,
+	      "restore dependency on interrupted preparation");
+	Check(!g.End().image && !g.Continue() && !arm(), "no duplicate dependency or stale token");
+}
+
 int main() {
+	TestDepthMerge();
 	TestProgramStore();
 	TestCommandStreamOrder();
 	TestCommandStreamArraysStayInChunk();

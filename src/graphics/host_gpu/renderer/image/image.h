@@ -188,6 +188,10 @@ public:
 
 	static inline std::atomic<uint64_t> heap_epoch {0};
 
+	// Vulkan image handles may be reused after cache eviction.
+	static inline std::atomic<uint64_t> next_image_generation {1};
+	const uint64_t image_generation = next_image_generation.fetch_add(1, std::memory_order_relaxed);
+
 	ImageInfo        info;
 	VulkanImage      backing;
 	std::vector<CachedImageView> views;
