@@ -619,7 +619,10 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	if (image->depth_id) {
 		std::erase(m_slot_images[image->depth_id].stencil_ids, id);
-	} else if (image->stencil_associated) {
+	}
+	// Not an else: a plane that owns planes itself must not leave them behind with a deleted owner, which
+	// stops the emulator at their next use. AssociateStencil no longer makes such an image.
+	if (image->stencil_associated) {
 		// Detach first: deleting each association also unlinks it from its depth owner.
 		for (const auto association: std::exchange(image->stencil_ids, {})) {
 			FreeImage(association);
@@ -2252,8 +2255,12 @@ ImageId TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 	if (!association) {
 		for (const auto id: FindImagesInRegion(stencil.address, stencil.size, false)) {
 			const auto owner = m_slot_images.try_get(id);
+			// Never a depth image that is no plane yet: up to 128x128 a D32 and an S8 plane fill the same 64 KiB
+			// block, so a depth target of the game can match here. As a plane it could not be drawn to again
+			// (FindDepthTarget stops on it), and its own stencil planes lost their owner.
 			if (owner != nullptr && owner->info.data == stencil &&
-			    owner->info.extent == depth.info.extent) {
+			    owner->info.extent == depth.info.extent &&
+			    !(owner->info.IsDepth() && !owner->depth_id)) {
 				association = id;
 			}
 		}
