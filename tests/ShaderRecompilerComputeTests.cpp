@@ -488,6 +488,16 @@ struct TextureCacheTestAccess {
     (void)cache.AssociateStencil(depth, stencil);
   }
 
+  // Makes an image a depth image's stencil plane without AssociateStencil's
+  // choice of the image.
+  static void ForceStencilPlane(TextureCache &cache, ImageId depth,
+                                ImageId plane) {
+    std::lock_guard lock(cache.m_lock);
+    cache.m_slot_images[plane].depth_id = depth;
+    cache.m_slot_images[depth].stencil_ids.push_back(plane);
+    cache.m_slot_images[depth].stencil_associated = true;
+  }
+
   static void SetLinearReadback(TextureCache &cache, bool enabled) {
     cache.m_readback_linear_images = enabled;
   }
@@ -9859,9 +9869,7 @@ public:
       texture_cache.UnmapMemory(reused_stencil_color.info.data.address,
                                 reused_stencil_color.info.data.size);
 
-      // Up to 128x128, D32 and S8 planes both fill one 64 KiB block, so a depth
-      // image with a stencil plane of its own can match another depth's stencil
-      // range and be adopted as its plane.
+      // Deleting a stencil plane that owns a plane itself retires both.
       {
         auto inner_depth = reused_stencil_depth;
         inner_depth.info.data.address = base + 0x2200000;
@@ -9876,9 +9884,9 @@ public:
         outer_depth.info.data.address = base + 0x2220000;
         outer_depth.info.stencil = inner_depth.info.data;
         const auto outer_depth_id = texture_cache.FindImage(outer_depth);
-        TextureCacheTestAccess::AssociateStencil(texture_cache, outer_depth_id,
-                                                 outer_depth.info.stencil);
-        Require(name, "depth image adopted as a stencil plane",
+        TextureCacheTestAccess::ForceStencilPlane(texture_cache, outer_depth_id,
+                                                  inner_depth_id);
+        Require(name, "nested stencil planes",
                 inner_plane &&
                     texture_cache.GetImage(inner_plane).depth_id ==
                         inner_depth_id &&
@@ -9899,12 +9907,44 @@ public:
         const auto next_plane = texture_cache.FindImageFromRange(
             next_depth.info.stencil.address, next_depth.info.stencil.size,
             false);
-        Require(name, "adopted depth image retires its own stencil plane",
+        Require(name, "nested stencil plane retires with its owner",
                 inner_plane_retired && next_plane && next_plane != inner_plane &&
                     texture_cache.GetImage(next_plane).depth_id == next_depth_id,
                 "a stencil plane outlived the depth image it belonged to");
         texture_cache.UnmapMemory(next_depth.info.data.address,
                                   next_depth.info.data.size);
+      }
+
+      // Up to 128x128, D32 and S8 planes both fill one 64 KiB block, so a depth
+      // target can match another depth's stencil range. It has to stay a depth
+      // target; the other depth gets a plane of its own.
+      {
+        auto first_depth = reused_stencil_depth;
+        first_depth.info.data.address = base + 0x2200000;
+        first_depth.info.stencil = {base + 0x2210000, 0x10000};
+        const auto first_depth_id = texture_cache.FindImage(first_depth);
+        (void)texture_cache.FindDepthTarget(first_depth_id, first_depth);
+        // A second lookup is the one the cache remembers.
+        Require(name, "depth image lookup repeats",
+                texture_cache.FindImage(first_depth) == first_depth_id,
+                "the same depth target was not found again");
+        auto second_depth = first_depth;
+        // Beyond the 1 MiB pages of the first: its remembered lookup stays valid.
+        second_depth.info.data.address = base + 0x2600000;
+        second_depth.info.stencil = first_depth.info.data;
+        const auto second_depth_id = texture_cache.FindImage(second_depth);
+        (void)texture_cache.FindDepthTarget(second_depth_id, second_depth);
+        const auto again_id = texture_cache.FindImage(first_depth);
+        const auto again_view =
+            texture_cache.FindDepthTarget(again_id, first_depth);
+        Require(name, "depth image survives as a depth target",
+                again_view && again_id == first_depth_id &&
+                    !texture_cache.GetImage(again_id).depth_id &&
+                    texture_cache.GetImage(again_id).info.IsDepth(),
+                "a stencil plane took over another depth target's image");
+        texture_cache.UnmapMemory(second_depth.info.data.address,
+                                  second_depth.info.data.size);
+        texture_cache.UnmapMemory(first_depth.info.data.address, 0x20000);
       }
 
       constexpr uint64_t exact_image_offset = 0x334100;
