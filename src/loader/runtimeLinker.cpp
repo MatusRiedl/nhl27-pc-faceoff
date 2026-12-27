@@ -433,6 +433,97 @@ void NhlPatchPoolLookup(uint64_t eboot_base) {
 #endif
 }
 
+// Team names on the leaderboard boards beside the rink (default on, KYTY_NHL_BOARD_TEAM_NAMES=0
+// turns it off; NHL 27 PPSA34063 v01.003.001, other versions are left alone because the bytes are
+// checked first): the rows of players of the two teams on the ice have an empty team column. The
+// row (ar_leaderboard_row_item) hides the short name of these teams because their logo should stand
+// there, but nothing fills the logo channel in this version. The name's visibility comes from a
+// "not" node of the row, and only that node has the id 0x0879644f (entity data +0x18). The patch
+// lets the two functions of the node type (input changed, start) answer "visible" for this id and
+// computes every other node as before. Each computes `movzx eax, byte ptr [rax]; xor al, 1` in 5
+// bytes, just enough for a call into a page of our own.
+void NhlPatchBoardTeamNames(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_BOARD_TEAM_NAMES");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	constexpr uint64_t       ChangedOffset = 0x21afafb;
+	constexpr uint64_t       StartOffset   = 0x21afa7d;
+	static constexpr uint8_t Expected[5]   = {0x0f, 0xb6, 0x00, 0x34, 0x01};
+	// The replaced code, then `if (entity->data->id == 0x0879644f) al = 1`. rcx is free at both
+	// places.
+	static constexpr uint8_t ChangedCode[21] = {
+	    0x0f, 0xb6, 0x00, 0x34, 0x01,             // movzx eax, byte ptr [rax]; xor al, 1
+	    0x48, 0x8b, 0x4f, 0x38,                   // mov rcx, [rdi + 0x38]
+	    0x81, 0x79, 0x18, 0x4f, 0x64, 0x79, 0x08, // cmp dword ptr [rcx + 0x18], 0x0879644f
+	    0x75, 0x02, 0xb0, 0x01, 0xc3};            // jne +2; mov al, 1; ret
+	static constexpr uint8_t StartCode[21] = {
+	    0x0f, 0xb6, 0x00, 0x34, 0x01,             // movzx eax, byte ptr [rax]; xor al, 1
+	    0x48, 0x8b, 0x4b, 0x38,                   // mov rcx, [rbx + 0x38]
+	    0x81, 0x79, 0x18, 0x4f, 0x64, 0x79, 0x08, // cmp dword ptr [rcx + 0x18], 0x0879644f
+	    0x75, 0x02, 0xb0, 0x01, 0xc3};            // jne +2; mov al, 1; ret
+	constexpr uint64_t StartCodeOffset = 0x20;
+	for (const auto offset: {ChangedOffset, StartOffset}) {
+		if (!Common::VirtualMemory::IsReadable(eboot_base + offset, sizeof(Expected))) {
+			::printf("NHL27BOARD: team names not patched: eboot+0x%llx is not readable\n",
+			         static_cast<unsigned long long>(offset));
+			return;
+		}
+		if (std::memcmp(reinterpret_cast<const void*>(eboot_base + offset), Expected,
+		                sizeof(Expected)) != 0) {
+			::printf("NHL27BOARD: team names not patched: the bytes at eboot+0x%llx differ (other "
+			         "game version?)\n",
+			         static_cast<unsigned long long>(offset));
+			return;
+		}
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	// Behind the game's modules, in reach of a 32-bit call.
+	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+	    eboot_base + 0x40000000u, 0x4000, Common::VirtualMemory::Mode::ExecuteReadWrite,
+	    "nhl_board_team_names");
+	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
+		if (page != 0) {
+			Libs::LibKernel::Memory::FreeGuestMemory(page, 0x4000);
+		}
+		::printf("NHL27BOARD: team names not patched: no memory near the game's code\n");
+		return;
+	}
+	std::memcpy(reinterpret_cast<void*>(page), ChangedCode, sizeof(ChangedCode));
+	std::memcpy(reinterpret_cast<void*>(page + StartCodeOffset), StartCode, sizeof(StartCode));
+	Common::VirtualMemory::FlushInstructionCache(page, StartCodeOffset + sizeof(StartCode));
+
+	const auto patch_call = [eboot_base](uint64_t offset, uint64_t target) {
+		const uint64_t address     = eboot_base + offset;
+		void*          ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+		const auto     distance    = static_cast<int32_t>(target - (address + sizeof(Expected)));
+		uint8_t        call[5]     = {0xe8};
+		DWORD          old_protect = 0;
+		std::memcpy(call + 1, &distance, sizeof(distance));
+		if (VirtualProtect(ptr, sizeof(call), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+			::printf("NHL27BOARD: eboot+0x%llx not patched: VirtualProtect failed (0x%08lx)\n",
+			         static_cast<unsigned long long>(offset),
+			         static_cast<unsigned long>(GetLastError()));
+			return false;
+		}
+		std::memcpy(ptr, call, sizeof(call));
+		DWORD unused = 0;
+		(void)VirtualProtect(ptr, sizeof(call), old_protect, &unused);
+		Common::VirtualMemory::FlushInstructionCache(address, sizeof(call));
+		return true;
+	};
+	const bool changed = patch_call(ChangedOffset, page);
+	const bool start   = patch_call(StartOffset, page + StartCodeOffset);
+	if (changed && start) {
+		::printf("NHL27BOARD: the leaderboard boards show the short names of both teams (code at "
+		         "0x%llx)\n",
+		         static_cast<unsigned long long>(page));
+	}
+#else
+	::printf("NHL27BOARD: team names not patched: not supported on this platform\n");
+#endif
+}
+
 void StartNhlResolutionScale(uint64_t eboot_base) {
 	const char* env = std::getenv("KYTY_NHL_RES_SCALE");
 	if (env == nullptr || eboot_base == 0) {
@@ -2411,6 +2502,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseSocial::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
