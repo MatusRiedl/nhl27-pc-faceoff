@@ -21,6 +21,8 @@ Newest first. Download: [the release page](../../releases/latest).
   RTX 5090. Other PCs can gain less.
 - 🧠 **Video memory taken by another program:** the emulator now keeps less in video memory when Windows gives the game less
   room, for fewer long drops (reported by trigz514). We did not test this on a card that is short of memory.
+- 🚀 **A rare crash in the first seconds should be gone.** Something else, such as the graphics driver, could take memory that
+  the emulator needs at the start, and the game closed. The emulator now tries again.
 - The first start after this update takes longer, because the shaders are built again once.
 
 ## v0.70.2
