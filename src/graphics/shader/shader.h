@@ -150,21 +150,21 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 [[nodiscard]] inline bool ShaderBdaLoadGroups() {
 	return Common::Experiments::Enabled(Common::Experiments::BdaLoadGroups);
 }
-// Codegen option (KYTY_WAVE32_CS, default on, 0 = off; key bit 131072): 64-lane compute waves whose
+// Codegen option (KYTY_WAVE32_CS=1, default off: no gain in NHL 27; key bit 131072): 64-lane compute waves whose
 // lanes do not depend on each other run as two 32-lane subgroups on hosts with 32 lanes.
 [[nodiscard]] inline bool ShaderSplitWaves() {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_WAVE32_CS");
-		return value == nullptr || value[0] != '0';
+		return value != nullptr && value[0] == '1';
 	}();
 	return enabled;
 }
-// Codegen option (KYTY_PLAIN_LOADS, default on, 0 = off; key bit 262144): loads the guest may serve
+// Codegen option (KYTY_PLAIN_LOADS=1, default off: no gain in NHL 27; key bit 262144): loads the guest may serve
 // from L0 leave Coherent out, so that the host's L1 can serve them.
 [[nodiscard]] inline bool ShaderPlainLoads() {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_PLAIN_LOADS");
-		return value == nullptr || value[0] != '0';
+		return value != nullptr && value[0] == '1';
 	}();
 	return enabled;
 }

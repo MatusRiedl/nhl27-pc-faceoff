@@ -103,7 +103,8 @@ struct Nhl27Fsr3::Impl {
 	// KYTY_UPSCALER_SIZE_HOLD (Nhl27SizeHold): frames left to the game at an odd size instead of a rebuild.
 	Nhl27SizeHold size_hold {SizeHoldLimit()};
 	uint64_t held_frames = 0, hold_events = 0;
-	// KYTY_FSR3_CLEAN_COLOR=1: broken and lone over-bright colour pixels are repaired before FSR
+	// KYTY_FSR3_CLEAN_COLOR: broken (Inf, NaN) colour pixels are repaired before the upscaler, DLSS, XeSS
+	// or FSR, which would keep them in its history (default). 1 = lone over-bright ones too, 0 = off
 	// (gpu_tiler_fsr_color_clean.comp). `clean` receives the repaired copy of `transfer`.
 	vk::Buffer clean = nullptr;
 	VmaAllocation clean_alloc = nullptr;
@@ -356,9 +357,9 @@ struct Nhl27Fsr3::Impl {
 		std::fflush(stdout);
 		if (!finite) { failed.store(true, std::memory_order_release); Reject("nonfinite-shadow-output"); }
 	}
-	// KYTY_FSR3_NHL27_DUMP=N (debug, waits for the GPU): every N FSR frames, up to 4 times, read back
+	// KYTY_FSR3_NHL27_DUMP=N (debug, waits for the GPU): every N FSR frames, up to 60 times, read back
 	// FSR's colour input, motion input and output, print what they hold (NHL27FSR3DUMP lines: broken
-	// values, very bright pixels, isolated bright dots) and write the raw images next to the emulator
+	// values, very bright pixels, isolated bright dots) and write the first 4 raw images next to the emulator
 	// (fsr_dump_<frame>_color.bin = B10G11R11, _motion.bin = RG16F, _output.bin = RGBA16F).
 	static uint64_t DumpEvery() {
 		static const uint64_t every = [] {
@@ -474,7 +475,7 @@ struct Nhl27Fsr3::Impl {
 				DumpStats(t.name, guest_frame, e.width, e.height, luma, nonfinite);
 				char path[96];
 				std::snprintf(path, sizeof(path), "fsr_dump_%u_%s.bin", guest_frame, t.name);
-				if (std::FILE* f = std::fopen(path, "wb"); f != nullptr) {
+				if (std::FILE* f = dumps <= 4 ? std::fopen(path, "wb") : nullptr; f != nullptr) {
 					std::fwrite(t.data, t.bytes_per_pixel, pixels, f);
 					std::fclose(f);
 				}
@@ -1135,7 +1136,14 @@ struct Nhl27Fsr3::Impl {
 	static bool CleanColorEnabled() {
 		static const bool enabled = [] {
 			const char* value = std::getenv("KYTY_FSR3_CLEAN_COLOR");
-			return value != nullptr && std::strcmp(value, "1") == 0;
+			return value == nullptr || value[0] != '0';
+		}();
+		return enabled;
+	}
+	static bool CleanBrightEnabled() {
+		static const bool enabled = [] {
+			const char* value = std::getenv("KYTY_FSR3_CLEAN_COLOR");
+			return value != nullptr && value[0] == '1';
 		}();
 		return enabled;
 	}
@@ -1165,7 +1173,7 @@ struct Nhl27Fsr3::Impl {
 			clean_pipeline = nullptr;
 			return false;
 		}
-		std::printf("NHL27FSR3 clean-color on ratio=%g floor=%g cap=%g\n",
+		std::printf("NHL27FSR3 clean-color on bright=%d ratio=%g floor=%g cap=%g\n", CleanBrightEnabled() ? 1 : 0,
 					double(EnvFloat("KYTY_FSR3_CLEAN_RATIO", 8.0f)), double(EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f)),
 					double(EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f)));
 		std::fflush(stdout);
@@ -1181,8 +1189,10 @@ struct Nhl27Fsr3::Impl {
 		};
 		static_assert(sizeof(Params) == 40);
 		static const float ratio = EnvFloat("KYTY_FSR3_CLEAN_RATIO", 8.0f);
-		static const float floor_luma = EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f);
-		static const float cap = EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f);
+		// No usable pixel is brighter than this, so only broken ones are replaced.
+		constexpr float never = 1e30f;
+		static const float floor_luma = CleanBrightEnabled() ? EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f) : never;
+		static const float cap = CleanBrightEnabled() ? EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f) : never;
 		vk::BufferDeviceAddressInfo source_info {}, clean_info {};
 		source_info.buffer = transfer;
 		clean_info.buffer = clean;
@@ -1617,7 +1627,7 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 		m->last_tick = context.GetCommandScheduler().CurrentTick();
 		if (VerifyEnabled() && (m->serial <= 3 || m->serial % 600 == 0))
 			m->CheckOutput(context, command, guest_frame, history);
-		if (const auto every = Impl::DumpEvery(); every != 0 && m->serial % every == 0 && m->dumps < 4) {
+		if (const auto every = Impl::DumpEvery(); every != 0 && m->serial % every == 0 && m->dumps < 60) {
 			++m->dumps;
 			m->DumpFrame(context, command, guest_frame);
 		}
