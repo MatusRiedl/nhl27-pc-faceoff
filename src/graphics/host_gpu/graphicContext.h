@@ -40,6 +40,8 @@ struct GraphicContext {
 	bool                               memory_budget_ext_enabled             = false;
 	// AMD's own shader compiler (RDNA1 and RDNA2 cards): Spirv::Profile::fence_joins_workgroup.
 	bool                               fence_joins_workgroup                 = false;
+	// The driver compiles shaders with AMD's own compiler; not changed by KYTY_AMD_FENCES.
+	bool                               amd_shader_compiler                   = false;
 	bool                               compute_subgroup_size_control_enabled = false;
 	bool                               sample_rate_shading_enabled           = false;
 	bool                               shader_image_int64_atomics_enabled    = false;

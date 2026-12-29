@@ -214,6 +214,7 @@ struct PipelineVertexInputState {
 struct ShaderProgram {
 	uint64_t         id     = 0;
 	vk::ShaderModule module = nullptr;
+	uint32_t         spirv_bytes = 0; // the size of the module's code
 
 	explicit operator bool() const { return id != 0 && module != nullptr; }
 };

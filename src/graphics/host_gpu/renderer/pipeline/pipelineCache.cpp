@@ -1045,7 +1045,9 @@ struct PipelineCache::ProgramCache {
 		    .function_code  = {function_code.begin(), function_code.end()},
 		    .specialization = std::move(specialization),
 		    .program        = std::move(result.program).TakeCompiledInfo(),
-		    .handle         = {.id = next_shader_id.fetch_add(1) + 1, .module = module},
+		    .handle         = {.id          = next_shader_id.fetch_add(1) + 1,
+		                       .module      = module,
+		                       .spirv_bytes = static_cast<uint32_t>(result.spirv.size() * sizeof(uint32_t))},
 		};
 	}
 

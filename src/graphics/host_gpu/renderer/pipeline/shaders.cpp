@@ -370,6 +370,21 @@ static void ReportPipelineStats(GraphicContext& graphics, vk::Pipeline pipeline,
 	std::fflush(stdout);
 }
 
+// AMD's own shader compiler (RDNA1 and RDNA2 cards on Windows, driver 26.12.1) reads through a null
+// pointer (amdvlk64.dll+0xaff2d7) while it optimizes some very large pixel shaders, and the game ends:
+// a player's RX 6950 XT at the end of each Be a Pro match, pixel shaders of 310 to 351 KB. Compiled without
+// optimizations they work. Only for such large pixel shaders: with the flag on every pipeline the
+// picture was black. KYTY_AMD_LARGE_PS_NO_OPT=<bytes>: the size from which it is used, 0 = never. When it
+// is set by hand, it counts for every card (to test the flag on another one).
+static bool CompileWithoutOptimizations(const GraphicContext& graphics, uint32_t ps_bytes) {
+	constexpr uint32_t         DefaultBytes = 290000;
+	static const char* const   value        = std::getenv("KYTY_AMD_LARGE_PS_NO_OPT");
+	static const bool          by_hand      = value != nullptr && value[0] != '\0';
+	static const uint32_t      bytes =
+	    by_hand ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : DefaultBytes;
+	return (by_hand || graphics.amd_shader_compiler) && bytes != 0 && ps_bytes >= bytes;
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& pipeline,
                             const PipelineRenderingState&          rendering,
@@ -728,6 +743,16 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	if (debug_delay != 0 && Common::StartClockMs() >= debug_delay_from) [[unlikely]] {
 		std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay));
 	}
+	const uint32_t ps_bytes = ps_active ? pixel_program.spirv_bytes : 0;
+	const bool     no_opt   = CompileWithoutOptimizations(graphics, ps_bytes);
+	if (no_opt) {
+		pipeline_info.flags |= vk::PipelineCreateFlagBits::eDisableOptimization;
+	}
+	// As for compute below: names the shaders if the driver's compiler crashes inside the call.
+	std::printf("NHL27PIPE compiling VS 0x%016llx PS 0x%016llx ps_bytes=%u no_opt=%d tid=%s\n",
+	            static_cast<unsigned long long>(stats_vs), static_cast<unsigned long long>(stats_ps), ps_bytes,
+	            no_opt ? 1 : 0, Common::Thread::GetThreadId().c_str());
+	std::fflush(stdout);
 	result = graphics.device.createGraphicsPipelines(stats ? nullptr : driver_cache, 1, &pipeline_info,
 	                                                 nullptr, &pipeline.pipeline);
 	if (stats && result == vk::Result::eSuccess) {
