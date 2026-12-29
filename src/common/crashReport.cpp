@@ -16,7 +16,6 @@
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <optional>
-#include <thread>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #ifndef NOMINMAX
@@ -25,6 +24,7 @@
 #include <windows.h> // IWYU pragma: keep
 // clang-format off
 #include <psapi.h>
+#include <shellapi.h>
 #include <winhttp.h>
 // clang-format on
 #pragma comment(lib, "winhttp.lib")
@@ -343,11 +343,6 @@ void HandlePath(DWORD id, wchar_t* out) noexcept {
 	}
 }
 
-bool TurnedOff() noexcept {
-	const char* value = std::getenv("KYTY_CRASH_REPORTS");
-	return value != nullptr && value[0] == '0';
-}
-
 bool StartWatcher(HANDLE process, HANDLE mapping) noexcept {
 	static wchar_t exe[kPathSize];
 	static wchar_t command[kPathSize + 128];
@@ -392,7 +387,7 @@ bool StartWatcher(HANDLE process, HANDLE mapping) noexcept {
 } // namespace
 
 void Start() noexcept {
-	if (TurnedOff() || g_shared.load() != nullptr) {
+	if (g_shared.load() != nullptr) {
 		return;
 	}
 	SECURITY_ATTRIBUTES inherit {sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
@@ -765,21 +760,26 @@ HttpResult Post(const std::string& body) {
 	return result;
 }
 
-// Sends one report. It is kept for the next start when the website did not answer or had a problem of its
-// own; a report it refused is dropped, since it would refuse it again.
-void Send(const fs::path& folder, const std::string& body, const std::string& what) {
+enum class Sent { Yes, Later, Refused };
+
+// Sends one report. It is kept for the next start when the website did not answer, had a problem of its
+// own or got too many at once; a report it refused is dropped, since it would refuse it again.
+Sent Send(const fs::path& folder, const std::string& body, const std::string& what) {
 	const auto      result  = Post(body);
 	const auto      pending = folder / "pending.json";
+	Sent            sent    = Sent::Refused;
 	std::error_code error;
 	std::string     line = UtcTime() + " " + what + ": ";
 	if (result.status == 201) {
 		const Json answer = Json::parse(result.body, nullptr, false);
+		sent = Sent::Yes;
 		line += "sent";
 		if (answer.is_object() && answer.contains("id")) {
 			line += ", report #" + answer["id"].dump();
 		}
 		fs::remove(pending, error);
-	} else if (result.status == 0 || result.status >= 500) {
+	} else if (result.status == 0 || result.status == 429 || result.status >= 500) {
+		sent = Sent::Later;
 		line += "not sent, the next start tries again";
 		WriteText(pending, body);
 	} else {
@@ -787,78 +787,60 @@ void Send(const fs::path& folder, const std::string& body, const std::string& wh
 		fs::remove(pending, error);
 	}
 	WriteText(folder / "history.txt", line + "\n", true);
+	return sent;
 }
 
-enum class Choice { Ask, On, Off };
+constexpr UINT kNoteMessage = WM_APP + 1;
 
-Choice ReadChoice(const fs::path& folder) {
-	const char* value = std::getenv("KYTY_CRASH_REPORTS");
-	if (value != nullptr && value[0] == '1') {
-		return Choice::On;
+LRESULT CALLBACK NoteWindow(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	if (message == kNoteMessage &&
+	    (lparam == NIN_BALLOONHIDE || lparam == NIN_BALLOONTIMEOUT || lparam == NIN_BALLOONUSERCLICK)) {
+		PostQuitMessage(0);
+		return 0;
 	}
-	std::ifstream file(folder / "choice.txt");
-	std::string   word;
-	file >> word;
-	return word == "on" ? Choice::On : word == "off" ? Choice::Off : Choice::Ask;
+	return DefWindowProcW(window, message, wparam, lparam);
 }
 
-// Set by the watcher of a newly started game, so an open question never stays on top of that game.
-constexpr wchar_t kGameStarted[] = L"Local\\FaceoffCrashReportGameStarted";
-
-void CloseOpenQuestion() {
-	if (const HANDLE started = OpenEventW(EVENT_MODIFY_STATE, FALSE, kGameStarted);
-	    started != nullptr) {
-		SetEvent(started);
-		CloseHandle(started);
+// Tells the player what happened with a Windows notification. It has no button, takes no focus and goes
+// away by itself. Windows keeps it back while a full-screen game runs or "Do not disturb" is on.
+void TellPlayer(Kind kind, Sent sent) {
+	const HINSTANCE instance = GetModuleHandleW(nullptr);
+	WNDCLASSW       type {};
+	type.lpfnWndProc   = NoteWindow;
+	type.hInstance     = instance;
+	type.lpszClassName = L"FaceoffCrashReport";
+	RegisterClassW(&type);
+	// A message-only window: never on the screen or in the taskbar.
+	const HWND window = CreateWindowExW(0, type.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+	                                    nullptr, instance, nullptr);
+	if (window == nullptr) {
+		return;
 	}
-}
-
-// On or Off is the player's answer. Ask: a new game started before there was one.
-Choice AskPlayer(Kind kind) {
-	std::wstring text = kind == Kind::Freeze ? L"NHL 27 stopped responding.\n\n" : L"NHL 27 closed unexpectedly.\n\n";
-	text += L"Send crash reports to the CrossCrease team automatically, now and after future crashes? They help us "
-	        L"find and fix the crash, and you never have to send a log yourself.\n\n"
-	        L"A report has the crash details, the game log, the Faceoff version, your Windows version and your graphics "
-	        L"card. Your names, passwords, e-mail and IP addresses and folder names are removed. Reports are deleted "
-	        L"after 90 days.\n\n"
-	        L"No sends nothing and does not ask again. You can change your answer later: delete the file _CrashReports\\choice.txt in the Faceoff folder.";
-
-	const HANDLE      started = CreateEventW(nullptr, FALSE, FALSE, kGameStarted);
-	const DWORD       asking  = GetCurrentThreadId();
-	std::atomic<bool> answered {false};
-	std::atomic<bool> closed {false};
-	std::thread       closer([&] {
-			if (started == nullptr) {
-				return;
-			}
-			WaitForSingleObject(started, INFINITE);
-			// The window may only just be opening, so try until it is gone.
-			while (!answered.load()) {
-				closed.store(true);
-				EnumThreadWindows(
-					asking,
-					[](HWND window, LPARAM) -> BOOL {
-						PostMessageW(window, WM_COMMAND, IDNO, 0);
-						return TRUE;
-					},
-					0);
-				Sleep(50);
-			}
-		});
-	const int         answer = MessageBoxW(nullptr, text.c_str(), L"Faceoff crash reports",
-	                                       MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
-	answered.store(true);
-	if (started != nullptr) {
-		SetEvent(started);
+	NOTIFYICONDATAW note {};
+	note.cbSize           = sizeof(note);
+	note.hWnd             = window;
+	note.uID              = 1;
+	note.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
+	note.uCallbackMessage = kNoteMessage;
+	note.hIcon            = LoadIconW(nullptr, MAKEINTRESOURCEW(32516)); // IDI_INFORMATION
+	note.dwInfoFlags      = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+	wcscpy_s(note.szTip, L"Faceoff crash report");
+	wcscpy_s(note.szInfoTitle,
+	         kind == Kind::Freeze ? L"NHL 27 stopped responding" : L"NHL 27 closed unexpectedly");
+	wcscpy_s(note.szInfo, sent == Sent::Yes
+	                          ? L"A crash report was sent to the CrossCrease team automatically. You do not have "
+	                            L"to send a log."
+	                          : L"A crash report will be sent to the CrossCrease team automatically the next time "
+	                            L"you start the game. You do not have to send a log.");
+	if (Shell_NotifyIconW(NIM_ADD, &note) != FALSE) {
+		SetTimer(window, 1, 15000, [](HWND, UINT, UINT_PTR, DWORD) { PostQuitMessage(0); });
+		MSG message {};
+		while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+			DispatchMessageW(&message);
+		}
+		Shell_NotifyIconW(NIM_DELETE, &note);
 	}
-	closer.join();
-	if (started != nullptr) {
-		CloseHandle(started);
-	}
-	if (answer == IDYES) {
-		return Choice::On;
-	}
-	return closed.load() ? Choice::Ask : Choice::Off;
+	DestroyWindow(window);
 }
 
 int Watch(HANDLE process, const Shared& shared) {
@@ -867,19 +849,13 @@ int Watch(HANDLE process, const Shared& shared) {
 	if (build.version.empty() && (forced == nullptr || forced[0] != '1')) {
 		return 0; // a developer's own build
 	}
-	CloseOpenQuestion();
 	const fs::path  folder = fs::current_path() / "_CrashReports";
 	const auto      words  = PrivateWords();
 	std::error_code error;
-	const auto      started      = GetTickCount64();
-	const auto      send_pending = [&] {
-		if (fs::exists(folder / "pending.json", error)) {
-			const std::string body = ReadEnds(folder / "pending.json", kMaxPending, 0);
-			Send(folder, body, "report from an earlier start");
-		}
-	};
-	if (ReadChoice(folder) == Choice::On) {
-		send_pending();
+	const auto      started = GetTickCount64();
+	if (fs::exists(folder / "pending.json", error)) {
+		const std::string body = ReadEnds(folder / "pending.json", kMaxPending, 0);
+		Send(folder, body, "report from an earlier start");
 	}
 
 	WaitForSingleObject(process, INFINITE);
@@ -892,11 +868,6 @@ int Watch(HANDLE process, const Shared& shared) {
 	if (kind == Kind::None) {
 		return 0;
 	}
-	Choice choice = ReadChoice(folder);
-	if (choice == Choice::Off || (choice == Choice::Ask && shared.closing.load() != 0)) {
-		return 0;
-	}
-	// Read before the question: a new start of the game would replace the log.
 	const std::string crash = CrashText(kind, exit_code, shared, build, (GetTickCount64() - started) / 1000);
 	std::string       log   = shared.log_file[0] != L'\0' ? ReadEnds(shared.log_file, kLogHead, kLogTail) : std::string();
 	const std::string system = SystemText(log);
@@ -907,19 +878,6 @@ int Watch(HANDLE process, const Shared& shared) {
 	}
 	const std::string occurred = UtcTime();
 	fs::create_directories(folder, error);
-	if (choice == Choice::Ask) {
-		choice = AskPlayer(kind);
-		if (choice != Choice::Ask) {
-			WriteText(folder / "choice.txt", choice == Choice::On ? "on\n" : "off\n");
-		}
-		if (choice == Choice::Off) {
-			fs::remove(folder / "pending.json", error);
-			return 0;
-		}
-		if (choice == Choice::On) {
-			send_pending();
-		}
-	}
 	const Json report = {{"format", "crosscrease-report"},
 	                     {"version", 1},
 	                     {"game", "nhl27"},
@@ -932,12 +890,9 @@ int Watch(HANDLE process, const Shared& shared) {
 	// The log may hold bytes that are not UTF-8.
 	const std::string body = report.dump(-1, ' ', false, Json::error_handler_t::replace);
 	WriteText(folder / "last_report.json", body);
-	if (choice == Choice::Ask) {
-		WriteText(folder / "pending.json",
-		          body); // sent when the player says yes after a later crash
-		return 0;
+	if (const Sent sent = Send(folder, body, KindName(kind)); sent != Sent::Refused) {
+		TellPlayer(kind, sent);
 	}
-	Send(folder, body, KindName(kind));
 	return 0;
 }
 

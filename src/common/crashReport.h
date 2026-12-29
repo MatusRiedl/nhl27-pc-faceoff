@@ -9,19 +9,17 @@
 // Crash reports to crosscrease.com, so players do not have to send logs by hand. Windows (and Wine) only.
 //
 // Start() starts this exe again as a small watcher (kWatchArg) that waits for the game to end. If the game
-// crashed, stopped with an error or was closed while frozen, the watcher asks the player once, keeps the
-// answer, and sends the report. A second process is used because many crashes end the game without running
+// crashed, stopped with an error or was closed while frozen, the watcher sends the report and then tells the
+// player so with a Windows notification. A second process is used because many crashes end the game without running
 // any more of its code (guest stacks, fail-fast, a stack overflow).
 //
 // What the watcher keeps, in <working folder>/_CrashReports:
-//   choice.txt        "on" or "off", the player's answer (delete it to be asked again)
 //   last_report.json  exactly what was sent last
-//   pending.json      a report that could not be sent or has no answer yet; a later start tries again
+//   pending.json      a report that could not be sent; the next start tries again
 //   history.txt       one line per report
 //
-// KYTY_CRASH_REPORTS: 0 = off, 1 = send without asking, not set or "ask" = ask once.
-// Only builds that Faceoff installed (a build.json with a release tag next to the exe) ask or send;
-// others need KYTY_CRASH_REPORTS=1. CROSSCREASE_REPORT_URL replaces the address for tests.
+// Only builds that Faceoff installed (a build.json with a release tag next to the exe) send; others need
+// KYTY_CRASH_REPORTS=1. CROSSCREASE_REPORT_URL replaces the address for tests.
 namespace Common::CrashReport {
 
 inline constexpr char kWatchArg[] = "--crash-report-watch";
@@ -45,7 +43,7 @@ void NoteException(uint32_t code, uint64_t address, uint32_t access, uint64_t ac
 // The freeze watchdog fired; and the picture moves again.
 void NoteFreeze(const char* reason, const char* state) noexcept;
 void NoteRunning() noexcept;
-// The player closed the game: a crash after this is reported, but never the reason for a question.
+// The player closed the game: the report of a crash after this says so.
 void NoteClosing() noexcept;
 
 // ---- parts of the watcher that the tests check -------------------------------------------------------

@@ -132,8 +132,8 @@ The main ones are short heavy moments in some replays, stutter the first time a 
 
 </details>
 
-Hit a crash? After the first one, NHL 27 asks if it may send crash reports by itself. Say yes, and you never have to send a
-log for a crash again ([what a report has in it](docs/crash-reports.md)). For anything else, press **Make a report** in
+Hit a crash? NHL 27 sends a crash report to the CrossCrease team by itself and tells you so. You never have to send a log for
+a crash ([what a report has in it](docs/crash-reports.md)). For anything else, press **Make a report** in
 Faceoff's Log window and send the zip on [Discord](https://gg.puckpeak.com).
 
 ## 🏒 The Puck Peak family
