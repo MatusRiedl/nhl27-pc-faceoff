@@ -828,9 +828,9 @@ void TellPlayer(Kind kind, Sent sent) {
 	wcscpy_s(note.szInfoTitle,
 	         kind == Kind::Freeze ? L"NHL 27 stopped responding" : L"NHL 27 closed unexpectedly");
 	wcscpy_s(note.szInfo, sent == Sent::Yes
-	                          ? L"A crash report was sent to the CrossCrease team automatically. You do not have "
+	                          ? L"A crash report was sent to the PuckPeak/CrossCrease team automatically. You do not have "
 	                            L"to send a log."
-	                          : L"A crash report will be sent to the CrossCrease team automatically the next time "
+	                          : L"A crash report will be sent to the PuckPeak/CrossCrease team automatically the next time "
 	                            L"you start the game. You do not have to send a log.");
 	if (Shell_NotifyIconW(NIM_ADD, &note) != FALSE) {
 		SetTimer(window, 1, 15000, [](HWND, UINT, UINT_PTR, DWORD) { PostQuitMessage(0); });

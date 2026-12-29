@@ -1,6 +1,6 @@
 # Automatic crash reports
 
-When NHL 27 crashes, it sends a report to the CrossCrease team at crosscrease.com by itself. You do not have to find and
+When NHL 27 crashes, it sends a report to the PuckPeak/CrossCrease team at crosscrease.com by itself. You do not have to find and
 send a log.
 
 This always happens and cannot be turned off: the reports are how the team finds and fixes crashes. A Windows notification
