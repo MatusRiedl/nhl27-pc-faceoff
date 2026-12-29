@@ -168,6 +168,15 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 	}();
 	return enabled;
 }
+// Codegen option (KYTY_UNIFORM_SRT, default on, 0 = off; key bit 524288): the table of input words that
+// the host uploads for each draw and dispatch is a uniform buffer, which the constant cache can serve.
+[[nodiscard]] inline bool ShaderUniformSrt() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_UNIFORM_SRT");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
 [[nodiscard]] inline uint32_t ShaderFloatCodegenKey() {
 	return static_cast<uint32_t>(ShaderNativeFp16()) | (ShaderNativeMinMax() ? 2u : 0u) |
 	       (ShaderFusedMad() ? 4u : 0u) |
@@ -178,7 +187,8 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 	       (ShaderExecBranches() ? 2048u : 0u) | (ShaderExecBranchMemory() ? 4096u : 0u) |
 	       (ShaderBdaLoadGroups() ? 8192u : 0u) | (ShaderExecBranchContinue() ? 16384u : 0u) |
 	       (ShaderF16LaneViews() ? 32768u : 0u) | (ShaderCheckedPkrtz() ? 65536u : 0u) |
-	       (ShaderSplitWaves() ? 131072u : 0u) | (ShaderPlainLoads() ? 262144u : 0u);
+	       (ShaderSplitWaves() ? 131072u : 0u) | (ShaderPlainLoads() ? 262144u : 0u) |
+	       (ShaderUniformSrt() ? 524288u : 0u);
 }
 [[nodiscard]] inline uint32_t ShaderNativeFp16Modes() {
 	return g_shader_native_fp16_modes.load(std::memory_order_relaxed);

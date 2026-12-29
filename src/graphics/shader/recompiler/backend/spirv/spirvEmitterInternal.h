@@ -8,6 +8,7 @@
 #include "graphics/shader/recompiler/backend/spirv/SpirvEmitter.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
+#include "graphics/shader/shader.h"
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,21 @@ struct ImageDefinition {
 // True when an LDS address is LaneId * 4 plus a constant; the constant is returned.
 bool MatchLaneSlotLdsAddress(IR::Value address, uint32_t& constant);
 
+// Resources that the GPU selects through a map behind the input words.
+[[nodiscard]] inline bool UsesDescriptorMaps(const IR::Program& program) {
+	const auto mapped = [](const auto& resource) { return resource.indirect_root != UINT32_MAX; };
+	return std::ranges::any_of(program.info.buffers, mapped) ||
+	       std::ranges::any_of(program.info.samplers, mapped) ||
+	       std::ranges::any_of(program.info.images, [&](const IR::ImageResource& image) {
+		       return mapped(image) || image.table_capacity != 0u;
+	       });
+}
+// The input words fit a uniform buffer (see ShaderUniformSrt).
+[[nodiscard]] inline bool ReadsInputTableAsUniform(const IR::Program& program) {
+	return ShaderUniformSrt() && !program.srt_reads.empty() &&
+	       program.srt_reads.size() * sizeof(uint32_t) <= IR::UniformBufferBytes;
+}
+
 struct EmitterState {
 	EmitterState(IR::Program& program_, ShaderStageInputInfo input_info_, const Profile& profile_)
 	    : builder(program_.stage == ShaderType::Mesh ? 0x00010400u : 0x00010300u),
@@ -128,6 +144,7 @@ struct EmitterState {
 	uint32_t                                         push_constant_variable  = 0;
 	uint32_t                                         shader_data_storage_variable = 0;
 	uint32_t                                         flattened_srt_variable  = 0;
+	uint32_t                                         flattened_srt_uniform_variable = 0;
 	spv::StorageClass                                lds_storage_class = spv::StorageClassFunction;
 	uint32_t                                         lds_base_dwords         = 0;
 	uint32_t                                         lds_variable            = 0;

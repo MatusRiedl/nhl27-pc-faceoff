@@ -121,6 +121,7 @@ vk::DescriptorType NativeDescriptorType(BindingKind kind) {
 		case BindingKind::FlattenedSrt:
 		case BindingKind::ShaderData:
 		case BindingKind::SharedMemory: return vk::DescriptorType::eStorageBuffer;
+		case BindingKind::FlattenedSrtUniform: return vk::DescriptorType::eUniformBuffer;
 		case BindingKind::Count: EXIT("invalid native descriptor binding kind");
 	}
 	EXIT("invalid native descriptor binding kind");
@@ -1230,7 +1231,7 @@ void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
 	const auto& snapshot = *runtime.resources;
 	prepared.runtime = &runtime;
 	prepared.gds = {nullptr, 0, VK_WHOLE_SIZE};
-	prepared.flattened_srt = {};
+	prepared.flattened_srt = prepared.flattened_srt_uniform = {};
 	prepared.shader_data_buffer = {};
 	prepared.shared_memory = {};
 	prepared.push_dwords_valid = false;
@@ -1736,8 +1737,14 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 	}
 	lookup_timer.Stop();
 	FrameBreakdown::Timer upload_timer(FrameBreakdown::g_counters.dp_rebind_upload_ns);
-	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrt)] != 0) {
+	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrt)] != 0 ||
+	    layout.descriptor_counts[static_cast<size_t>(BindingKind::FlattenedSrtUniform)] != 0) {
 		prepared.flattened_srt = NativeUpload(m_context, snapshot.flattened_srt);
+		// The shader declares whole vec4s; the upload is aligned to 256 bytes, so they are in it.
+		prepared.flattened_srt_uniform       = prepared.flattened_srt;
+		prepared.flattened_srt_uniform.range = std::min<vk::DeviceSize>(
+		    (prepared.flattened_srt.range + 15u) & ~vk::DeviceSize {15},
+		    ShaderRecompiler::IR::UniformBufferBytes);
 	}
 	if (layout.descriptor_counts[static_cast<size_t>(BindingKind::ShaderData)] != 0) {
 		prepared.shader_data_buffer = NativeUpload(m_context, prepared.shader_data);
@@ -2112,12 +2119,15 @@ void RenderExecutor::CommitBindings(CommandBuffer&                     buffer,
 						break;
 					}
 					case BindingKind::FlattenedSrt:
+					case BindingKind::FlattenedSrtUniform:
 					case BindingKind::ShaderData:
 					case BindingKind::SharedMemory:
 					case BindingKind::Gds: {
 						const vk::DescriptorBufferInfo* view = &descriptors.gds;
 						if (kind == BindingKind::FlattenedSrt) {
 							view = &descriptors.flattened_srt;
+						} else if (kind == BindingKind::FlattenedSrtUniform) {
+							view = &descriptors.flattened_srt_uniform;
 						} else if (kind == BindingKind::ShaderData) {
 							view = &descriptors.shader_data_buffer;
 						} else if (kind == BindingKind::SharedMemory) {

@@ -190,7 +190,10 @@ void ValidateNativeProgram(const IR::Program& program, bool lds_storage) {
 	expected[static_cast<size_t>(Kind::SharedMemory)] = uses_lds && lds_storage;
 	expected[static_cast<size_t>(Kind::BdaPagetable)] = program.info.uses_dma;
 	expected[static_cast<size_t>(Kind::FaultBuffer)] = program.info.uses_dma;
-	expected[static_cast<size_t>(Kind::FlattenedSrt)] = uses_flattened_srt;
+	const bool uniform_srt = uses_flattened_srt && Emitter::ReadsInputTableAsUniform(program);
+	expected[static_cast<size_t>(Kind::FlattenedSrtUniform)] = uniform_srt;
+	expected[static_cast<size_t>(Kind::FlattenedSrt)] =
+	    uniform_srt ? Emitter::UsesDescriptorMaps(program) : uses_flattened_srt;
 	expected[static_cast<size_t>(Kind::ShaderData)] =
 	    program.bindings.ShaderDataDwords() != 0 && !program.bindings.UsesPushData();
 	uint64_t descriptor_mask = 0;
