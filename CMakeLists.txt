@@ -871,6 +871,17 @@ if (WIN32)
 	target_link_libraries(crosscrease_online_tests PRIVATE ws2_32)
 endif()
 
+add_executable(wave_halves_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/WaveHalvesTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Block.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Type.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Value.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/opcodes/ValueOpcodes.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/WaveHalves.cpp"
+)
+target_link_libraries(wave_halves_tests common kyty_test_gtest)
+target_include_directories(wave_halves_tests PRIVATE ${inc_headers})
+
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
 )

@@ -218,6 +218,56 @@ void DefineImageArray(EmitterState& state, ImageDefinition& definition, const IR
 	definition.pointer_type = TypePointer(state, spv::StorageClassUniformConstant, definition.type);
 }
 
+namespace {
+
+// From yotei-port (GPL-2.0).
+// Two buffers can share memory, and dispatches overlap: once an invocation can learn that another
+// has stored, its later plain loads need Coherent. Whether there is no such load.
+bool LoadsPrecedeSynchronization(const IR::Program& program) {
+	const auto coherent_load = [&](const IR::Inst& inst) {
+		const auto op = inst.GetOpcode();
+		return (IR::BufferAccessOf(op) == IR::BufferAccess::Read ||
+		        IR::AddressOpcodeInfoOf(op).access == IR::AddressAccess::Read) &&
+		       program.memory_info[inst.Flags<IR::MemoryFlags>().index].coherent;
+	};
+	std::vector<const IR::Block*> work;
+	std::vector<const IR::Block*> after; // Blocks a synchronizing instruction can precede.
+	const auto                    scan = [&](const IR::Block& block, bool synchronized) {
+		for (const auto& inst: block) {
+			const auto op     = inst.GetOpcode();
+			const auto access = IR::BufferAccessOf(op);
+			if (op == IR::ValueOpcode::DataCacheInvalidate || op == IR::ValueOpcode::Barrier ||
+			    access == IR::BufferAccess::Atomic || coherent_load(inst)) {
+				synchronized = true;
+			} else if (synchronized && access == IR::BufferAccess::Read) {
+				return false;
+			}
+		}
+		if (synchronized) {
+			work.push_back(&block);
+		}
+		return true;
+	};
+	if (!std::ranges::all_of(program.blocks, [&](const auto* block) { return scan(*block, false); })) {
+		return false;
+	}
+	while (!work.empty()) {
+		const auto* block = work.back();
+		work.pop_back();
+		for (const auto* next: block->ImmSuccessors()) {
+			if (std::ranges::find(after, next) == after.end()) {
+				after.push_back(next);
+				if (!scan(*next, true)) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+} // namespace
+
 void DefineDescriptors(EmitterState& state) {
 	using Kind = IR::DescriptorBindingKind;
 	auto& info = state.program.info;
@@ -326,6 +376,11 @@ void DefineDescriptors(EmitterState& state) {
 				}
 				const std::array used {info.buffer_u8, info.buffer_u16, true, info.buffer_int64_atomics};
 				constexpr std::array names {"buffers_u8", "buffers_u16", "buffers", "buffers_u64"};
+				// A guest load without GLC may hit L0, so it may hit the host's L1 as well: a second
+				// view of the binding leaves Coherent out, which would send each load to L2 or to
+				// system memory.
+				const bool plain_loads = info.coherent_buffers && ShaderPlainLoads() &&
+				                         LoadsPrecedeSynchronization(state.program);
 				for (uint32_t alias = 0; alias < used.size(); ++alias) {
 					if (!used[alias]) continue;
 					auto& buffer = state.storage_buffers[alias];
@@ -334,13 +389,17 @@ void DefineDescriptors(EmitterState& state) {
 					if (group_read_only) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationNonWritable);
 					}
-					if (info.buffer_u8 || info.buffer_u16 || info.buffer_int64_atomics) {
+					if (info.buffer_u8 || info.buffer_u16 || info.buffer_int64_atomics || plain_loads) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationAliased);
 					}
 					// RDNA2 stores publish to L2 even without GLC; every alias of the buffer
 					// must participate in visibility for cache-bypassing polling loads.
 					if (info.coherent_buffers) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationCoherent);
+					}
+					if (plain_loads && alias < 3u) {
+						buffer.plain_variable = Define(ArrayType(type), "buffers_plain");
+						state.builder.AddAnnotation(spv::OpDecorate, buffer.plain_variable, spv::DecorationAliased);
 					}
 				}
 				break;

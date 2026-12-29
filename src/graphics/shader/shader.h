@@ -150,6 +150,24 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 [[nodiscard]] inline bool ShaderBdaLoadGroups() {
 	return Common::Experiments::Enabled(Common::Experiments::BdaLoadGroups);
 }
+// Codegen option (KYTY_WAVE32_CS, default on, 0 = off; key bit 131072): 64-lane compute waves whose
+// lanes do not depend on each other run as two 32-lane subgroups on hosts with 32 lanes.
+[[nodiscard]] inline bool ShaderSplitWaves() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_WAVE32_CS");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+// Codegen option (KYTY_PLAIN_LOADS, default on, 0 = off; key bit 262144): loads the guest may serve
+// from L0 leave Coherent out, so that the host's L1 can serve them.
+[[nodiscard]] inline bool ShaderPlainLoads() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_PLAIN_LOADS");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
 [[nodiscard]] inline uint32_t ShaderFloatCodegenKey() {
 	return static_cast<uint32_t>(ShaderNativeFp16()) | (ShaderNativeMinMax() ? 2u : 0u) |
 	       (ShaderFusedMad() ? 4u : 0u) |
@@ -159,7 +177,8 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 	       (ShaderRobustSpillLoads() ? 512u : 0u) | (ShaderBranchlessFormattedLoads() ? 1024u : 0u) |
 	       (ShaderExecBranches() ? 2048u : 0u) | (ShaderExecBranchMemory() ? 4096u : 0u) |
 	       (ShaderBdaLoadGroups() ? 8192u : 0u) | (ShaderExecBranchContinue() ? 16384u : 0u) |
-	       (ShaderF16LaneViews() ? 32768u : 0u) | (ShaderCheckedPkrtz() ? 65536u : 0u);
+	       (ShaderF16LaneViews() ? 32768u : 0u) | (ShaderCheckedPkrtz() ? 65536u : 0u) |
+	       (ShaderSplitWaves() ? 131072u : 0u) | (ShaderPlainLoads() ? 262144u : 0u);
 }
 [[nodiscard]] inline uint32_t ShaderNativeFp16Modes() {
 	return g_shader_native_fp16_modes.load(std::memory_order_relaxed);
