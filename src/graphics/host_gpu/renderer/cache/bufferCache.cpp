@@ -2779,6 +2779,38 @@ BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
 	return CreateBuffer(vaddr, size);
 }
 
+// KYTY_KEEP_ADDRESS_READS=0 (test switch): the collector ages these buffers like all others.
+[[gnu::noinline]] static bool KeepsAddressReads() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_KEEP_ADDRESS_READS");
+		return value == nullptr || value[0] != '0';
+	}();
+	return on;
+}
+
+// A read by address goes through the page table and touches no buffer. Without this the collector
+// removes buffers in constant use, and shaders read zero until the fault handler brings them back.
+// Port of yotei-port 03cd14ed and 2434cfd4; AnyKyty (Jan Slegl) found the same fault.
+void BufferCache::KeepForAddressReads(uint64_t vaddr, uint64_t size) {
+	const auto id = FindBuffer(vaddr, size);
+	if (id == NULL_BUFFER_ID || !KeepsAddressReads()) {
+		return; // The null buffer has no place in the LRU list.
+	}
+	auto& buffer           = m_slot_buffers[id];
+	buffer.read_by_address = true;
+	TouchBuffer(buffer);
+}
+
+void BufferCache::ForgetAddressReads(uint64_t vaddr, uint64_t size) {
+	for (auto it = m_buffers.lower_bound(vaddr); it != m_buffers.end() && it->first < vaddr + size;
+	     ++it) {
+		auto& buffer = m_slot_buffers[it->second];
+		if (buffer.CpuAddress() + buffer.Size() <= vaddr + size) {
+			buffer.read_by_address = false;
+		}
+	}
+}
+
 BufferCache::OverlapResult BufferCache::ResolveOverlaps(uint64_t vaddr, uint64_t size) {
 	static constexpr int      StreamLeapThreshold = 16;
 	static constexpr uint64_t StreamLeapSize      = CACHING_PAGESIZE * 128;
@@ -2838,6 +2870,7 @@ void BufferCache::JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumul
 	if (accumulate_stream_score) {
 		new_buffer.IncreaseStreamScore(overlap.StreamScore() + 1);
 	}
+	new_buffer.read_by_address |= overlap.read_by_address;
 	new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
 	                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
 	if (IsRegionGpuModified(overlap.CpuAddress(), overlap.Size())) {
@@ -3925,6 +3958,7 @@ void BufferCache::RunGarbageCollector() {
 				return false;
 			});
 		}
+		std::printf("NHL27ADDRKEPT: %llu\n", static_cast<unsigned long long>(m_address_reads_kept));
 		std::printf("NHL27BUFREP: buffers %llu = %llu MB (4 MB and more: %llu = %llu MB), written by the card %llu MB; not used for 256 "
 		            "ticks %llu = %llu MB, 1600 ticks %llu = %llu MB, 8000 ticks %llu = %llu MB; limits %llu / %llu MB, used %llu MB\n",
 		            static_cast<unsigned long long>(count), static_cast<unsigned long long>(bytes >> 20u),
@@ -3960,15 +3994,26 @@ void BufferCache::RunGarbageCollector() {
 	const bool            evict_dirty  = GcEvictsDirty(aggressive);
 	GcPassTimes           gc_times;
 	gc_times.start = std::chrono::steady_clock::now();
+	uint64_t address_read_bytes = 0; // Of the buffers old enough to go.
+	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
+		const auto& buffer  = m_slot_buffers[id];
+		address_read_bytes += buffer.read_by_address ? buffer.Size() : 0;
+		return false;
+	});
 	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
 		auto& buffer = m_slot_buffers[id];
 		EXIT_IF(buffer.is_deleted);
+		if (buffer.read_by_address && address_read_bytes <= m_max_address_read_bytes) {
+			m_address_reads_kept++;
+			return false;
+		}
 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
 		                                           buffer.Size(), "garbage collection");
 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
 		if (dirty && !GcDirtyOldEnough(evict_dirty, tick, m_lru_cache.TickOf(buffer.lru_id))) {
 			return false;
 		}
+		address_read_bytes -= buffer.read_by_address ? buffer.Size() : 0;
 		if (dirty) {
 			EXIT_NOT_IMPLEMENTED(!DownloadBufferMemory<true>(buffer, buffer.CpuAddress(), buffer.Size()));
 			dirty_buffers.push_back(id);

@@ -79,6 +79,8 @@ public:
 	bool   is_deleted   = false;
 	int    stream_score = 0;
 	size_t lru_id       = 0;
+	// Shaders reach it through the page table, which touches nothing.
+	bool   read_by_address = false;
 	// GC tick of the last LRU touch: touching again within a tick changes nothing.
 	mutable uint64_t lru_tick = ~uint64_t {0};
 	// Tick of the last command buffer that wrote this buffer on the GPU (shader write, copy,

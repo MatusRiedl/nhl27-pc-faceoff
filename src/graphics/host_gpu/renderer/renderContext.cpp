@@ -416,6 +416,7 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size) {
 			m_buffer_cache.DiscardMemory(vaddr, size, UnmapDiscardMode() == 2);
 		}
 		m_buffer_cache.InvalidateMemory(vaddr, size);
+		m_buffer_cache.ForgetAddressReads(vaddr, size);
 		if (FrameBreakdown::Enabled()) {
 			// NHL27UNMAP (stats only): unmaps by kind, with the time of the drain plus write-back.
 			static std::atomic<uint64_t> counts[4] {}, ns[4] {};
@@ -489,7 +490,7 @@ void RenderContext::CacheDmaBases(const ShaderStageRuntime& runtime) {
 		// writes for a single dispatch, such as the glyph bitmaps GTA V copies into its font atlas.
 		m_mapped_ranges.ForEachInRange(base, BufferCache::CACHING_PAGESIZE,
 		                               [this](uint64_t start, uint64_t end) {
-			                               (void)m_buffer_cache.FindBuffer(start, end - start);
+			                               m_buffer_cache.KeepForAddressReads(start, end - start);
 		                               });
 	}
 }

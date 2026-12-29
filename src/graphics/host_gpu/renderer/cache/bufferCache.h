@@ -215,6 +215,11 @@ public:
 	void ForgetGpuWrite(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] Buffer&  GetBuffer(BufferId id) { return m_slot_buffers[id]; }
 	[[nodiscard]] BufferId FindBuffer(uint64_t vaddr, uint64_t size);
+	// Finds the buffer of memory that shaders read by address, and keeps it from the collector as
+	// long as all such buffers that nothing else uses stay below a limit.
+	void KeepForAddressReads(uint64_t vaddr, uint64_t size);
+	// The guest unmaps the range: buffers inside it age again.
+	void ForgetAddressReads(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] std::pair<Buffer*, uint64_t> ObtainBuffer(uint64_t vaddr, uint64_t size,
 	                                                        bool     is_written,
 	                                                        bool     is_texel_buffer = false,
@@ -583,6 +588,8 @@ private:
 	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
+	uint64_t m_max_address_read_bytes = 256ull * 1024 * 1024;
+	uint64_t m_address_reads_kept     = 0; // Collector passes over a protected buffer (diagnostic).
 	uint64_t m_start_trigger      = 0; // the limits from start-up (GraphicContext::FollowBudget)
 	uint64_t m_start_critical     = 0;
 	uint64_t m_gc_tick            = 0;
