@@ -50868,6 +50868,72 @@ void CheckPm4IndirectShaderRegisters(RenderContext &renderer) {
   std::printf("[host]    %-32s ok\n", "Pm4IndirectShaderRegisters");
 }
 
+// A player's game used one table whose first two entries had lost their register
+// numbers in every frame: each use waited about 30 ms, and use 257 ended the game.
+void CheckPm4DamagedShaderTable(RenderContext &renderer) {
+  GraphicsInitJmpTables();
+  CommandProcessor processor(renderer, 0);
+  std::array<uint32_t, 20> registers{
+      0u, 0x1fe53e70u, 0u, 0x00000100u,
+      Pm4::SPI_SHADER_PGM_CHKSUM_HS, 0x28002530u,
+      Pm4::SPI_SHADER_PGM_CHKSUM_HS, 0x28002530u,
+      Pm4::SPI_SHADER_PGM_RSRC4_HS, 0u,
+      Pm4::SH_NOP, 0u, Pm4::SH_NOP, 0u, Pm4::SH_NOP, 0u,
+      Pm4::SPI_SHADER_PGM_LO_PS, 0x05000104u,
+      Pm4::SPI_SHADER_PGM_HI_PS, 0u,
+  };
+  const auto address = reinterpret_cast<uint64_t>(registers.data());
+  std::array<uint32_t, 5> command{
+      KYTY_PM4(5, Pm4::IT_SET_SH_REG_INDIRECT, Pm4::R_ZERO),
+      static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32u),
+      0x80000000u, static_cast<uint32_t>(registers.size() / 2u),
+  };
+  const auto use = [&] {
+    Pm4Execution execution;
+    return processor.Process(execution, command) == Pm4ProcessResult::Complete;
+  };
+  const auto ps_address = [&] {
+    return processor.GetShCtx().GetPs().ps_regs.data_addr;
+  };
+  const auto start = std::chrono::steady_clock::now();
+  bool complete = true;
+  for (int i = 0; i < 1000; i++) {
+    complete = use() && complete;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  Require("Pm4DamagedShaderTable", "1000 uses of one damaged table",
+          complete && ps_address() == 0x500010400ull,
+          "the entries after the damaged ones were not used");
+  Require("Pm4DamagedShaderTable", "waits once", ms < 2000,
+          "every use of the damaged table waited again");
+  registers[17] = 0x05000204u;
+  Require("Pm4DamagedShaderTable", "changed but still damaged",
+          use() && ps_address() == 0x500020400ull,
+          "new values of a damaged table were not used");
+  registers[0] = Pm4::SPI_SHADER_PGM_LO_ES;
+  registers[1] = 0x050025e5u;
+  registers[2] = Pm4::SPI_SHADER_PGM_HI_ES;
+  registers[3] = 0u;
+  Require("Pm4DamagedShaderTable", "filled again",
+          use() && processor.GetShCtx().GetVs().es_regs.data_addr ==
+                       0x50025e500ull,
+          "a table that was filled again was still skipped");
+  // More damaged tables than the emulator waits for: they are skipped too.
+  registers[0] = 0u;
+  registers[2] = 0u;
+  complete = true;
+  for (uint32_t i = 0; i < 300; i++) {
+    registers[1] = i + 1u;
+    complete = use() && complete;
+  }
+  Require("Pm4DamagedShaderTable", "300 different damaged tables", complete,
+          "a damaged table ended the command stream");
+  std::printf("[host]    %-32s ok (1000 uses in %lld ms)\n",
+              "Pm4DamagedShaderTable", static_cast<long long>(ms));
+}
+
 void CheckPm4IndirectUconfigRegisters(RenderContext &renderer) {
   GraphicsInitJmpTables();
   CommandProcessor processor(renderer, 0);
@@ -53612,6 +53678,11 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::strcmp(argv[1], "--sff1-b64-only") == 0) {
     VulkanHarness vulkan;
     RunCase(&vulkan, ScalarBitfieldPack());
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--damaged-table-only") == 0) {
+    VulkanHarness vulkan;
+    CheckPm4DamagedShaderTable(vulkan.RuntimeRenderer());
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--context-state-only") == 0) {
