@@ -373,16 +373,21 @@ static void ReportPipelineStats(GraphicContext& graphics, vk::Pipeline pipeline,
 // AMD's own shader compiler (RDNA1 and RDNA2 cards on Windows, driver 26.12.1) reads through a null
 // pointer (amdvlk64.dll+0xaff2d7) while it optimizes some very large pixel shaders, and the game ends:
 // a player's RX 6950 XT at the end of each Be a Pro match, pixel shaders of 310 to 351 KB. Compiled without
-// optimizations they work. Only for such large pixel shaders: with the flag on every pipeline the
-// picture was black. KYTY_AMD_LARGE_PS_NO_OPT=<bytes>: the size from which it is used, 0 = never. When it
-// is set by hand, it counts for every card (to test the flag on another one).
+// optimizations they work. Only for pixel shaders of about that size: with the flag on every pipeline the
+// picture was black, and the game's still larger ones (500 KB and more, the main scene) never crashed there
+// and would only get slower. KYTY_AMD_LARGE_PS_NO_OPT=<bytes>: use it from this size on, without the upper
+// limit and on every card (to test the flag); 0 = never.
 static bool CompileWithoutOptimizations(const GraphicContext& graphics, uint32_t ps_bytes) {
 	constexpr uint32_t         DefaultBytes = 290000;
+	constexpr uint32_t         DefaultLimit = 400000;
 	static const char* const   value        = std::getenv("KYTY_AMD_LARGE_PS_NO_OPT");
 	static const bool          by_hand      = value != nullptr && value[0] != '\0';
 	static const uint32_t      bytes =
 	    by_hand ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : DefaultBytes;
-	return (by_hand || graphics.amd_shader_compiler) && bytes != 0 && ps_bytes >= bytes;
+	if (by_hand) {
+		return bytes != 0 && ps_bytes >= bytes;
+	}
+	return graphics.amd_shader_compiler && ps_bytes >= bytes && ps_bytes < DefaultLimit;
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)

@@ -795,6 +795,10 @@ bool GraphicContext::FollowBudget(uint64_t start_pressure, uint64_t start_critic
 	    physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
 		return false;
 	}
+	static std::atomic<uint32_t> calls {0}; // two callers: each looks at the budget in one of 64 runs
+	if (mode != 1 && (calls.fetch_add(1, std::memory_order_relaxed) & 127u) > 1) {
+		return false;
+	}
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
 	vmaGetHeapBudgets(allocator, budgets);
 	uint64_t budget = 0;
