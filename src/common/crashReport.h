@@ -16,7 +16,7 @@
 // What the watcher keeps, in <working folder>/_CrashReports:
 //   choice.txt        "on" or "off", the player's answer (delete it to be asked again)
 //   last_report.json  exactly what was sent last
-//   pending.json      a report that could not be sent; the next start tries again
+//   pending.json      a report that could not be sent or has no answer yet; a later start tries again
 //   history.txt       one line per report
 //
 // KYTY_CRASH_REPORTS: 0 = off, 1 = send without asking, not set or "ask" = ask once.

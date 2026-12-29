@@ -4,7 +4,8 @@ When NHL 27 crashes, it can send a report to the CrossCrease team at crosscrease
 send a log.
 
 After the first crash a window asks you once. **Yes** sends this report and every later one without asking again. **No**
-sends nothing and does not ask again.
+sends nothing and does not ask again. If you start the game again without answering, the window closes and asks after
+the next crash instead.
 
 ## What counts as a crash
 
@@ -34,7 +35,7 @@ They are in `_CrashReports` in the Faceoff folder:
 | `choice.txt` | Your answer, `on` or `off`. Change it, or delete the file to be asked again |
 | `last_report.json` | Exactly what was sent last |
 | `history.txt` | One line per report, with its number. Tell us the number if you ask about a crash |
-| `pending.json` | A report that could not be sent. The next start of the game tries again |
+| `pending.json` | A report that could not be sent, or that waits for your answer. The next start tries again once you said yes |
 
 ## For developers
 
