@@ -2885,6 +2885,39 @@ static uint64_t CalcBaseSize(const Elf64_Ehdr* ehdr, const Elf64_Phdr* phdr) {
 	                                                : "AMD CPU compatibility";
 }
 
+// Workaround, the root cause is not known: on a PS5 the cloth is calm.
+// NHL 27 v01.003.001: the update clears UseOverriddenPadding for the body in the cloth asset of the menu jersey
+// (player_jersey_adidas_notuck_small_warp), so the body gets 18.5 mm thicker and the cloth shakes. The base game and
+// the 20 other skater jerseys use the override, 0 mm. This uses it for this jersey again, which is found by its data.
+// Other code is left alone. KYTY_NHL_JERSEY_PADDING=0: off.
+[[gnu::noinline]] static void PatchNhlJerseyPadding(uint64_t base, uint64_t size) noexcept {
+	constexpr uint64_t site = 0xaf873c3; // cmp byte [record + 0x1c], 1; jne default_padding
+	constexpr uint64_t stub = 0xbfad900; // zeros behind the game's code
+	constexpr uint8_t  game_code[] = {0x41, 0x80, 0x7d, 0x1c, 0x01, 0x0f, 0x85, 0x5c, 0xfc, 0xff, 0xff};
+	constexpr uint8_t  jump[]      = {0xe9, 0x38, 0x65, 0x02, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+	constexpr uint8_t  check[]     = {
+	    0x41, 0x80, 0x7d, 0x1c, 0x01, 0x74, 0x17, // the flag is set: override
+	    0x41, 0x83, 0xff, 0x01, 0x75, 0x16, // not the first record (the body): default
+	    0x48, 0x83, 0xbd, 0x08, 0xf7, 0xff, 0xff, 0x03, 0x72, 0x0c, // fewer than 3 records: default
+	    0x49, 0x83, 0x7d, 0x50, 0x00, 0x74, 0x05, // the third record has no padding map (goalies): default
+	    0xe9, 0xab, 0x9a, 0xfd, 0xfe, // override
+	    0xe9, 0x02, 0x97, 0xfd, 0xfe, // default
+	};
+	constexpr uint8_t zeros[sizeof(check)] = {};
+
+	const char* value = std::getenv("KYTY_NHL_JERSEY_PADDING");
+	if ((value != nullptr && value[0] == '0') || size < stub + sizeof(check) ||
+	    std::memcmp(reinterpret_cast<const void*>(base + site), game_code, sizeof(game_code)) != 0 ||
+	    std::memcmp(reinterpret_cast<const void*>(base + stub), zeros, sizeof(zeros)) != 0) {
+		return;
+	}
+	std::memcpy(reinterpret_cast<void*>(base + stub), check, sizeof(check));
+	std::memcpy(reinterpret_cast<void*>(base + site), jump, sizeof(jump));
+	Common::VirtualMemory::FlushInstructionCache(base + stub, sizeof(check));
+	Common::VirtualMemory::FlushInstructionCache(base + site, sizeof(jump));
+	std::printf("NHL27JERSEY: padding correction on\n");
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	KYTY_PROFILER_FUNCTION();
@@ -3102,6 +3135,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	}
 
 	if (!is_shared) {
+		PatchNhlJerseyPadding(program->base_vaddr, program->base_size_aligned);
 		SetupTlsHandler(program);
 	}
 	std::printf("NHL27STARTTIME game load parts: read %.0f ms, fs/tls scan %.0f ms, page protection %.0f ms, "
