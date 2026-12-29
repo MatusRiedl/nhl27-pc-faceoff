@@ -83,9 +83,9 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.70.2:** a fix for a likely cause of missing letters in menus, a fix for a Franchise
-> crash, more frames in scenes with a large
-> crowd, the **Simple ice** switch, and the Savegame Editor on the Mods tab. All changes: [CHANGELOG.md](CHANGELOG.md).
+> 🆕 **New in v0.70.3:** a fix for a crash at the end of a match on AMD RX 5000 and 6000 cards (not tested by us),
+> team names back on the leader boards, a calm jersey in the main menu, crash reports only if you say yes, an update
+> check that works on more PCs, and a **Depth Merge** switch. All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
 
@@ -179,7 +179,8 @@ duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superk
 hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.70.0),
 wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors in v0.70.0) and Nawid3333 (KytyPS5: the fix
 for AMD's shader compiler in v0.70.0). In v0.70.2: wololo-wololo (the Franchise crash fix), ENT3R-CZ (joined depth steps),
-Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
+Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). In v0.70.3: Bobic1983 (the sparks and crest fix, team names on the leader boards),
+CebbyS (the menu jersey), wololo-wololo (crash reports) and ENT3R-CZ (the Depth Merge measurements). AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
 <summary><b>NVIDIA and Intel SDKs, DLSS 5 and trademarks</b></summary>

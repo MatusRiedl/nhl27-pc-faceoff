@@ -2,6 +2,27 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.70.3
+
+- 🛑 **AMD: a crash at the end of a match should be gone.** On RX 5000 and 6000 cards, AMD's shader compiler could crash on
+  some very large shaders, and the game closed. An RX 6950 XT player found the cause and a fix, and we built it in. We have
+  no AMD card, so we did not test it. Please tell us if it works. `KYTY_AMD_LARGE_PS_NO_OPT=0` turns it off.
+- ✨ **No more white sparks on edges, and a clean NHL crest** (by Bobic1983). `KYTY_MED3_NAN=0` turns this off.
+- 🏒 **Team names on the leader boards** beside the rink are back for both teams (by Bobic1983).
+  `KYTY_NHL_BOARD_TEAM_NAMES=0` turns this off.
+- 👕 **The jersey in the main menu no longer shakes** (by CebbyS). One small point on the back can still jump.
+  `KYTY_NHL_JERSEY_PADDING=0` turns this off.
+- 📨 **Crash reports, only if you say yes** (by wololo-wololo). Faceoff asks once. If you say yes, a crash is reported to the
+  team that runs the online server, and you do not have to send a log. **Send crash reports** on the Play tab changes your
+  answer at any time. [What a report has in it](docs/crash-reports.md).
+- 🔄 **The update check works on more PCs.** On some PCs it failed although the internet was fine. Faceoff now tries again
+  with Windows' own certificate check. If your Faceoff could not update itself, download this version by hand once.
+- ⚡ **A Depth Merge switch** (Graphics, Advanced, off by default). ENT3R-CZ measured about 10% more fps with it on an
+  RTX 5090. Other PCs can gain less.
+- 🧠 **Video memory taken by another program:** the emulator now keeps less in video memory when Windows gives the game less
+  room, for fewer long drops (reported by trigz514). We did not test this on a card that is short of memory.
+- The first start after this update takes longer, because the shaders are built again once.
+
 ## v0.70.2
 
 - 🔤 **Missing letters in menus: one likely cause is fixed.** The game draws its letters into small sheets that exist
