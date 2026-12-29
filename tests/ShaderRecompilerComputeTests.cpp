@@ -30829,6 +30829,76 @@ TestCase VectorMed3F32NanUsesMin3Path(u32 wave) {
   return test;
 }
 
+// MED3 with a NaN source is MIN3 of the sources, so a clamp written as med3(max, NaN, min) gives
+// its lower bound. Without signed zeros and signaling NaNs, so that KYTY_FAST_MINMAX has to match
+// too (with KYTY_MED3_NAN). The last cases are the clamp of NHL 27's reflection resolve
+// (07263b15ef0ca811), one of them with a NaN the shader computes itself (1/0 * 0).
+TestCase VectorMed3F32NanClamp(u32 wave) {
+  using O = ShaderOpcode;
+  constexpr u32 nan = 0x7fc00000u, one = 0x3f800000u, two = 0x40000000u, three = 0x40400000u;
+  constexpr u32 max_half = 0x477fe000u; // 65504.0
+  constexpr u32 cases[][4] = {
+      {nan, two, three, two}, {three, nan, two, two}, {two, three, nan, two},
+      {one, nan, 0u, 0u},     {nan, one, 0u, 0u},     {0u, nan, one, 0u},
+      {0u, one, nan, 0u},     {one, 0u, nan, 0u},     {nan, nan, two, two},
+      {two, nan, nan, two},   {nan, two, nan, two},   {max_half, nan, 0u, 0u},
+      {one, three, two, two}, {0xc0400000u, 0xbf800000u, 0xc0000000u, 0xc0000000u},
+      {0xff800000u, 0x7f800000u, one, one}};
+  constexpr u32 clamps[][2] = {{nan, 0u},
+                               {0x40a00000u, 0x40a00000u},
+                               {0xbf800000u, 0u},
+                               {0x7f800000u, max_half}};
+  TestCase test;
+  test.name = "VectorMed3F32NanClamp";
+  test.has_compute_info = true;
+  test.compute_info.wave_size = wave;
+  test.compute_info.float_mode = 0xf0;
+  test.compute_info.threads_num[0] = test.compute_info.threads_num[1] =
+      test.compute_info.threads_num[2] = 1u;
+  for (const auto &values : cases)
+    test.initial.insert(test.initial.end(), values, values + 3);
+  const auto clamp_base = static_cast<u32>(test.initial.size());
+  for (const auto &values : clamps)
+    test.initial.push_back(values[0]);
+  const auto zero_index = static_cast<u32>(test.initial.size());
+  test.initial.push_back(0u);
+  test.expected = test.initial;
+  auto &code = test.code;
+  const auto load = [&](u32 vgpr, u32 index) {
+    AppendVMovU32(&code, 30, index * 4u);
+    AppendBufferLoadDword(&code, vgpr, 30);
+  };
+  const auto store = [&](u32 expected) {
+    AppendStoreVgpr(&code, 10, static_cast<u32>(test.expected.size()));
+    test.expected.push_back(expected);
+  };
+  const auto clamp_v1 = [&]() {
+    AppendVop3(&code, 0x157, 10, 255u, Vgpr(1), 128u); // v_med3_f32 v10, 65504.0, v1, 0
+    code.push_back(max_half);
+  };
+  for (u32 index = 0; index < std::size(cases); ++index) {
+    for (u32 operand = 0; operand < 3; ++operand)
+      load(operand, index * 3u + operand);
+    AppendVop3(&code, 0x157, 10, Vgpr(0), Vgpr(1), Vgpr(2));
+    store(cases[index][3]);
+  }
+  for (u32 index = 0; index < std::size(clamps); ++index) {
+    load(1, clamp_base + index);
+    clamp_v1();
+    store(clamps[index][1]);
+  }
+  load(0, zero_index);
+  code.push_back(EncodeVop1(0x2a, 1, Vgpr(0)));    // v_rcp_f32 v1, v0 = +inf
+  code.push_back(EncodeVop2(0x08, 1, Vgpr(1), 0)); // v_mul_f32 v1, v1, v0 = NaN
+  clamp_v1();
+  store(0u);
+  AppendEnd(&code);
+  test.initial.resize(test.expected.size());
+  test.opcodes = {O::V_MOV_B32, O::BUFFER_LOAD_DWORD,  O::V_MED3_F32, O::V_RCP_F32,
+                  O::V_MUL_F32, O::BUFFER_STORE_DWORD, O::S_ENDPGM};
+  return test;
+}
+
 TestCase VectorFloatConversionOps() {
   using O = ShaderOpcode;
 
@@ -46196,6 +46266,8 @@ std::vector<TestCase> MakeCases() {
   AddCase(VectorMinMaxF32NanAndSignedZeroEdges);
   cases.push_back(VectorMed3F32NanUsesMin3Path(32));
   cases.push_back(VectorMed3F32NanUsesMin3Path(64));
+  cases.push_back(VectorMed3F32NanClamp(32));
+  cases.push_back(VectorMed3F32NanClamp(64));
   cases.push_back(VectorMinMaxF32RuntimeEdges(32));
   cases.push_back(VectorMinMaxF32RuntimeEdges(64));
   AddCase(VectorFloatConversionOps);
@@ -52665,6 +52737,19 @@ int main(int argc, char **argv) {
           RunCase(&vulkan, test);
         }
       }
+    }
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--med3-nan-only") == 0) {
+    // Three runs: exact emulation (KYTY_FAST_MINMAX unset), KYTY_FAST_MINMAX=1 alone (has to fail,
+    // the clamp gives its upper bound) and with KYTY_MED3_NAN=1.
+    const char *fast = std::getenv("KYTY_FAST_MINMAX");
+    VulkanHarness vulkan;
+    RunCase(&vulkan, VectorMed3F32NanClamp(32));
+    RunCase(&vulkan, VectorMed3F32NanClamp(64));
+    if (fast == nullptr || fast[0] != '1') {
+      RunCase(&vulkan, VectorMed3F32NanUsesMin3Path(32));
+      RunCase(&vulkan, VectorMed3F32NanUsesMin3Path(64));
     }
     return 0;
   }

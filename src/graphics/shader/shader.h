@@ -167,8 +167,8 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 
 // Codegen experiment (KYTY_FAST_MINMAX=1): float min/max/min3/max3/med3 use GLSL NMin/NMax
 // directly instead of emulating the guest's signed-zero ordering and NaN operand selection.
-// NMin/NMax still return the non-NaN operand; only -0/+0 ordering and NaN payloads may differ.
-// Read once per process; off by default.
+// NMin/NMax still return the non-NaN operand; only -0/+0 ordering and NaN payloads may differ
+// (and med3 of a NaN, see ShaderMed3Nan). Read once per process; off by default.
 // Codegen fix (KYTY_NAN_CLAMP=1, upstream 4f1f3b1b): the clamp output modifier turns NaN into 0
 // like the hardware's DX10 clamp mode; plain FClamp leaves NaN undefined. Off by default:
 // NHL 27 test Oct 22 (together with KYTY_FCE_MATERIALIZE) gave pitch-black ice.
@@ -183,6 +183,20 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 [[nodiscard]] inline bool ShaderFastMinMax() {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_FAST_MINMAX");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
+
+// Codegen fix (KYTY_MED3_NAN=1) for KYTY_FAST_MINMAX: V_MED3_F32/F16 with a NaN source returns MIN3
+// of its sources, like the hardware. The NMin/NMax sequence alone returns source 0 for a NaN source
+// 1, the upper bound of the clamps the PS5 compiler writes as med3(max, x, min): the reflection
+// resolve of NHL 27 (07263b15ef0ca811) divides by zero where a surface is seen edge-on and then
+// stored 65504 instead of 0 (white sparks, grainy NHL crest). Read once per process and therefore
+// not part of the program keys: recorded shader inputs stay valid. Off by default.
+[[nodiscard]] inline bool ShaderMed3Nan() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_MED3_NAN");
 		return value != nullptr && value[0] == '1';
 	}();
 	return enabled;
