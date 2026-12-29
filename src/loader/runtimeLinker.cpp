@@ -1659,6 +1659,17 @@ static void Record(const Sample& sample, int result, uint64_t ns) {
 
 } // namespace GpuFaultStacks
 
+// Kept out of KytyExceptionHandler: that function runs for every memory fault of the game,
+// and the compiler drops its speed profile when its shape changes.
+[[gnu::noinline]] static void NoteFatalException(const Common::HostException::ExceptionInfo& info) noexcept {
+	using CoreAccess = Common::HostException::AccessViolationType;
+	Common::CrashReport::NoteException(info.native_code, info.exception_address,
+	                                   info.access_violation_type == CoreAccess::Read    ? 0
+	                                   : info.access_violation_type == CoreAccess::Write ? 1
+	                                                                                     : 8,
+	                                   info.access_violation_vaddr, info.native_context, true);
+}
+
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
 
@@ -1789,12 +1800,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			return true;
 		}
 	}
-	using CoreAccess = Common::HostException::AccessViolationType;
-	Common::CrashReport::NoteException(info->native_code, info->exception_address,
-	                                   info->access_violation_type == CoreAccess::Read    ? 0
-	                                   : info->access_violation_type == CoreAccess::Write ? 1
-	                                                                                      : 8,
-	                                   info->access_violation_vaddr, info->native_context, true);
+	NoteFatalException(*info);
 	// Report whatever guest context can be read safely before terminating: which guest thread
 	// faulted, the register file, the faulting code bytes and the top of its stack.
 	{

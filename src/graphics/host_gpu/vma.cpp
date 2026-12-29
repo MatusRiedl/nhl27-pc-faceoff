@@ -812,6 +812,7 @@ bool GraphicContext::FollowBudget(uint64_t start_pressure, uint64_t start_critic
 	}
 	static const uint64_t    start = budget;
 	static std::atomic<bool> low {false};
+	static std::atomic<bool> lowered {false}; // before the first time, the limits are left alone
 	const bool               was = low.load(std::memory_order_relaxed);
 	const bool               now = was ? budget < start / 8 * 7 : budget < start / 4 * 3;
 	if (now != was && low.exchange(now) == was) {
@@ -821,12 +822,13 @@ bool GraphicContext::FollowBudget(uint64_t start_pressure, uint64_t start_critic
 		std::fflush(stdout);
 	}
 	if (now) {
+		lowered.store(true, std::memory_order_relaxed);
 		const auto lower = [&](uint64_t limit, uint64_t floor) {
 			return std::min(limit, std::max(limit / MiB * (budget / MiB) / std::max<uint64_t>(start / MiB, 1) * MiB, floor));
 		};
 		pressure = lower(start_pressure, 1536 * MiB);
 		critical = lower(start_critical, 2048 * MiB);
-	} else {
+	} else if (lowered.load(std::memory_order_relaxed)) {
 		pressure = start_pressure;
 		critical = start_critical;
 	}
