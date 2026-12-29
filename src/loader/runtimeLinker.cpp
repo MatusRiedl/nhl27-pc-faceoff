@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/crashReport.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/failedFiles.h"
@@ -1697,6 +1698,12 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			return true;
 		}
 	}
+	using CoreAccess = Common::HostException::AccessViolationType;
+	Common::CrashReport::NoteException(info->native_code, info->exception_address,
+	                                   info->access_violation_type == CoreAccess::Read    ? 0
+	                                   : info->access_violation_type == CoreAccess::Write ? 1
+	                                                                                      : 8,
+	                                   info->access_violation_vaddr, info->native_context, true);
 	// Report whatever guest context can be read safely before terminating: which guest thread
 	// faulted, the register file, the faulting code bytes and the top of its stack.
 	{

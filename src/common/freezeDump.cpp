@@ -1,6 +1,7 @@
 #include "common/freezeDump.h"
 
 #include "common/config.h"
+#include "common/crashReport.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -163,6 +164,7 @@ void WriteDump(Watch& watch, const char* reason, const char* detail) {
 		fn(more, sizeof(more));
 	}
 	ReleaseSRWLockExclusive(&g_state_lock);
+	CrashReport::NoteFreeze(reason, state);
 	std::printf("NHL27FREEZE: reason=%s%s flips=%llu vblanks=%llu threads=%u %s dump=%s\n", reason, detail,
 	            static_cast<unsigned long long>(g_flips.load(std::memory_order_relaxed)),
 	            static_cast<unsigned long long>(g_vblanks.load(std::memory_order_relaxed)), CountThreads(), state,
@@ -245,6 +247,7 @@ void WatchThread(Watch* watch_ptr) {
 		// A freeze: the display runs (not paused), the game has flipped before, and no new flip.
 		if (flips != last_flips) {
 			still = 0;
+			CrashReport::NoteRunning();
 		} else if (flips != 0 && vblank != last_vblank && !IsMinimized()) {
 			still++;
 		}

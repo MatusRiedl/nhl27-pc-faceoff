@@ -2,6 +2,7 @@
 
 #include "common/abi.h"
 #include "common/assert.h"
+#include "common/crashReport.h"
 #include "common/emulatorConfig.h"
 #include "common/failedFiles.h"
 #include "common/file.h"
@@ -162,6 +163,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	    },
 	    &patch_path);
 	Libs::Graphics::WindowRun();
+	Common::CrashReport::NoteClosing();
 	if (Common::TerminateOnExit()) {
 		// quick_exit ends in ExitProcess too: Streamline's DLL detach would crash (processExit.h). DbgExit runs the
 		// same emergency flush as the at_quick_exit handler, then TerminateProcess.
