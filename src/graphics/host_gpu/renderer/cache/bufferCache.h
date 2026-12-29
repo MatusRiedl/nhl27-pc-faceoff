@@ -583,6 +583,8 @@ private:
 	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
+	uint64_t m_start_trigger      = 0; // the limits from start-up (GraphicContext::FollowBudget)
+	uint64_t m_start_critical     = 0;
 	uint64_t m_gc_tick            = 0;
 	uint64_t m_registration_generation = 1;
 

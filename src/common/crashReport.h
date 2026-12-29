@@ -6,7 +6,8 @@
 #include <string_view>
 #include <vector>
 
-// Crash reports to crosscrease.com, so players do not have to send logs by hand. Windows (and Wine) only.
+// Crash reports to crosscrease.com, so players do not have to send logs by hand. Windows (and Wine) only. Off unless
+// the player said yes in Faceoff, which then sets KYTY_CRASH_REPORTS=1.
 //
 // Start() starts this exe again as a small watcher (kWatchArg) that waits for the game to end. If the game
 // crashed, stopped with an error or was closed while frozen, the watcher sends the report and then tells the
@@ -18,8 +19,7 @@
 //   pending.json      a report that could not be sent; the next start tries again
 //   history.txt       one line per report
 //
-// Only builds that Faceoff installed (a build.json with a release tag next to the exe) send; others need
-// KYTY_CRASH_REPORTS=1. CROSSCREASE_REPORT_URL replaces the address for tests.
+// CROSSCREASE_REPORT_URL replaces the address for tests.
 namespace Common::CrashReport {
 
 inline constexpr char kWatchArg[] = "--crash-report-watch";

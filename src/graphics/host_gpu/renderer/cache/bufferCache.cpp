@@ -1783,6 +1783,8 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	const auto critical  = std::min(budget - 2 * threshold / 10, budget - GiB / 2);
 	m_trigger_gc_memory  = static_cast<uint64_t>(std::max<int64_t>(expected, GiB));
 	m_critical_gc_memory = static_cast<uint64_t>(std::max<int64_t>(critical, 2 * GiB));
+	m_start_trigger      = m_trigger_gc_memory;
+	m_start_critical     = m_critical_gc_memory;
 }
 
 BufferCache::~BufferCache() {
@@ -3895,7 +3897,7 @@ void BufferCache::RunGarbageCollector() {
 	const auto tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
-		(void)m_graphics.SmallCardGcLimits(m_trigger_gc_memory, m_critical_gc_memory);
+		(void)m_graphics.FollowBudget(m_start_trigger, m_start_critical, m_trigger_gc_memory, m_critical_gc_memory);
 	}
 	PerfSetMemoryUsage(m_total_used_memory, 0, m_trigger_gc_memory);
 	// KYTY_MEM_REPORT=1 (diagnostic): the game buffers on the card and how long they were not used.

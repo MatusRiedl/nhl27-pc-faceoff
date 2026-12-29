@@ -1,10 +1,11 @@
-# Automatic crash reports
+# Crash reports
 
-When NHL 27 crashes, it sends a report to the PuckPeak/CrossCrease team at crosscrease.com by itself. You do not have to find and
-send a log.
+When NHL 27 crashes, Faceoff can send a report for you, so you do not have to find and send a log. The report goes to the team
+that runs the online server (Faceoff's **Multiplayer** tab shows who that is).
 
-This always happens and cannot be turned off: the reports are how the team finds and fixes crashes. A Windows notification
-tells you that a report was sent. Without a connection the report is kept on your PC and sent at the next start of the game.
+This is off until you say yes. Faceoff asks once, and the **Send crash reports** switch on the Play tab changes your answer at
+any time, from the next start of the game. A Windows notification tells you that a report was sent. Without a connection the
+report is kept on your PC and sent at the next start of the game.
 
 ## What counts as a crash
 
@@ -40,8 +41,7 @@ They are in `_CrashReports` in the Faceoff folder:
 The code is `src/common/crashReport.cpp`. The emulator starts itself a second time as a small watcher that waits for the game to
 end, because many crashes end a process without running any more of its code.
 
-- Only builds with a release `tag` in the `build.json` next to `kyty_emulator.exe` send reports. Your own builds do not,
-  unless you set `KYTY_CRASH_REPORTS=1`.
-- `CROSSCREASE_REPORT_URL` sends to another address (`https`, or `http` on this PC).
+- Nothing is sent, and the watcher does not start, unless `KYTY_CRASH_REPORTS=1` is set. Faceoff sets it when the switch is on.
+- Another address for tests (`https`, or `http` on this PC): see the top of `tests/CrashReportTests.cpp`.
 - `crash_report_tests` checks the rules. `crash_report_tests read` and its other modes end a process in each way, to test the
   whole path against a local website.

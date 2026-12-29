@@ -387,7 +387,9 @@ bool StartWatcher(HANDLE process, HANDLE mapping) noexcept {
 } // namespace
 
 void Start() noexcept {
-	if (g_shared.load() != nullptr) {
+	// Only with the player's yes: Faceoff asks once and sets this. Without it no watcher starts and nothing is sent.
+	const char* consent = std::getenv("KYTY_CRASH_REPORTS");
+	if (consent == nullptr || consent[0] != '1' || g_shared.load() != nullptr) {
 		return;
 	}
 	SECURITY_ATTRIBUTES inherit {sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
@@ -828,9 +830,8 @@ void TellPlayer(Kind kind, Sent sent) {
 	wcscpy_s(note.szInfoTitle,
 	         kind == Kind::Freeze ? L"NHL 27 stopped responding" : L"NHL 27 closed unexpectedly");
 	wcscpy_s(note.szInfo, sent == Sent::Yes
-	                          ? L"A crash report was sent to the PuckPeak/CrossCrease team automatically. You do not have "
-	                            L"to send a log."
-	                          : L"A crash report will be sent to the PuckPeak/CrossCrease team automatically the next time "
+	                          ? L"A crash report was sent to the PuckPeak/CrossCrease team. You do not have to send a log."
+	                          : L"A crash report will be sent to the PuckPeak/CrossCrease team the next time "
 	                            L"you start the game. You do not have to send a log.");
 	if (Shell_NotifyIconW(NIM_ADD, &note) != FALSE) {
 		SetTimer(window, 1, 15000, [](HWND, UINT, UINT_PTR, DWORD) { PostQuitMessage(0); });
@@ -845,10 +846,6 @@ void TellPlayer(Kind kind, Sent sent) {
 
 int Watch(HANDLE process, const Shared& shared) {
 	const Build build  = ReadBuild();
-	const char* forced = std::getenv("KYTY_CRASH_REPORTS");
-	if (build.version.empty() && (forced == nullptr || forced[0] != '1')) {
-		return 0; // a developer's own build
-	}
 	const fs::path  folder = fs::current_path() / "_CrashReports";
 	const auto      words  = PrivateWords();
 	std::error_code error;

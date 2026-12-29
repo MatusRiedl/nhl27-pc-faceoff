@@ -777,12 +777,21 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 // run. The start-up limits leave 2.2 GB of an 8 GB card unused, but the higher limits were worse in the imitation of
 // an 8 GB card (2026-11-30: 28 fps against 59.8): the game's pictures grew from 2.0 to 2.7-3 GB and the process went
 // over its budget, so Windows moved memory out.
-bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const {
+//
+// Without it: when another program takes the card's memory in play, Windows lowers our budget, and limits from start-up
+// leave us over it (a player's report: about 10 fps until the end). So the limits go down with the budget once it is
+// under 3/4 of the start's, and back up over 7/8. Never above the start-up limits. KYTY_GC_FOLLOW_BUDGET=0 turns it off.
+bool GraphicContext::FollowBudget(uint64_t start_pressure, uint64_t start_critical, uint64_t& pressure,
+                                  uint64_t& critical) const {
 	static const int mode = [] {
 		const char* value = std::getenv("KYTY_GC_SMALL_CARD");
 		return value != nullptr ? std::atoi(value) : 0;
 	}();
-	if (mode != 1 || allocator == nullptr || !CanReportMemoryUsage() ||
+	static const bool follow = [] {
+		const char* value = std::getenv("KYTY_GC_FOLLOW_BUDGET");
+		return value == nullptr || value[0] != '0';
+	}();
+	if ((mode != 1 && !follow) || allocator == nullptr || !CanReportMemoryUsage() ||
 	    physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
 		return false;
 	}
@@ -796,9 +805,32 @@ bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) c
 	}
 	budget -= std::min(budget, g_hidden_vram);
 	constexpr uint64_t MiB = 1024ull * 1024;
-	critical               = std::max(budget, 2688 * MiB) - 640 * MiB;
-	pressure               = std::max(budget, 2688 * MiB) - 1280 * MiB;
-	return true;
+	if (mode == 1) {
+		critical = std::max(budget, 2688 * MiB) - 640 * MiB;
+		pressure = std::max(budget, 2688 * MiB) - 1280 * MiB;
+		return true;
+	}
+	static const uint64_t    start = budget;
+	static std::atomic<bool> low {false};
+	const bool               was = low.load(std::memory_order_relaxed);
+	const bool               now = was ? budget < start / 8 * 7 : budget < start / 4 * 3;
+	if (now != was && low.exchange(now) == was) {
+		std::printf("NHL27GCLIMIT: the card's budget is %llu MB, %llu MB at the start: limits %s\n",
+		            static_cast<unsigned long long>(budget / MiB), static_cast<unsigned long long>(start / MiB),
+		            now ? "lowered" : "back to the start's");
+		std::fflush(stdout);
+	}
+	if (now) {
+		const auto lower = [&](uint64_t limit, uint64_t floor) {
+			return std::min(limit, std::max(limit / MiB * (budget / MiB) / std::max<uint64_t>(start / MiB, 1) * MiB, floor));
+		};
+		pressure = lower(start_pressure, 1536 * MiB);
+		critical = lower(start_critical, 2048 * MiB);
+	} else {
+		pressure = start_pressure;
+		critical = start_critical;
+	}
+	return now;
 }
 
 uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS> heaps) const {

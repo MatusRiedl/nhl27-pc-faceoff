@@ -257,6 +257,8 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 		};
 		m_pressure_gc_memory = margin_limit("KYTY_GC_PRESSURE_MARGIN_MB", m_pressure_gc_memory);
 		m_critical_gc_memory = margin_limit("KYTY_GC_CRITICAL_MARGIN_MB", m_critical_gc_memory);
+		m_start_pressure     = m_pressure_gc_memory;
+		m_start_critical     = m_critical_gc_memory;
 		std::printf("NHL27GCLIMIT: budget %lld MB, trigger %llu MB, pressure %llu MB, critical %llu MB\n",
 		            static_cast<long long>(budget >> 20), static_cast<unsigned long long>(m_trigger_gc_memory >> 20u),
 		            static_cast<unsigned long long>(m_pressure_gc_memory >> 20u),
@@ -3495,7 +3497,7 @@ void TextureCache::RunGarbageCollector() {
 	const uint64_t   tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
-		(void)m_graphics.SmallCardGcLimits(m_pressure_gc_memory, m_critical_gc_memory);
+		(void)m_graphics.FollowBudget(m_start_pressure, m_start_critical, m_pressure_gc_memory, m_critical_gc_memory);
 	}
 	BufferCache::PerfSetMemoryUsage(m_total_used_memory, m_trigger_gc_memory, 0);
 	if (m_total_used_memory < m_trigger_gc_memory) {
