@@ -7,7 +7,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🛑 **AMD: a crash at the end of a match should be gone.** On RX 5000 and 6000 cards, AMD's shader compiler could crash on
   some very large shaders, and the game closed. An RX 6950 XT player found the cause and a fix, and we built it in. We have
   no AMD card, so we did not test it. Please tell us if it works. `KYTY_AMD_LARGE_PS_NO_OPT=0` turns it off.
-- ✨ **No more white sparks on edges, and a clean NHL crest** (by Bobic1983). `KYTY_MED3_NAN=0` turns this off.
+- ✨ **Fewer white sparks, and a clean NHL crest** (by Bobic1983). `KYTY_MED3_NAN=0` turns this off.
 - 🏒 **Team names on the leader boards** beside the rink are back for both teams (by Bobic1983).
   `KYTY_NHL_BOARD_TEAM_NAMES=0` turns this off.
 - 👕 **The jersey in the main menu no longer shakes** (by CebbyS). One small point on the back can still jump.
