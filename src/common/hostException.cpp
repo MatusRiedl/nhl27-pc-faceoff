@@ -1,5 +1,7 @@
 #include "common/hostException.h"
 
+#include "common/crashReport.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -128,6 +130,7 @@ static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 	} else if (exception_record->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
 		info.type = ExceptionType::IllegalInstruction;
 	} else {
+		CrashReport::NoteException(info.native_code, info.exception_address, 0, 0, info.native_context);
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 
@@ -152,6 +155,9 @@ static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 	if (handler != nullptr && handler(info)) {
 		return EXCEPTION_CONTINUE_EXECUTION;
 	}
+	CrashReport::NoteException(info.native_code, info.exception_address,
+	                           static_cast<uint32_t>(exception_record->ExceptionInformation[0]),
+	                           info.access_violation_vaddr, info.native_context);
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 

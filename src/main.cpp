@@ -1,5 +1,6 @@
 #include "common/archive.h"
 #include "common/common.h"
+#include "common/crashReport.h"
 #include "common/dateTime.h"
 #include "common/debug.h"
 #include "common/file.h"
@@ -566,6 +567,10 @@ static int Main(int argc, char* argv[]) {
 	if (argc >= 2 && std::string_view(argv[1]) == Common::FreezeDump::kHelperArg) {
 		return Common::FreezeDump::HelperMain(argc, argv);
 	}
+	// Crash report watcher: started by CrashReport::Start() below, waits for the game to end.
+	if (argc >= 2 && std::string_view(argv[1]) == Common::CrashReport::kWatchArg) {
+		return Common::CrashReport::WatchMain(argc, argv);
+	}
 	Libs::Graphics::NvxSelfTest("T0_main");
 	VirtualMemory::Init();
 	InitializeThreads();
@@ -593,6 +598,7 @@ static int Main(int argc, char* argv[]) {
 	}
 
 	Common::OptOutOfPowerThrottling();
+	Common::CrashReport::Start();
 	Common::LoadLog::Start();
 	Common::FreezeDump::Start();
 

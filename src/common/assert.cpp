@@ -1,5 +1,6 @@
 #include "common/assert.h"
 
+#include "common/crashReport.h"
 #include "common/failedFiles.h"
 #include "common/logging/log.h"
 #include "common/processExit.h"
@@ -100,6 +101,7 @@ static std::string BuildHostStack() {
 }
 
 static int DbgReport(const char* title, std::string_view text, const char* file, int line) {
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(BuildFatalReport(title, text, file, line) + BuildHostStack() + FailedFiles::Text());
 	Subsystems::EmergencyShutdownActive();
 	return 1;
@@ -118,12 +120,14 @@ int DbgNotImplementedHandler(const char* expr, const char* file, int line) {
 
 int DbgExitHandler(const char* file, int line, std::string_view text) {
 	ThrowIfSoft(text, file, line);
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(BuildFatalReport("--- Error ---", text, file, line) + BuildHostStack() + FailedFiles::Text());
 	return 1;
 }
 
 int DbgExitHandler(const char* file, int line, fmt::text_style style, std::string_view text) {
 	ThrowIfSoft(text, file, line);
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(style,
 	                BuildFatalReport("--- Error ---", text, file, line) + BuildHostStack() + FailedFiles::Text());
 	return 1;
