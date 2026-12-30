@@ -5,11 +5,29 @@
 #include <common/TracyProtocol.hpp>
 #include <common/TracyVersion.hpp>
 #include <cstdio>
+#include <iterator>
 #include <tracy/Tracy.hpp>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace Profiler {
 
 void SetThreadName(const char* name) {
+#if defined(_WIN32)
+	// The Windows name too: tools that look from outside (tools/thread_cpu.py) and crash dumps show it.
+	if (name != nullptr) {
+		wchar_t wide[64] {};
+		for (size_t i = 0; i + 1 < std::size(wide) && name[i] != 0; i++) {
+			wide[i] = static_cast<unsigned char>(name[i]);
+		}
+		SetThreadDescription(GetCurrentThread(), wide);
+	}
+#endif
 	if (tracy::ProfilerAvailable() && name != nullptr) {
 		tracy::SetThreadName(name);
 	}

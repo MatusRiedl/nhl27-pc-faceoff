@@ -1,5 +1,6 @@
 #include "kernel/pthread.h"
 
+#include "common/profiler.h"
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/dateTime.h"
@@ -3268,6 +3269,9 @@ static void* RunThread(void* arg) {
 	os_thread_id = GetHostThreadId();
 #endif
 	thread->host_thread_id = os_thread_id;
+	if (!thread->name.empty()) {
+		Profiler::SetThreadName(thread->name.c_str());
+	}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	if (!thread->name.empty()) {
 #if defined(__APPLE__)
