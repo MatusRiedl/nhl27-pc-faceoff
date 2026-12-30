@@ -1,0 +1,87 @@
+name: Linux and macOS check
+
+# Builds and tests only, no release. For the work on the Linux and macOS versions.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["work/v0.71-linux-macos"]
+
+concurrency:
+  group: ports-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes clang lld glslang-tools pkg-config \
+            libasound2-dev libcurl4-openssl-dev libdbus-1-dev libfontconfig1-dev libgl1-mesa-dev libpulse-dev \
+            libudev-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev \
+            libxkbcommon-dev libxrandr-dev libxss-dev libxtst-dev wayland-protocols
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure
+        run: |
+          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - name: Build the emulator (all errors)
+        run: cmake --build _Build/linux --target kyty_emulator -- -k 0
+      - name: Start it without a game
+        run: |
+          file _Build/linux/kyty_emulator
+          ldd _Build/linux/kyty_emulator
+          _Build/linux/kyty_emulator --help
+      - name: Tests
+        run: |
+          cmake --build _Build/linux --target page_manager_tests memory_tracker_tests virtual_memory_allocation_tests \
+            lru_cache_tests host_input_tests archive_file_tests resource_tracking_tests -- -k 0
+          ctest --test-dir _Build/linux --output-on-failure \
+            -R '^(page_manager|memory_tracker|virtual_memory_allocation|lru_cache|host_input|archive_file|resource_tracking)$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-linux-x86_64
+          path: _Build/linux/kyty_emulator
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select Xcode 26
+        run: |
+          xcode_path="$(ls -d /Applications/Xcode_26*.app | tail -n 1)"
+          test -n "$xcode_path"
+          sudo xcode-select --switch "$xcode_path/Contents/Developer"
+      - name: Install build dependencies
+        run: brew install glslang ninja || true
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure
+        run: |
+          cmake -S . -B _Build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - name: Build the emulator (all errors)
+        run: cmake --build _Build/macos --target kyty_emulator -- -k 0
+      - name: Start it without a game
+        run: |
+          file _Build/macos/kyty_emulator
+          _Build/macos/kyty_emulator --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-macos-x86_64
+          path: _Build/macos/kyty_emulator
+          if-no-files-found: error
