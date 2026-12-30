@@ -1970,7 +1970,15 @@ struct PipelineCache::ProgramCache {
 	template <typename InputInfo>
 	[[nodiscard]] bool QueueAllowed(const InputInfo& input_info) const {
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
-			return async_compute && std::ranges::find(input_info.workgroup_counts, 0u) == std::end(input_info.workgroup_counts);
+			if (!async_compute) {
+				return false;
+			}
+			if (std::ranges::find(input_info.workgroup_counts, 0u) == std::end(input_info.workgroup_counts)) {
+				return true;
+			}
+			// An indirect dispatch: only a shader that sizes a table by its group counts needs them to
+			// compile. That compile ends without a permutation, and the program is not queued again.
+			return s_ahead_mode == 2 && !indirect_failed.contains(lookup_key);
 		} else {
 			(void)input_info;
 			return true;
@@ -1980,6 +1988,8 @@ struct PipelineCache::ProgramCache {
 	std::atomic_flag* program_lock = nullptr;
 	// Under the program lock: programs a worker is compiling, with their number of jobs.
 	std::unordered_map<ProgramKey, uint32_t, ProgramKeyHash> in_flight;
+	// Under the program lock: compute programs that cannot be compiled without their group counts.
+	std::unordered_set<ProgramKey, ProgramKeyHash> indirect_failed;
 	// KYTY_COMPILE_URGENT_FIRST=1 (default off; 2026-11-19): the workers take the jobs of draws the
 	// resolve thread has just seen before the start-up backlog of the store, and the execution
 	// thread no longer waits behind queued jobs (WaitForCompile). Off: one first-in-first-out
@@ -2239,6 +2249,11 @@ struct PipelineCache::ProgramCache {
 				if (compute_pipeline != nullptr) {
 					owner->PublishComputePipeline(permutations.back().handle.id, std::move(compute_pipeline));
 				}
+			}
+		}
+		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+			if (uid == 0 && !job.stored && input_info.workgroup_counts[0] == 0) {
+				indirect_failed.insert(job.key);
 			}
 		}
 		if (const auto job_count = in_flight.find(job.key); --job_count->second == 0) {
