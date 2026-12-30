@@ -1145,7 +1145,8 @@ struct PipelineCache::ProgramCache {
 		const auto entry = programs.find(lookup_key);
 		// Compute programs are compiled by the execution thread itself, unless
 		// KYTY_ASYNC_COMPUTE_PIPELINES=1 queues them (QueueAllowed).
-		if (entry == programs.end() && ahead.stages != ProgramResolution::MaxStages && QueueAllowed(input_info)) {
+		if (entry == programs.end() && ahead.stages != ProgramResolution::MaxStages &&
+		    QueueAllowed(input_info, ahead.indirect_dispatch)) {
 			QueueCompile(stage, params, input_info, push_data_cursor, nullptr);
 		}
 		// Experiment DrawResolver: the other draw resolver materializes this program; wait for it
@@ -1234,7 +1235,7 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		if (permutation == source.permutations.end()) {
-			if (QueueAllowed(input_info)) {
+			if (QueueAllowed(input_info, ahead.indirect_dispatch)) {
 				QueueCompile(stage, params, input_info, push_data_cursor, &specialization);
 			}
 			ahead.reads.Fail();
@@ -1962,13 +1963,22 @@ struct PipelineCache::ProgramCache {
 	// compute programs and permutations its direct dispatches miss, and the worker that compiles
 	// one creates its pipeline too (owner->CreateComputePipelineOnWorker), so a new area's compute
 	// pipelines build in parallel instead of one after another on the execution thread, which
-	// waits for them in WaitForCompile. Indirect dispatches (group counts unknown ahead) stay on
-	// the execution thread. Off: exactly the earlier path.
-	PipelineCache* owner         = nullptr;
-	bool           async_compute = false;
+	// waits for them in WaitForCompile. Off: exactly the earlier path.
+	//
+	// Indirect dispatches (2026-12-30; KYTY_ASYNC_INDIRECT_COMPUTE=0 turns it off) are queued too.
+	// Their group counts are not known ahead, so the worker materializes with zero counts, as the
+	// execution thread does for an indirect dispatch: a program whose resources need a count
+	// fails to materialize there and stays with the execution thread, every other program gets
+	// the same specialization. Before, a new area's chain of indirect dispatches (20 and more
+	// new programs in one frame while a game loads) compiled one by one on the execution thread,
+	// about a second each with the other cores idle: no picture for over 20 s, and the game's
+	// own Heartbeat watchdog fired (crash reports 221, 223, 230, 235).
+	PipelineCache* owner          = nullptr;
+	bool           async_compute  = false;
+	bool           async_indirect = true;
 
 	template <typename InputInfo>
-	[[nodiscard]] bool QueueAllowed(const InputInfo& input_info) const {
+	[[nodiscard]] bool QueueAllowed(const InputInfo& input_info, bool indirect_dispatch = false) const {
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 			if (!async_compute) {
 				return false;
@@ -1978,9 +1988,10 @@ struct PipelineCache::ProgramCache {
 			}
 			// An indirect dispatch: only a shader that sizes a table by its group counts needs them to
 			// compile. That compile ends without a permutation, and the program is not queued again.
-			return s_ahead_mode == 2 && !indirect_failed.contains(lookup_key);
+			return async_indirect && (indirect_dispatch || s_ahead_mode == 2) && !indirect_failed.contains(lookup_key);
 		} else {
 			(void)input_info;
+			(void)indirect_dispatch;
 			return true;
 		}
 	}
@@ -2182,8 +2193,8 @@ struct PipelineCache::ProgramCache {
 				    .userdata                   = &reads,
 				    .read_specialization_memory = ReadAheadStrict,
 				};
-				// As the execution thread materializes compute programs (only direct dispatches
-				// are queued, so the counts are known).
+				// As the execution thread materializes compute programs. An indirect dispatch has
+				// zero counts here and there: a program that needs one is left to that thread.
 				if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 					runtime.workgroup_counts = input_info.workgroup_counts;
 				}
@@ -2693,7 +2704,10 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 	if (const char* async = std::getenv("KYTY_ASYNC_COMPUTE_PIPELINES");
 	    async != nullptr && async[0] == '1' && async[1] == '\0') {
 		m_program_cache->async_compute = true;
-		std::printf("NHL27ASYNCCS: compile workers create the compute pipelines of programs queued ahead\n");
+		const char* indirect = std::getenv("KYTY_ASYNC_INDIRECT_COMPUTE");
+		m_program_cache->async_indirect = indirect == nullptr || indirect[0] != '0' || indirect[1] != '\0';
+		std::printf("NHL27ASYNCCS: compile workers create the compute pipelines of programs queued ahead"
+		            " (indirect dispatches: %s)\n", m_program_cache->async_indirect ? "yes" : "no");
 		std::fflush(stdout);
 	}
 	m_program_cache->StartWorkers(&m_program_lock);
@@ -5055,8 +5069,8 @@ void PipelineCache::PublishComputePipeline(uint64_t program_id, std::unique_ptr<
 }
 
 // NHL27ASYNCCS: whether the first dispatches of new compute programs found their pipeline made
-// by a worker (adopted) or created it on the execution thread (inline: indirect dispatches,
-// programs the resolve thread did not see first, failed worker creates). Printed for the first 20
+// by a worker (adopted) or created it on the execution thread (inline: programs the resolve
+// thread did not see first or could not materialize, failed worker creates). Printed for the first 20
 // and then at most every 2 s.
 void PipelineCache::LogAsyncCompute(bool adopted) {
 	(adopted ? m_async_compute_adopted : m_inline_compute_created)++;

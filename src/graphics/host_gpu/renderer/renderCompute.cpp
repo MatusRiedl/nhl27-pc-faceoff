@@ -1066,6 +1066,7 @@ RenderExecutor::ResolvedDispatch* RenderExecutor::ResolveDispatchAhead(const HW:
 	}
 	ring.next = (ring.next + 1) % ResolvedDispatchRing::Size;
 	dispatch.programs.Reset();
+	dispatch.programs.indirect_dispatch = indirect;
 	dispatch.input_info = {};
 	if (indirect) {
 		// As DispatchIndirect() builds it: the group counts are only known when it executes.

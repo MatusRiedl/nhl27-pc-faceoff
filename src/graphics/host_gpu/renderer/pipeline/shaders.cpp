@@ -390,6 +390,29 @@ static bool CompileWithoutOptimizations(const GraphicContext& graphics, uint32_t
 	return graphics.amd_shader_compiler && ps_bytes >= bytes && ps_bytes < DefaultLimit;
 }
 
+// KYTY_DBG_PIPELINE_DELAY_MS=n: test only, the driver of a slower PC (a cold driver cache takes about
+// 95 ms for a graphics pipeline on a player's laptop; this PC's driver keeps a cache of its own).
+// KYTY_DBG_COMPUTE_PIPELINE_DELAY_MS=n: the same for compute pipelines (about a second each in the crash
+// reports of a first run); without it they take the first value.
+// KYTY_DBG_PIPELINE_DELAY_FROM_S=n: from n seconds after the start, so a timed menu script still works.
+static void DebugPipelineDelay(bool compute) {
+	static const auto read = [](const char* name) {
+		const char* value = std::getenv(name);
+		return value != nullptr ? std::clamp(std::atoi(value), 0, 5000) : -1;
+	};
+	static const int    graphics_delay   = std::max(read("KYTY_DBG_PIPELINE_DELAY_MS"), 0);
+	static const int    compute_only     = read("KYTY_DBG_COMPUTE_PIPELINE_DELAY_MS");
+	static const int    compute_delay    = compute_only >= 0 ? compute_only : graphics_delay;
+	static const double debug_delay_from = [] {
+		const char* value = std::getenv("KYTY_DBG_PIPELINE_DELAY_FROM_S");
+		return value != nullptr ? std::atof(value) * 1000.0 : 0.0;
+	}();
+	const int delay = compute ? compute_delay : graphics_delay;
+	if (delay != 0 && Common::StartClockMs() >= debug_delay_from) [[unlikely]] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+	}
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& pipeline,
                             const PipelineRenderingState&          rendering,
@@ -734,20 +757,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 		pipeline_info.flags |= vk::PipelineCreateFlagBits::eCaptureStatisticsKHR |
 		                       vk::PipelineCreateFlagBits::eCaptureInternalRepresentationsKHR;
 	}
-	// KYTY_DBG_PIPELINE_DELAY_MS=n: test only, the driver of a slower PC (a cold driver cache takes about
-	// 95 ms for a pipeline on a player's laptop; this PC's driver keeps a cache of its own).
-	// KYTY_DBG_PIPELINE_DELAY_FROM_S=n: from n seconds after the start, so a timed menu script still works.
-	static const int debug_delay = [] {
-		const char* value = std::getenv("KYTY_DBG_PIPELINE_DELAY_MS");
-		return value != nullptr ? std::clamp(std::atoi(value), 0, 5000) : 0;
-	}();
-	static const double debug_delay_from = [] {
-		const char* value = std::getenv("KYTY_DBG_PIPELINE_DELAY_FROM_S");
-		return value != nullptr ? std::atof(value) * 1000.0 : 0.0;
-	}();
-	if (debug_delay != 0 && Common::StartClockMs() >= debug_delay_from) [[unlikely]] {
-		std::this_thread::sleep_for(std::chrono::milliseconds(debug_delay));
-	}
+	DebugPipelineDelay(false);
 	const uint32_t ps_bytes = ps_active ? pixel_program.spirv_bytes : 0;
 	const bool     no_opt   = CompileWithoutOptimizations(graphics, ps_bytes);
 	if (no_opt) {
@@ -853,6 +863,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	// Names the shader if the driver's compiler crashes inside the call (tester log 2026-11-08:
 	// access violation in nvoglv64 under vkCreateComputePipelines with an empty cache). The thread
 	// id tells concurrent creates apart (KYTY_ASYNC_COMPUTE_PIPELINES: compile workers create too).
+	DebugPipelineDelay(true);
 	std::printf("NHL27PIPE compiling CS 0x%016llx tid=%s\n", static_cast<unsigned long long>(stats_cs),
 	            Common::Thread::GetThreadId().c_str());
 	std::fflush(stdout);
