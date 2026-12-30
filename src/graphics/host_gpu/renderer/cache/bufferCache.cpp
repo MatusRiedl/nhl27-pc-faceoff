@@ -1544,8 +1544,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size     = 0;
 	const auto                  buffer_address = buffer.CpuAddress();
-	m_memory_tracker.ForEachDownloadRange<false>(
-	    vaddr, size, [&](uint64_t address, uint64_t bytes) noexcept {
+	const auto collect = [&](uint64_t address, uint64_t bytes) noexcept {
 		    m_memory_tracker.ValidateGpuDirtyPages(m_gpu_modified_ranges, address, bytes,
 		                                           "buffer download");
 		    m_gpu_modified_ranges.ForEachInRange(address, bytes, [&](uint64_t start, uint64_t end) {
@@ -1558,7 +1557,16 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		    PublishGpuRangesVersion();
 		    ForgetColorMetadataChecks(address, bytes);
 
-	    });
+	    };
+	m_memory_tracker.ForEachDownloadRange<false>(vaddr, size, collect);
+	if constexpr (async && !merge) {
+		if (split != nullptr && !copies.empty()) {
+			for (const auto page: m_group_reads) {
+				DropGpuFills(page, TRACKER_PAGE_SIZE);
+				m_memory_tracker.ForEachDownloadRange<false>(page, TRACKER_PAGE_SIZE, collect);
+			}
+		}
+	}
 	m_last_download_bytes = 0;
 	if (copies.empty()) {
 		return false;
@@ -2299,13 +2307,14 @@ void BufferCache::FinishPendingGuestReads(uint64_t vaddr, uint64_t size) {
 			if (finished) cache->RebuildPendingReadRanges();
 		}
 	} rebuild {this};
+	std::vector<std::pair<uint64_t, uint64_t>> ranges;
 	for (size_t i = 0; i < m_pending_guest_reads.size();) {
 		const auto read = m_pending_guest_reads[i];
 		if (!(read.vaddr < vaddr + size && vaddr < read.vaddr + read.size)) {
 			++i;
 			continue;
 		}
-		m_pending_guest_reads.erase(m_pending_guest_reads.begin() + static_cast<ptrdiff_t>(i));
+		ranges.clear();
 		// The publish wrote the downloaded bytes to guest memory. Pages the GPU wrote again since
 		// keep their protection, like ForgetGpuWrite.
 		if (read.split != nullptr) {
@@ -2314,21 +2323,93 @@ void BufferCache::FinishPendingGuestReads(uint64_t vaddr, uint64_t size) {
 			g_split_gpu_wait_ns.fetch_add(FrameBreakdown::NowNs() - start, std::memory_order_relaxed);
 			(void)m_graphics.device.resetFences(1, &read.split->fence);
 			(void)read.split->command.reset({});
+			// All ranges of one copy finish together (KYTY_READ_GROUP).
+			std::erase_if(m_pending_guest_reads, [&](const PendingGuestRead& other) {
+				if (other.split != read.split) {
+					return false;
+				}
+				ranges.emplace_back(other.vaddr, other.size);
+				return true;
+			});
 			m_split_free.push_back(read.split);
 			m_split_count--;
+			i = 0;
 		} else {
+			m_pending_guest_reads.erase(m_pending_guest_reads.begin() + static_cast<ptrdiff_t>(i));
+			ranges.emplace_back(read.vaddr, read.size);
 			m_scheduler.WaitPriorityOperations(read.tick);
 		}
-		m_pending_guest_read_count.fetch_sub(1, std::memory_order_release);
+		m_pending_guest_read_count.fetch_sub(ranges.size(), std::memory_order_release);
 		rebuild.finished = true;
-		const auto first = read.vaddr & ~(TRACKER_PAGE_SIZE - 1);
-		const auto last  = (read.vaddr + read.size + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1);
-		for (auto page = first; page < last; page += TRACKER_PAGE_SIZE) {
-			if (!m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) &&
-			    !OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
-				m_memory_tracker.UnmarkRegionAsGpuModified(page, TRACKER_PAGE_SIZE);
+		for (const auto& [begin, bytes]: ranges) {
+			const auto first = begin & ~(TRACKER_PAGE_SIZE - 1);
+			const auto last  = (begin + bytes + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1);
+			for (auto page = first; page < last; page += TRACKER_PAGE_SIZE) {
+				if (!m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) &&
+				    !OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
+					m_memory_tracker.UnmarkRegionAsGpuModified(page, TRACKER_PAGE_SIZE);
+				}
 			}
 		}
+	}
+}
+
+// KYTY_READ_GROUP=1: NHL 27 reads the same 14 or so card-written pages in each frame, and each read was a round
+// trip of its own (0.1 ms on a game thread). The first read of a frame takes along the pages of the same buffer
+// that the game keeps reading. The writer of all bytes of the buffer has finished then (split reads only).
+static bool ReadGroupEnabled() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_READ_GROUP");
+		return value != nullptr && value[0] == '1';
+	}();
+	return on;
+}
+
+[[gnu::noinline]] void BufferCache::NoteGuestRead(uint64_t page) {
+	const auto now = FrameBreakdown::NowNs();
+	if (m_read_history.size() > 4096) {
+		std::erase_if(m_read_history, [now](const auto& entry) { return now - entry.second.last_ns > 1000000000ull; });
+	}
+	auto&      entry = m_read_history[page];
+	const auto gap   = now - entry.last_ns;
+	if (gap >= 2000000) {
+		entry.streak = gap <= 100000000 ? entry.streak + 1 : 0;
+	}
+	entry.last_ns = now;
+	entry.credit  = entry.streak >= 3 ? 60 : 0;
+}
+
+[[gnu::noinline]] void BufferCache::PickGroupReads(const Buffer& buffer, uint64_t skip_begin, uint64_t skip_end) {
+	constexpr size_t MaxPages = 64;
+	m_group_reads.clear();
+	const auto now   = FrameBreakdown::NowNs();
+	const auto begin = buffer.CpuAddress();
+	const auto end   = begin + buffer.Size();
+	for (auto it = m_read_history.lower_bound(begin); it != m_read_history.end() && it->first + TRACKER_PAGE_SIZE <= end;
+	     ++it) {
+		auto& [page, entry] = *it;
+		if (entry.credit == 0 || now - entry.last_ns > 100000000 || (page >= skip_begin && page < skip_end) ||
+		    !m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) ||
+		    OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
+			continue;
+		}
+		entry.credit--;
+		entry.last_ns = now;
+		m_group_reads.push_back(page);
+		if (m_group_reads.size() == MaxPages) {
+			break;
+		}
+	}
+	static uint64_t printed = 0;
+	static uint64_t reads   = 0;
+	static uint64_t pages   = 0;
+	reads++;
+	pages += m_group_reads.size();
+	if (now - printed > 5000000000ull) {
+		std::printf("NHL27READGROUP: reads=%llu with %llu more pages, known pages %zu\n",
+		            static_cast<unsigned long long>(reads), static_cast<unsigned long long>(pages), m_read_history.size());
+		printed = now;
+		reads = pages = 0;
 	}
 }
 
@@ -2498,6 +2579,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		                                                      split, &trace] {
 			const RdSplitLeave split_leave {split ? &trace.left : nullptr};
 			trace.entered = split ? FrameBreakdown::NowNs() : 0;
+			if (!on_gpu && attempt == 0 && ReadGroupEnabled()) {
+				NoteGuestRead(vaddr & ~(TRACKER_PAGE_SIZE - 1));
+			}
 			if (!m_pending_guest_reads.empty()) {
 				RdSplitSpan span(trace, RdFinish, split);
 				FinishPendingGuestReads(vaddr, size);
@@ -2548,10 +2632,24 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 				                                     [&](uint64_t begin, uint64_t end) { bytes.emplace_back(begin, end); });
 				// Shared queries stay conservative while downloads move bytes out of the ordinary
 				// dirty ranges. Publish before DownloadBufferMemory removes those ranges.
-				m_pending_guest_read_count.fetch_add(1, std::memory_order_release);
+				m_group_reads.clear();
+				if (split_copy && ReadGroupEnabled() && !bytes.empty()) {
+					PickGroupReads(buffer, first, last);
+				}
+				std::vector<PendingGuestRead> group;
+				for (const auto page: m_group_reads) {
+					PendingGuestRead other {page, TRACKER_PAGE_SIZE, 0, {}, nullptr};
+					m_gpu_modified_ranges.ForEachInRange(
+					    page, TRACKER_PAGE_SIZE, [&](uint64_t begin, uint64_t end) { other.bytes.emplace_back(begin, end); });
+					group.push_back(std::move(other));
+				}
+				m_pending_guest_read_count.fetch_add(1 + group.size(), std::memory_order_release);
 				{
 					std::unique_lock ranges_lock(m_gpu_ranges_mutex);
 					m_pending_read_ranges.Add(first, last - first);
+					for (const auto& other: group) {
+						m_pending_read_ranges.Add(other.vaddr, other.size);
+					}
 					PublishGpuRangesVersion();
 				}
 				const bool async_downloaded = [&] {
@@ -2561,6 +2659,11 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 				if (async_downloaded) {
 					trace.downloaded = true;
 					trace.bytes      = m_last_download_bytes;
+					for (auto& other: group) {
+						other.tick  = split_read != nullptr ? split_read->wait_tick : m_scheduler.CurrentTick();
+						other.split = split_read;
+						m_pending_guest_reads.push_back(std::move(other));
+					}
 					if (split_read != nullptr) {
 						split_read->buffer_id = FindBuffer(vaddr, size);
 						m_pending_guest_reads.push_back(
@@ -2577,7 +2680,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 					}
 					Common::Timeline::Mark("async-guest-read", vaddr);
 				} else {
-					m_pending_guest_read_count.fetch_sub(1, std::memory_order_release);
+					m_pending_guest_read_count.fetch_sub(1 + group.size(), std::memory_order_release);
 					RebuildPendingReadRanges();
 				}
 				return;

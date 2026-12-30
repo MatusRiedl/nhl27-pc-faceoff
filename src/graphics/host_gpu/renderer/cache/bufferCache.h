@@ -442,6 +442,10 @@ private:
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
 	                                        std::shared_ptr<SplitRead>* split = nullptr);
 	[[nodiscard]] bool LazySharedWriteEligible(uint64_t vaddr, uint64_t size);
+	// KYTY_READ_GROUP (GPU thread): pages that the game's threads read or write again and again after the card
+	// wrote them. PickGroupReads puts the ones of this buffer that hold card-written bytes in m_group_reads.
+	void NoteGuestRead(uint64_t page);
+	void PickGroupReads(const Buffer& buffer, uint64_t skip_begin, uint64_t skip_end);
 	// Experiment AsyncGuestReads (GPU thread): waits for the asynchronous guest reads overlapping
 	// the range and releases their pages that hold no newer GPU-written bytes.
 	void FinishPendingGuestReads(uint64_t vaddr, uint64_t size);
@@ -540,6 +544,13 @@ private:
 		std::shared_ptr<SplitRead>                 split; // AsyncReadback: the copy on the second queue
 	};
 	std::vector<PendingGuestRead>                     m_pending_guest_reads;
+	struct GuestReadHistory {
+		uint64_t last_ns = 0;
+		uint32_t streak  = 0; // Faults 2 to 100 ms after the one before.
+		uint32_t credit  = 0; // Copies ahead of the read that are left before the page must fault again.
+	};
+	std::map<uint64_t, GuestReadHistory>              m_read_history; // By page address.
+	std::vector<uint64_t>                             m_group_reads;  // Pages the next split read also takes.
 	std::atomic<size_t>                               m_pending_guest_read_count {0};
 	// One bit per (64 KiB chunk % 256) that a recorded fill touches (a superset). DropGpuFills runs
 	// for every written buffer binding and nearly always misses; the filter skips the fill scan.
