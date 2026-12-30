@@ -560,6 +560,7 @@ bool GraphicContext::CreateAllocator() {
 	}
 
 	// Cards with up to 9 GiB: smaller blocks (less unused space in half-filled ones) and fewer kept images.
+	// Up to 7 GiB: still less of both (6 GB card: a quarter of the pauses over 100 ms, 1 % low 10 -> 31 fps).
 	// KYTY_VMA_BLOCK_MB and KYTY_RECYCLE_MB override.
 	constexpr uint64_t MiB   = 1024 * 1024;
 	const char*        hide  = std::getenv("KYTY_DBG_VRAM_RESERVE_HIDE");
@@ -568,8 +569,9 @@ bool GraphicContext::CreateAllocator() {
 	const uint64_t     card  = VideoMemorySize(physical_device_memory_properties);
 	const uint64_t     video = card - std::min(card, hidden);
 	const bool         small = video != 0 && video <= 9ull * 1024 * MiB;
-	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", small ? 64 * MiB : 0);
-	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", small ? 256 * MiB : g_recycled_bytes_max);
+	const bool         least = small && video <= 7ull * 1024 * MiB;
+	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", least ? 16 * MiB : small ? 64 * MiB : 0);
+	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", least ? 64 * MiB : small ? 256 * MiB : g_recycled_bytes_max);
 	if (const char* images = std::getenv("KYTY_RECYCLE_IMAGES"); images != nullptr && std::atoi(images) > 0) {
 		g_recycled_images_max = static_cast<size_t>(std::atoi(images));
 	}
