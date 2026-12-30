@@ -842,6 +842,15 @@ static void PrintStageStats() {
 		const auto wr    = StageStats::g_bind_written.exchange(0, std::memory_order_relaxed);
 		std::printf("NHL27BINDS: buffer bindings/s=%.0f same-as-last=%.0f written=%.0f\n", static_cast<double>(total) / seconds,
 		            static_cast<double>(same) / seconds, static_cast<double>(wr) / seconds);
+		const auto take = [seconds](std::atomic<uint64_t>& v) { return static_cast<double>(v.exchange(0, std::memory_order_relaxed)) / seconds; };
+		using namespace StageStats;
+		const double stages = std::max(take(g_same_stages), 1.0) / 100.0;
+		std::printf("NHL27SAME: stages/s=%.0f same as the program's last draw: images=%.1f%% +buffers=%.1f%% +constants=%.1f%%"
+		            " | as any recent draw: images=%.1f%% +buffers=%.1f%% +constants=%.1f%%\n",
+		            stages * 100.0, take(g_same_last[0]) / stages, take(g_same_last[1]) / stages, take(g_same_last[2]) / stages,
+		            take(g_same_recent[0]) / stages, take(g_same_recent[1]) / stages, take(g_same_recent[2]) / stages);
+		std::printf("NHL27PASSES: passes/s=%.0f barrier calls/s=%.0f images in them/s=%.0f\n", take(g_passes), take(g_barriers),
+		            take(g_barrier_images));
 	}
 	// By operation kind: ms/s and us per operation.
 	static uint64_t last_kind_ns[8] {}, last_kind_count[8] {};

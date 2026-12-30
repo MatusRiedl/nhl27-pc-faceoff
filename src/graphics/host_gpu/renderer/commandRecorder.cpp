@@ -1,5 +1,7 @@
 #include "graphics/host_gpu/renderer/commandRecorder.h"
 
+#include "graphics/guest_gpu/stageStats.h"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -75,6 +77,10 @@ void CommandRecorder::pipelineBarrier(vk::PipelineStageFlags src_stages,
                                       const vk::MemoryBarrier* memory, uint32_t buffer_count,
                                       const vk::BufferMemoryBarrier* buffers,
                                       uint32_t image_count, const vk::ImageMemoryBarrier* images) const {
+	if (StageStats::Enabled()) {
+		StageStats::g_barriers.fetch_add(1, std::memory_order_relaxed);
+		StageStats::g_barrier_images.fetch_add(image_count, std::memory_order_relaxed);
+	}
 	if (m_stream == nullptr) {
 		m_direct.pipelineBarrier(src_stages, dst_stages, dependency, memory_count, memory,
 		                         buffer_count, buffers, image_count, images);
@@ -96,6 +102,10 @@ void CommandRecorder::pipelineBarrier(vk::PipelineStageFlags src_stages,
 }
 
 void CommandRecorder::pipelineBarrier2(const vk::DependencyInfo& dependency) const {
+	if (StageStats::Enabled()) {
+		StageStats::g_barriers.fetch_add(1, std::memory_order_relaxed);
+		StageStats::g_barrier_images.fetch_add(dependency.imageMemoryBarrierCount, std::memory_order_relaxed);
+	}
 	if (m_stream == nullptr) {
 		m_direct.pipelineBarrier2(dependency);
 		return;
@@ -208,6 +218,7 @@ void CommandRecorder::pushConstants(vk::PipelineLayout layout, vk::ShaderStageFl
 }
 
 void CommandRecorder::beginRendering(const vk::RenderingInfo& rendering) const {
+	if (StageStats::Enabled()) StageStats::g_passes.fetch_add(1, std::memory_order_relaxed);
 	if (m_stream == nullptr) {
 		m_direct.beginRendering(rendering);
 		return;

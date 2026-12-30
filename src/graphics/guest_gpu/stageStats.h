@@ -45,6 +45,11 @@ inline std::atomic<uint64_t> g_check_skipped[2] {}; // reads skipped (see GuestR
 inline std::atomic<uint64_t> g_check_unsafe[2] {}, g_check_later[2] {};
 // Buffer bindings the execution thread looks up, those its stage slot had the draw before, written.
 inline std::atomic<uint64_t> g_bind_total {0}, g_bind_same {0}, g_bind_written {0};
+// NHL27SAME: stages prepared; the tables of a stage equal to the program's last draw / to any draw since the last two
+// frames; [0] = images and samplers, [1] = with buffers, [2] = with the constants copied from the tables.
+inline std::atomic<uint64_t> g_same_stages {0}, g_same_last[3] {}, g_same_recent[3] {};
+// NHL27PASSES: render passes begun and barriers recorded.
+inline std::atomic<uint64_t> g_passes {0}, g_barriers {0}, g_barrier_images {0};
 inline std::atomic<uint64_t> g_bda_syncs {0}; // BDA synchronizations that scanned for CPU-dirty pages
 inline std::atomic<uint64_t> g_ops {0}; // operations the execution thread ran (written by it only)
 // Execution-thread time and count by operation kind (GpuOperationKind; execution thread only).
