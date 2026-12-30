@@ -30,6 +30,10 @@ struct Chain {
 inline std::array<Chain, Chains>                  g_chains;
 inline std::array<std::atomic<uint64_t>, Packets> g_packets;
 
+inline std::atomic<uint64_t>                      g_calls {0};
+inline std::atomic<uint64_t>                      g_refused {0};
+inline std::atomic<uint64_t>                      g_refused_from {0};
+
 [[nodiscard]] inline bool Enabled() noexcept {
 	static const bool on = std::getenv("KYTY_DBG_DRAW_FROM") != nullptr;
 	return on;
@@ -50,7 +54,10 @@ __attribute__((noinline)) inline void Written(const uint32_t* packet, const uint
         key       = (key ^ v) * 0x100000001b3ull;
         key ^= key >> 29u;
 	};
+	g_calls.fetch_add(1, std::memory_order_relaxed);
 	if (packet == nullptr || !is_code(*slot)) {
+		g_refused.fetch_add(1, std::memory_order_relaxed);
+		g_refused_from.store(*slot, std::memory_order_relaxed);
 		return;
 	}
 	add(*slot);
@@ -116,7 +123,8 @@ inline void Ran(const uint32_t* packet, uint64_t now_ns) {
 		}
 	}
 	std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ran > b.ran; });
-	std::printf("NHL27DRAWFROM: all=%" PRIu64 " chains=%zu\n", all, rows.size());
+	std::printf("NHL27DRAWFROM: all=%" PRIu64 " chains=%zu calls=%" PRIu64 " refused=%" PRIu64 " last=0x%" PRIx64 " table=%p\n", all,
+	            rows.size(), g_calls.exchange(0), g_refused.exchange(0), g_refused_from.load(), static_cast<void*>(&g_chains));
 	for (size_t i = 0; i < rows.size() && i < 60; ++i) {
 		const auto& chain = g_chains[rows[i].id];
 		std::printf("NHL27DRAWFROM: ran=%" PRIu64 " written=%" PRIu64 " %s", rows[i].ran, rows[i].written,
