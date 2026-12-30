@@ -9,9 +9,7 @@
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <type_traits>
@@ -85,9 +83,6 @@ public:
 				QueueCpuDirty(manager);
 				manager->ChangeState<DirtySource::Cpu, true>(manager->GetCpuAddr() + offset, bytes);
 				m_cpu_generation.fetch_add(1, std::memory_order_release);
-				if (bytes == 1 && HotPageLimit() != 0) {
-					NoteHotFault(manager, offset / TRACKER_PAGE_SIZE);
-				}
 				return false;
 			}();
 			if (should_flush) {
@@ -356,7 +351,6 @@ public:
 	void MarkRegionAsGpuModifiedUnlessCpuDirty(uint64_t vaddr, uint64_t size, Func&& func) {
 		CheckNotInUploadCallback();
 		PageWriteSeq::RaiseCurrent(vaddr, size);
-		RetireHotPages(vaddr, size, true, true);
 		std::vector<std::pair<uint64_t, uint64_t>> runs;
 		Iterate<true>(vaddr, size, [&](RegionManager* manager, uint64_t offset, uint64_t bytes) {
 			std::scoped_lock lock(manager->lock);
@@ -369,31 +363,12 @@ public:
 		}
 	}
 
-	// KYTY_HOT_PAGES=<n> (0 = off): pages with n write faults within a second are not protected any
-	// more. NHL 27 writes about 35 pages again and again (up to 25 faults a frame on one page, 60 % of
-	// all faults). Their writes are found by comparing them with a copy before the first operation after
-	// a boundary (see RegionManager::AdvanceWriteEpoch: an operation needs the writes of earlier epochs).
-	[[nodiscard]] static uint32_t HotPageLimit() {
-		static const uint32_t limit = [] {
-			const char* value = std::getenv("KYTY_HOT_PAGES");
-			return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : 0u;
-		}();
-		return limit;
-	}
-	// Command thread, before it stamps an operation that follows a boundary.
-	void ScanHotPages();
-	// Before guest memory is unmapped: the scan reads the pages.
-	void ForgetHotPages(uint64_t vaddr, uint64_t size) { RetireHotPages(vaddr, size, false, false); }
-
 	template <typename RangeFunc, typename UploadFunc>
 	void ForEachUploadRange(uint64_t vaddr, uint64_t size, bool is_written, RangeFunc&& range_func,
 	                        UploadFunc&& upload_func) {
 		static_assert(std::is_nothrow_invocable_v<RangeFunc&, uint64_t, uint64_t>);
 		static_assert(std::is_nothrow_invocable_v<UploadFunc&>);
 		CheckNotInUploadCallback();
-		if (is_written) {
-			RetireHotPages(vaddr, size, true, true);
-		}
 		const auto* previous_upload_owner = std::exchange(s_upload_owner, this);
 		Iterate<true>(vaddr, size, [&](RegionManager* manager, uint64_t offset, uint64_t bytes) {
 			// A read-only use of a range without CPU-dirty pages has nothing to upload (a CPU write racing
@@ -462,28 +437,6 @@ private:
 		}
 		return false;
 	}
-
-	struct HotPage {
-		RegionManager* manager = nullptr;
-		uint32_t       page    = 0;
-		uint32_t       second  = 0; // of the last write found
-		bool           known   = false;
-	};
-	static constexpr size_t MaxHotPages = 256;
-	void NoteHotFault(RegionManager* manager, uint64_t page) noexcept;
-	// The range's hot pages become normal ones; `never`: for good (the card writes them), `check`: a
-	// write not yet found makes the page CPU dirty. Called before the card's ownership is marked: the
-	// comparison must not read a page the card owns.
-	void RetireHotPages(uint64_t vaddr, uint64_t size, bool never, bool check);
-	void RetireHotPage(size_t index, bool check);
-	bool HotPageChanged(size_t index, bool keep);
-
-	std::mutex                              m_hot_mutex; // taken before region locks
-	std::vector<HotPage>                    m_hot_pages;
-	std::unique_ptr<uint8_t[]>              m_hot_copies;
-	std::array<std::atomic<uint64_t>, 64>   m_hot_wanted {};
-	std::atomic<uint32_t>                   m_hot_wanted_count {0};
-	std::vector<uint64_t>                   m_hot_never;
 
 	static void    ValidateRange(uint64_t vaddr, uint64_t size);
 	RegionManager* GetOrCreateRegion(uint64_t index);

@@ -80,9 +80,6 @@ public:
 	// Writes a small CPU-visible label into an existing buffer without a page readback.
 	bool                   TryWriteLabel(uint64_t vaddr, const void* data, uint64_t size);
 	void                   InvalidateMemory(uint64_t vaddr, uint64_t size);
-	// See MemoryTracker::ScanHotPages.
-	void ScanHotPages() { m_memory_tracker.ScanHotPages(); }
-	void ForgetHotPages(uint64_t vaddr, uint64_t size) { m_memory_tracker.ForgetHotPages(vaddr, size); }
 	// See MemoryTracker::MarkCpuDirtyAhead.
 	uint64_t MarkCpuDirtyAhead(uint64_t vaddr, uint64_t size) noexcept {
 		return m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);

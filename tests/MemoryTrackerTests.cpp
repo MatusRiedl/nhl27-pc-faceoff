@@ -749,94 +749,6 @@ void TestConsumeCpuWrites() {
   Release(memory);
 }
 
-// Run with KYTY_HOT_PAGES=3 as "--hot-pages" (the limit is read once).
-void TestHotPages() {
-  TrackerHarness harness;
-  auto &tracker = harness.tracker;
-  auto &page_manager = harness.page_manager;
-  const auto page_size = page_manager.GetPageSize();
-  auto *memory = static_cast<uint8_t *>(Allocate(page_manager, 3));
-  const auto address = reinterpret_cast<uint64_t>(memory);
-  const auto upload = [&](bool written = false) {
-    tracker.ForEachUploadRange(
-        address, page_size * 3, written, [](uint64_t, uint64_t) noexcept {},
-        []() noexcept {});
-  };
-  const auto fault = [&](uint64_t page) {
-    tracker.InvalidateRegion(address + page * page_size, 1, [] {});
-    upload();
-  };
-  // Time passes a second between faults at worst once: six faults give three in one second.
-  for (int i = 0; i < 6; i++) {
-    fault(1);
-  }
-  tracker.ScanHotPages();
-  Check(tracker.IsRegionCpuModified(address + page_size, 1),
-        "a new hot page was not uploaded once");
-  upload();
-  Check(Protection(memory + page_size) == PAGE_READWRITE,
-        "a hot page was protected by its upload");
-  Check(Protection(memory) == PAGE_READONLY &&
-            Protection(memory + page_size * 2) == PAGE_READONLY,
-        "a hot page's neighbour is not protected");
-  tracker.ScanHotPages();
-  Check(!tracker.IsRegionCpuModified(address, page_size * 3),
-        "an unchanged hot page counts as written");
-
-  // A write without a fault is found, and belongs to the operations stamped after the scan.
-  memory[page_size + 100] = 7;
-  const auto epoch = Libs::Graphics::RegionManager::AdvanceWriteEpoch();
-  tracker.ScanHotPages();
-  uint64_t bytes = 0;
-  uint32_t first_left = 0;
-  const bool left = tracker.ForEachCpuDirtySpanBefore(
-      address, page_size * 3, epoch, first_left,
-      [&](uint64_t, uint64_t size) { bytes += size; });
-  Check(!left && bytes == page_size, "a hot page's write was not found");
-  upload();
-
-  // The same with a fault next to the page after the boundary: its window makes the hot page dirty
-  // with the new epoch before the scan.
-  memory[page_size + 100] = 9;
-  const auto second_epoch = Libs::Graphics::RegionManager::AdvanceWriteEpoch();
-  tracker.MarkCpuDirtyAhead(address, page_size * 3);
-  tracker.ScanHotPages();
-  bytes = 0;
-  tracker.ForEachCpuDirtySpanBefore(
-      address, page_size * 3, second_epoch, first_left,
-      [&](uint64_t, uint64_t size) { bytes += size; });
-  Check(bytes == page_size, "a hot page's write took a neighbour's later epoch");
-  upload();
-
-  // The card writes the pages: the hot page ends, its last write is not lost, and it stays normal.
-  memory[page_size + 101] = 8;
-  uint64_t marked = 0;
-  tracker.MarkRegionAsGpuModifiedUnlessCpuDirty(
-      address, page_size * 3, [&](uint64_t, uint64_t size) { marked += size; });
-  Check(marked == page_size * 2 &&
-            tracker.IsRegionCpuModified(address + page_size, 1),
-        "a write to a hot page was lost when the card took the pages");
-  tracker.UnmarkRegionAsGpuModified(address, page_size * 3);
-  for (int i = 0; i < 6; i++) {
-    fault(1);
-  }
-  tracker.ScanHotPages();
-  upload();
-  Check(Protection(memory + page_size) == PAGE_READONLY,
-        "a page the card writes became hot again");
-
-  // Freeing the memory ends a hot page as well.
-  for (int i = 0; i < 6; i++) {
-    fault(0);
-  }
-  tracker.ScanHotPages();
-  upload();
-  Check(Protection(memory) == PAGE_READWRITE, "the page is not hot");
-  tracker.UntrackMemory(address, page_size * 3);
-  Release(memory);
-  tracker.ScanHotPages();
-}
-
 void TestGpuMarkingSkipsCpuDirtyPages() {
   TrackerHarness harness;
   auto &tracker = harness.tracker;
@@ -1681,11 +1593,6 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "--benchmark-clean-upload") == 0) {
     BenchmarkCleanUploads();
-    return 0;
-  }
-  if (argc == 2 && std::strcmp(argv[1], "--hot-pages") == 0) {
-    TestHotPages();
-    std::puts("MemoryTrackerTests: hot pages passed");
     return 0;
   }
   TestGuestRange();

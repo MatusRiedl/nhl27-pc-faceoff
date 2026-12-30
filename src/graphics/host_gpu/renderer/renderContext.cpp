@@ -415,7 +415,6 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size) {
 		if (discard) {
 			m_buffer_cache.DiscardMemory(vaddr, size, UnmapDiscardMode() == 2);
 		}
-		m_buffer_cache.ForgetHotPages(vaddr, size);
 		m_buffer_cache.InvalidateMemory(vaddr, size);
 		m_buffer_cache.ForgetAddressReads(vaddr, size);
 		if (FrameBreakdown::Enabled()) {
