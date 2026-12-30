@@ -6,13 +6,11 @@
 
 namespace Common::LockTest {
 
-enum Counter : uint32_t { MutexBusy, MutexSpinWon, MutexSleep, MutexHandOver, SemaSleep, SemaExtraWake, SemaSpinWon, CondSleep, CounterCount };
+enum Counter : uint32_t { MutexBusy, MutexSpinWon, MutexSleep, MutexHandOver, SemaSleep, SemaExtraWake, CondSleep, CounterCount };
 
 struct State {
 	// Nanoseconds a thread looks at a busy mutex before it sleeps. 1: hand the mutex to the oldest waiter, as before.
 	alignas(64) std::atomic<int64_t> mutex_spin_ns {10000};
-	// Nanoseconds a thread looks at a semaphore before it sleeps, 0: none.
-	std::atomic<int64_t> sema_spin_ns {0};
 	alignas(64) std::atomic<uint64_t> counters[CounterCount] {};
 };
 static_assert(sizeof(State) == 128);

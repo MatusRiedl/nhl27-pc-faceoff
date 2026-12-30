@@ -1326,7 +1326,7 @@ static int64_t MutexSpinNanos() {
 	return Common::LockTest::g_state.mutex_spin_ns.load(std::memory_order_relaxed);
 }
 
-static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_us) {
+__attribute__((hot)) static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_us) {
 	EXIT_IF(mutex == nullptr);
 
 	auto* self = g_pthread_self;
@@ -1334,7 +1334,7 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 
 	std::unique_lock lock(mutex->m);
 
-	if (mutex->owner == self) {
+	if (mutex->owner == self) [[unlikely]] {
 		if (mutex->type == 2) {
 			if (mutex->count == UINT32_MAX) {
 				return EAGAIN;
@@ -1345,7 +1345,7 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 		return EDEADLK;
 	}
 
-	if (mutex->owner == nullptr) {
+	if (mutex->owner == nullptr) [[likely]] {
 		mutex->owner = self;
 		mutex->count = 1;
 		return OK;
@@ -1451,7 +1451,7 @@ static int NativeMutexTrylock(PthreadMutexPrivate* mutex) {
 	return OK;
 }
 
-static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nullptr) {
+__attribute__((hot)) static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nullptr) {
 	EXIT_IF(mutex == nullptr);
 
 	auto* self = g_pthread_self;
@@ -1459,7 +1459,7 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 
 	std::unique_lock lock(mutex->m);
 
-	if (mutex->owner != self) {
+	if (mutex->owner != self) [[unlikely]] {
 		return EPERM;
 	}
 
@@ -1473,7 +1473,7 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 		return OK;
 	}
 
-	if (auto* waiter = mutex->first_waiter) {
+	if (auto* waiter = mutex->first_waiter; waiter != nullptr) [[unlikely]] {
 		if (MutexSpinNanos() == 1 || waiter->losses >= MUTEX_MAX_LOSSES) {
 			// Transfer ownership in FIFO order before waking the selected waiter.
 			NativeMutexRemoveWaiter(mutex, waiter);

@@ -2,7 +2,6 @@
 #include "kernel/semaphore.h"
 
 #include "common/assert.h"
-#include "common/lockTest.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -12,8 +11,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <immintrin.h>
 #include <limits>
 #include <unordered_map>
 #include <vector>
@@ -226,23 +223,6 @@ KernelSemaPrivate::Result KernelSemaPrivate::Wait(int need_count, uint32_t* ptr_
 	waiter.need_count = need_count;
 	AddWaiter(&waiter);
 
-	if (const auto spin_ns = Common::LockTest::g_state.sema_spin_ns.load(std::memory_order_relaxed);
-	    spin_ns > 0 && (infinitely || micros >= 1000)) {
-		m_mutex.Unlock();
-		const auto spin_end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spin_ns);
-		bool       ready    = false;
-		do {
-			for (int i = 0; i < 8 && !ready; i++) {
-				_mm_pause();
-				ready = std::atomic_ref<bool>(waiter.ready).load(std::memory_order_relaxed);
-			}
-		} while (!ready && std::chrono::steady_clock::now() < spin_end);
-		m_mutex.Lock();
-		if (waiter.ready) {
-			Common::LockTest::Count(Common::LockTest::SemaSpinWon);
-		}
-	}
-
 	while (!waiter.ready) {
 		if ((elapsed >= micros && !infinitely)) {
 			RemoveWaiter(&waiter);
@@ -250,16 +230,12 @@ KernelSemaPrivate::Result KernelSemaPrivate::Wait(int need_count, uint32_t* ptr_
 			return Result::TimedOut;
 		}
 
-		Common::LockTest::Count(Common::LockTest::SemaSleep);
 		if (infinitely) {
 			m_cond_var.WaitFor(&m_mutex, SIGNAL_APC_POLL_MICROS);
 		} else {
 			m_cond_var.WaitFor(&m_mutex, micros - elapsed);
 		}
 
-		if (!waiter.ready) {
-			Common::LockTest::Count(Common::LockTest::SemaExtraWake);
-		}
 		m_mutex.Unlock();
 		LibKernel::KernelDispatchPendingSignalForCurrentThread();
 		m_mutex.Lock();
