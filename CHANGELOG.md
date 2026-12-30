@@ -12,6 +12,9 @@ Newest first. Download: [the release page](../../releases/latest).
   asked to change a graphics command that was not there (empty memory), and the emulator ended the game. It now refuses
   that one request, as it already did for similar ones, and writes it to the log. Found through a crash report; we do
   not know yet why the command was empty, and whether the game runs on cleanly after it.
+- 📁 **A clear message when the emulator cannot create its own folders.** The start ended with "Not implemented". It now
+  says which folder could not be created, the usual reasons (write-protected folder, full disk, security software) and
+  what to do. Found through a crash report.
 - 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
   damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
   damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
