@@ -1911,6 +1911,26 @@ static uint64_t BdaTableStartSize() {
 	return std::min<uint64_t>(start, BufferCache::BDA_PAGETABLE_SIZE);
 }
 
+static uint64_t DirectUploadBytes(GraphicContext& graphics) {
+	if (const char* value = std::getenv("KYTY_UPLOAD_DIRECT"); value != nullptr) {
+		return std::min<uint64_t>(std::strtoull(value, nullptr, 10), 1024) * MiB;
+	}
+	// Only a card whose whole memory the CPU can write: without Resizable BAR that window is about 256 MB.
+	const auto& memory = graphics.physical_device_memory_properties;
+	const auto  wanted = vk::MemoryPropertyFlagBits::eDeviceLocal | vk::MemoryPropertyFlagBits::eHostVisible |
+	                    vk::MemoryPropertyFlagBits::eHostCoherent;
+	if (graphics.physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
+		return 0;
+	}
+	for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
+		if ((memory.memoryTypes[i].propertyFlags & wanted) == wanted &&
+		    memory.memoryHeaps[memory.memoryTypes[i].heapIndex].size >= 4096 * MiB) {
+			return (graphics.GetTotalMemoryBudget() <= 6656 * MiB ? 64 : 128) * MiB;
+		}
+	}
+	return 0;
+}
+
 BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
                          PageManager& page_manager, TextureCache& texture_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_fault_manager(graphics, scheduler, *this),
@@ -1925,15 +1945,16 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
 	// KYTY_UPLOAD_DIRECT=<MB>: the CPU writes uploads of game buffers into the card's own memory (Resizable BAR), so the
-	// card copies them at the speed of its memory and does not wait for the bus. 0 = through system memory.
-	if (const char* value = std::getenv("KYTY_UPLOAD_DIRECT"); value != nullptr && std::atoi(value) > 0) {
-		m_direct_staging = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream,
-		                                                  static_cast<uint64_t>(std::atoi(value)) * MiB);
+	// card copies them at the speed of its memory and does not wait for the bus (about 16 MB a frame: 0.7 -> 0.26 ms of
+	// card time in play). 0 = through system memory. Default: 128 MB, 64 MB on cards up to about 7 GB.
+	if (const uint64_t ring = DirectUploadBytes(graphics); ring != 0) {
+		m_direct_staging = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream, ring);
 		if (!m_direct_staging->IsCoherent()) {
 			m_direct_staging.reset();
 		}
-		std::printf("NHL27UPLOAD: direct uploads %s\n", m_direct_staging ? "on" : "not possible");
 	}
+	std::printf("NHL27UPLOAD: direct uploads, %llu MB\n",
+	            static_cast<unsigned long long>(m_direct_staging ? m_direct_staging->Size() / MiB : 0));
 	m_gds_buffer.Flush(0, m_gds_buffer.Size());
 	SetVulkanObjectNameF(m_graphics.device, m_bda_pagetable_buffer->Handle(),
 	                     "BDA Page Table Buffer");
