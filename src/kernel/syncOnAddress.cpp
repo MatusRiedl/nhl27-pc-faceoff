@@ -1,5 +1,6 @@
 #include "kernel/syncOnAddress.h"
 
+#include "common/lockTest.h"
 #include "common/threads.h"
 #include "libs/errno.h"
 
@@ -208,6 +209,7 @@ int WaitPortable(volatile T* address, T expected, const WaitDeadline& deadline,
 			break;
 		}
 
+		Common::LockTest::Count(Common::LockTest::AddressSleep);
 		(void)waiter.condition.WaitFor(&entry->mutex, slice_micros);
 		entry->mutex.Unlock();
 		PollSignals(signal_poll);

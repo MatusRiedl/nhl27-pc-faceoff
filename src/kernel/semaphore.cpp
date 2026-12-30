@@ -2,6 +2,7 @@
 #include "kernel/semaphore.h"
 
 #include "common/assert.h"
+#include "common/lockTest.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -230,12 +231,16 @@ KernelSemaPrivate::Result KernelSemaPrivate::Wait(int need_count, uint32_t* ptr_
 			return Result::TimedOut;
 		}
 
+		Common::LockTest::Count(Common::LockTest::SemaSleep);
 		if (infinitely) {
 			m_cond_var.WaitFor(&m_mutex, SIGNAL_APC_POLL_MICROS);
 		} else {
 			m_cond_var.WaitFor(&m_mutex, micros - elapsed);
 		}
 
+		if (!waiter.ready) {
+			Common::LockTest::Count(Common::LockTest::SemaExtraWake);
+		}
 		m_mutex.Unlock();
 		LibKernel::KernelDispatchPendingSignalForCurrentThread();
 		m_mutex.Lock();
