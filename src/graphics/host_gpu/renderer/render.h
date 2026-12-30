@@ -464,6 +464,7 @@ private:
 	[[nodiscard]] bool DepthStencilCopy(CommandBuffer& buffer);
 	[[nodiscard]] bool CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo& draw,
 	                                   const DrawEmitInfo& emit, DrawRenderState& state);
+	struct AheadRetry;
 	struct DrawRenderStorage;
 	struct ColorTargetMemo;
 	struct DepthTargetMemo;

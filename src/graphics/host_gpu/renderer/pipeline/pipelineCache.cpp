@@ -4685,6 +4685,42 @@ void PipelineCache::BeginAheadDraw() noexcept {
 	ProgramCache::ahead_queued.reset();
 }
 
+bool PipelineCache::AheadDrawQueued() noexcept {
+	return ProgramCache::ahead_queued.has_value();
+}
+
+void PipelineCache::QueueAheadRetry(std::function<void()> retry) {
+	if (!m_ahead_ready.load(std::memory_order_acquire)) {
+		return;
+	}
+	{
+		const std::lock_guard lock(m_retry_mutex);
+		// Many draws share a new program. Those that are left out make their pipeline themselves.
+		if (m_retries.size() >= 512) {
+			return;
+		}
+		m_retries.push_back(std::move(retry));
+	}
+	m_retry_ready.notify_one();
+}
+
+void PipelineCache::RetryAhead() {
+	KYTY_PROFILER_THREAD("Thread_AheadRetry");
+	for (;;) {
+		std::function<void()> retry;
+		{
+			std::unique_lock lock(m_retry_mutex);
+			m_retry_ready.wait(lock, [this] { return m_retry_stop.load() || !m_retries.empty(); });
+			if (m_retry_stop.load()) {
+				return;
+			}
+			retry = std::move(m_retries.front());
+			m_retries.pop_front();
+		}
+		retry();
+	}
+}
+
 bool PipelineCache::AwaitAheadPrograms() {
 	if (s_ahead_mode != 2 || !ProgramCache::ahead_queued || !m_ahead_ready.load(std::memory_order_acquire)) {
 		return false;
@@ -4704,7 +4740,7 @@ bool PipelineCache::AwaitAheadPrograms() {
 			}
 		}
 		// The worker may need the execution thread (a page the GPU wrote): never wait without an end.
-		if (std::chrono::steady_clock::now() - begin > std::chrono::seconds(2)) {
+		if (m_retry_stop.load(std::memory_order_relaxed) || std::chrono::steady_clock::now() - begin > std::chrono::seconds(4)) {
 			m_ahead_timeouts.fetch_add(1, std::memory_order_relaxed);
 			return false;
 		}
@@ -4768,6 +4804,9 @@ void PipelineCache::StartAhead() {
 	for (int i = 0; i < threads; i++) {
 		m_ahead_threads.emplace_back([this] { BuildAhead(); });
 	}
+	for (int i = 0; i < 4; i++) {
+		m_retry_threads.emplace_back([this] { RetryAhead(); });
+	}
 	m_ahead_until.store((std::chrono::steady_clock::now() + std::chrono::minutes(2)).time_since_epoch() /
 	                        std::chrono::nanoseconds(1),
 	                    std::memory_order_relaxed);
@@ -4780,6 +4819,15 @@ void PipelineCache::StopAhead() {
 	if (m_ahead_threads.empty()) {
 		return;
 	}
+	{
+		const std::lock_guard lock(m_retry_mutex);
+		m_retry_stop.store(true);
+	}
+	m_retry_ready.notify_all();
+	for (auto& thread: m_retry_threads) {
+		thread.join();
+	}
+	m_retry_threads.clear();
 	m_ahead.Stop();
 	for (auto& thread: m_ahead_threads) {
 		thread.join();

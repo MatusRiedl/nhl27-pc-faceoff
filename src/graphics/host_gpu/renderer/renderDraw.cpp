@@ -1810,6 +1810,48 @@ static bool PixelShaderActive(const HW::Context& ctx, const HW::Shader& shaders,
 	        PixelShaderHasDepthOrCoverageSideEffects(ctx.GetShaderRegisters()));
 }
 
+static void PredictDrawPipeline(PipelineCache& cache, const HW::Context& context, const HW::UserConfig& user_config,
+                                const DrawRenderState& state, uint32_t color_output_mask) {
+	vk::PrimitiveTopology topology {};
+	if (state.programs.vertex[0] && GetDrawTopology(user_config, topology)) {
+		cache.NoteGraphicsAhead(context, user_config, state.vertex_info[0], state.ps_active ? &state.ps_input_info : nullptr,
+		                        state.programs, topology, color_output_mask);
+	}
+}
+
+// KYTY_PIPELINE_AHEAD=2: a draw whose shader is new. Once a worker has compiled it, the draw is resolved again, only
+// to predict its pipeline: the draw itself is left to the execution thread, as without this.
+struct RenderExecutor::AheadRetry {
+	HW::Context    context;
+	HW::UserConfig user_config;
+	HW::Shader     shaders;
+
+	void Run(PipelineCache& cache) const {
+		static thread_local const auto storage  = std::make_unique<DrawRenderStorage>();
+		static thread_local const auto programs = std::make_unique<ProgramResolution>();
+		auto&      state             = storage->state;
+		const auto color_output_mask = DrawColorOutputMask(context);
+		// The pixel and the vertex program can each be new, and then their permutations.
+		for (int tries = 0; tries < 6; tries++) {
+			ResetDrawRenderState(state, false);
+			programs->Reset();
+			state.ps_active = PixelShaderActive(context, shaders, color_output_mask);
+			PipelineCache::BeginAheadDraw();
+			RefreshShaderPrograms(cache, context, shaders, user_config, color_output_mask, state, programs.get());
+			if (!programs->reads.Failed()) {
+				PredictDrawPipeline(cache, context, user_config, state, color_output_mask);
+				return;
+			}
+			if (!PipelineCache::AheadDrawQueued()) {
+				// Another thread has the program in use, or the draw cannot be resolved ahead.
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			} else if (!cache.AwaitAheadPrograms()) {
+				return;
+			}
+		}
+	}
+};
+
 RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context&    context,
                                                                const HW::UserConfig& user_config,
                                                                const HW::Shader&     shaders,
@@ -1850,28 +1892,18 @@ RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context
 	PipelineCache::BeginAheadDraw();
 	RefreshShaderPrograms(m_context.GetPipelineCache(), context, shaders, user_config,
 	                      color_output_mask, state, &draw.programs);
-	// KYTY_PIPELINE_AHEAD=2: the pixel and the vertex program can each be new, and then their
-	// permutations.
-	for (int tries = 0; PipelineCache::AheadMode() == 2 && draw.programs.reads.Failed() && tries < 4 &&
-	                    m_context.GetPipelineCache().AwaitAheadPrograms();
-	     tries++) {
-		ResetDrawRenderState(state, false);
-		draw.programs.Reset();
-		state.ps_active = PixelShaderActive(context, shaders, color_output_mask);
-		RefreshShaderPrograms(m_context.GetPipelineCache(), context, shaders, user_config,
-		                      color_output_mask, state, &draw.programs);
+	if (PipelineCache::AheadMode() == 2 && draw.programs.reads.Failed() && PipelineCache::AheadDrawQueued()) [[unlikely]] {
+		// The register snapshots end with the operation: the retry has its own.
+		auto retry = std::make_shared<AheadRetry>(AheadRetry {context, user_config, shaders});
+		m_context.GetPipelineCache().QueueAheadRetry(
+		    [&cache = m_context.GetPipelineCache(), retry = std::move(retry)] { retry->Run(cache); });
 	}
 	GuestReadLog::NoteResolved(draw.programs.reads);
 	if (draw.programs.reads.Failed()) {
 		return nullptr;
 	}
 	if (PipelineCache::AheadMode() != 0) [[unlikely]] {
-		vk::PrimitiveTopology topology {};
-		if (state.programs.vertex[0] && GetDrawTopology(user_config, topology)) {
-			m_context.GetPipelineCache().NoteGraphicsAhead(context, user_config, state.vertex_info[0],
-			                                               state.ps_active ? &state.ps_input_info : nullptr,
-			                                               state.programs, topology, color_output_mask);
-		}
+		PredictDrawPipeline(m_context.GetPipelineCache(), context, user_config, state, color_output_mask);
 	}
 	// Published to the execution thread with the operation that carries it.
 	draw.busy.store(true, std::memory_order_relaxed);

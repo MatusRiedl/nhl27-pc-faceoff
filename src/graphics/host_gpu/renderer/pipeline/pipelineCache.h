@@ -18,7 +18,10 @@
 
 #include <cstddef>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -284,9 +287,12 @@ public:
 	// Resolve threads, mode 2. A draw with a new shader cannot be resolved until a worker has compiled
 	// it, so its pipeline was never predicted, and a new scene consists of such draws. BeginAheadDraw
 	// forgets the last draw; AwaitAheadPrograms waits for the program the draw queued: true = resolve
-	// the draw again.
+	// the draw again. That is done on threads of its own (QueueAheadRetry), so the draws behind this
+	// one queue their programs meanwhile.
 	static void BeginAheadDraw() noexcept;
+	static bool AheadDrawQueued() noexcept;
 	bool        AwaitAheadPrograms();
+	void        QueueAheadRetry(std::function<void()> retry);
 	void NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
 	                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
 	                       const GraphicsPrograms& programs, vk::PrimitiveTopology topology,
@@ -378,6 +384,12 @@ private:
 	std::atomic_uint64_t                                    m_ahead_none {0};    // draws without a prediction
 	std::atomic_uint64_t                                    m_ahead_retries {0}; // waits for a new program
 	std::atomic_uint64_t                                    m_ahead_timeouts {0};
+	std::mutex                                              m_retry_mutex;
+	std::condition_variable                                 m_retry_ready;
+	std::deque<std::function<void()>>                       m_retries;
+	std::vector<std::thread>                                m_retry_threads;
+	std::atomic_bool                                        m_retry_stop {false};
+	void                                                    RetryAhead();
 	[[nodiscard]] bool PredictGraphicsKey(const HW::Context& ctx, const HW::UserConfig& user_config,
 	                                      const ShaderVertexInputInfo& vertex_info,
 	                                      const ShaderPixelInputInfo* pixel_info, const GraphicsPrograms& programs,
