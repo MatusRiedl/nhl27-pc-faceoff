@@ -115,6 +115,9 @@ struct ProgramResolution {
 	std::array<ShaderRecompiler::IR::ResourceSpecialization, MaxStages> specializations;
 	GuestReadLog                                                        reads;
 	uint32_t                                                            stages = 0;
+	// Set by the resolve thread for an indirect dispatch (its group counts are not known ahead);
+	// Reset() leaves it alone.
+	bool                                                                indirect_dispatch = false;
 
 	void Reset() {
 		reads.Clear();
