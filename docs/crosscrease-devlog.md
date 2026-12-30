@@ -15,5 +15,9 @@ opt-out, PID, application ID, assets, ping, disconnect, reconnect with stable
 timestamp and cancellation during an idle read. For a live check, launch the
 built emulator directly with the game directory, SDL dummy audio and controller
 volume zero. Discord acknowledged SET_ACTIVITY with cover=1 and badge=1.
-This verifies asset fields, not the rendered card. The packaged Faceoff.exe
-build picker, other versions and the separate CrossCrease adapter were not tested.
+The owner confirmed the rendered card on direct launch and again through
+Faceoff 0.70.3. An isolated launcher copy initially updated to stock RC18.
+After selecting the local discord build in its own faceoff.json and restarting,
+Play launched the verified custom executable. Its log confirmed PPSA34063
+and Discord accepted both images. Stock RC18 and the separate CrossCrease
+adapter were not tested for this change.
