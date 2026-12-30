@@ -1,6 +1,5 @@
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
-#include "common/slowTest.h"
 #include "common/eventTrace.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/renderer/bindEpoch.h"
@@ -1434,7 +1433,6 @@ GpuOperation CommandProcessor::MakeOperation(GpuOperationKind kind) {
 	operation.num_instances = m_num_instances_stage;
 	operation.after_wait    = std::exchange(m_wait_since_operation, false);
 	operation.write_epoch   = RegionManager::CurrentWriteEpoch();
-	Common::SlowTest::Spin(Common::SlowTest::Kind::Command, 250);
 	if (m_pipeline == nullptr) {
 		operation.state = {&m_ctx, &m_ucfg, &m_sh_ctx};
 	} else if (kind == GpuOperationKind::Callback) {

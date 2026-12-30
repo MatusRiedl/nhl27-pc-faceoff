@@ -1,4 +1,3 @@
-#include "common/slowTest.h"
 #include "common/eventTrace.h"
 #include "graphics/host_gpu/renderer/sync.h"
 
@@ -62,7 +61,6 @@ uint64_t ReadReferenceClock() {
 uint64_t PrepareVideoOutFlip(CommandBuffer& buffer, int handle, int index, int flip_mode,
                              int64_t flip_arg) {
 	FrameDump::OnGuestFlip(buffer);
-	Common::SlowTest::OnFlip();
 	for (;;) {
 		uint64_t   request_id = 0;
 		auto&      video_out  = buffer.GetContext().GetVideoOut();

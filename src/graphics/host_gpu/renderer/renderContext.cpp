@@ -1,6 +1,5 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 
-#include "common/slowTest.h"
 #include "common/assert.h"
 #include "common/experiments.h"
 #include "common/freezeDump.h"
@@ -138,9 +137,6 @@ bool RenderContext::HandleFault(PageFaultAccess access, uint64_t fault_vaddr) no
 	ProtectStats::CountFault(access == PageFaultAccess::Write);
 	if (access == PageFaultAccess::Write && CpReadDebugEnabled()) {
 		ProtectStats::NoteWriteFaultPage(fault_vaddr);
-	}
-	if (access == PageFaultAccess::Write && !GuestGpu::IsGpuThread() && !GuestGpu::IsCommandProcessorThread()) {
-		Common::SlowTest::Spin(Common::SlowTest::Kind::Fault, 6000);
 	}
 	Common::Timeline::Mark(access == PageFaultAccess::Write ? "fault-write" : "fault-read", fault_vaddr);
 	// KYTY_PERF_STATS: fault time includes any synchronous readback it triggers (overlaps readback).
