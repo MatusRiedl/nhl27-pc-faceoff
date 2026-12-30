@@ -23,6 +23,10 @@ Newest first. Download: [the release page](../../releases/latest).
   another on the drawing thread, about a second each on some PCs, while the other processor cores did nothing. The picture
   stood still for 20 seconds and more, and the game's own watchdog then reported a hang. The compile workers now build
   them side by side. Found through crash reports. Shorter stops while shaders build can still happen.
+- ⏳ **The window no longer says "Not responding" while the game starts.** Preparing the game's code and the shaders
+  takes 15 to 80 seconds on some PCs, longer on a first start. The window did not answer Windows in that time, so Windows
+  offered to close the game, and starts ended that way. The window now stays responsive, its title says what the start
+  is doing and for how long, and closing it during the start ends the game at once. Found through crash reports.
 - 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
   damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
   damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet

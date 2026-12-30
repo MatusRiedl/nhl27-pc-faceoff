@@ -170,14 +170,55 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 	}
 }
 
-static void Execute(const std::filesystem::path& game_patch) {
-	auto           patch_path = game_patch;
+// The game's load, then the wait for the shader start-up.
+static void LoadGame(const std::filesystem::path& elf) {
+	Common::StartStage().store("preparing the game's code");
+	Common::StartMark("game load begin");
+	LoadElf(elf);
+	Common::StartMark("game load end");
+	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
+	// (cold driver cache after a driver update) is then a wait before the game's first picture,
+	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
+	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
+	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
+		if (const auto& wait = Common::ShaderStartupWait(); wait) {
+			Common::StartStage().store("preparing shaders");
+			wait("game load end, shaders ready");
+		}
+	}
+	Common::StartStage().store(nullptr);
+	::Libs::Graphics::NvxSelfTest("T4_elf");
+}
+
+struct GameStart {
+	std::filesystem::path elf;
+	std::filesystem::path patch;
+	bool                  load_here = false;
+};
+
+// The load and the wait run on the game's thread, not on the window's: they take 15 to 80 s on players' PCs
+// (crash reports 216, 219, 220, 224, 236), and a window whose thread handles no messages for 5 s is marked
+// "Not responding" by Windows, which then offers to close the program. The window's thread now handles its
+// messages from the start, and the title says what the start is doing.
+// KYTY_START_LOAD_THREAD=window: the load and the wait on the window's thread, as before.
+static void Execute(const std::filesystem::path& elf, const std::filesystem::path& game_patch) {
+	const char* where = std::getenv("KYTY_START_LOAD_THREAD");
+	GameStart   start {elf, game_patch, where == nullptr || where[0] != 'w'};
+	std::printf("NHL27STARTUP: the game loads on %s thread\n", start.load_here ? "its own" : "the window's");
+	std::fflush(stdout);
+	if (!start.load_here) {
+		LoadGame(start.elf);
+	}
 	Common::Thread guest_thread(
 	    [](void* param) {
+		    const auto* start = static_cast<const GameStart*>(param);
+		    if (start->load_here) {
+			    LoadGame(start->elf);
+		    }
 		    auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
-		    rt->Execute(*static_cast<const std::filesystem::path*>(param));
+		    rt->Execute(start->patch);
 	    },
-	    &patch_path);
+	    &start);
 	Libs::Graphics::WindowRun();
 	Common::CrashReport::NoteClosing();
 	if (Common::TerminateOnExit()) {
@@ -238,21 +279,7 @@ void Run(const RunOptions& options) {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
-	Common::StartMark("game load begin");
-	LoadElf(options.elf);
-	Common::StartMark("game load end");
-	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
-	// (cold driver cache after a driver update) is then a wait before the game's first picture,
-	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
-	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
-	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
-		if (const auto& wait = Common::ShaderStartupWait(); wait) {
-			wait("game load end, shaders ready");
-		}
-	}
-	::Libs::Graphics::NvxSelfTest("T4_elf");
-
-	Execute(options.game_patch);
+	Execute(options.elf, options.game_patch);
 }
 
 } // namespace Emulator

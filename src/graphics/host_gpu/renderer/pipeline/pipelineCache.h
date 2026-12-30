@@ -236,6 +236,8 @@ public:
 	~PipelineCache();
 	KYTY_CLASS_NO_COPY(PipelineCache);
 	void Save();
+	// False while the shader start-up still runs: Save() would wait for it (up to minutes).
+	[[nodiscard]] bool StartupEnded() const { return m_startup_ran.load(std::memory_order_acquire); }
 
 	struct Pipeline {
 		vk::PipelineLayout      pipeline_layout       = nullptr;
@@ -503,6 +505,7 @@ private:
 	std::thread      m_startup_thread;
 	std::mutex       m_startup_mutex;
 	std::atomic_bool m_startup_passed {false}; // the first request came and the start-up has ended
+	std::atomic_bool m_startup_ran {false};    // RunStartup has returned
 	void             RunStartup(std::vector<StoredPipeline>& stored_pipelines);
 	void             JoinStartup(const char* first_request);
 	void             AwaitStartup(const char* what) {

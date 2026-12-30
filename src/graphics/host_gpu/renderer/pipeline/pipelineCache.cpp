@@ -2784,6 +2784,7 @@ void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
 		}
 		std::fflush(stdout);
 	}
+	m_startup_ran.store(true, std::memory_order_release);
 }
 
 // The first request to the cache (or Save, or the destructor): waits for the shader start-up.
