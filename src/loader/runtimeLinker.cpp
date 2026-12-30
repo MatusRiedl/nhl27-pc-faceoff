@@ -435,6 +435,55 @@ void NhlPatchPoolLookup(uint64_t eboot_base) {
 #endif
 }
 
+// How long a job thread of the game looks for a next job before it sleeps (default on, KYTY_NHL_JOB_SPIN=0 turns
+// it off; NHL 27 PPSA34063 v01.003.001, other versions are left alone because the bytes are checked first). The
+// game sets this time once at start-up (eboot+0x2d55bdf, about 0.1 ms); 99 % of the job searches, 37 % of all
+// running time of its 13 job threads, were this looking. An eighth of the time instead: the threads sleep
+// sooner and leave the cores to threads that have work. Measured inside one game with a tenth (5 s blocks):
+// 6 CPUs 70 -> 81 fps, 8 CPUs 73 -> 78, all CPUs the same fps with 1.4 cores less work.
+// The replaced instructions only handled values above 2^63.
+void NhlPatchJobSpin(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_JOB_SPIN");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	constexpr uint64_t Offset = 0x2d55bb8;
+	static constexpr uint8_t Expected[39] = {
+	    0xc5, 0xfa, 0x5c, 0x05, 0x84, 0x45, 0x18, 0x0b, 0x48, 0x89, 0xc1, 0x48, 0xc1, 0xf9, 0x3f, 0xc4,
+	    0xe1, 0xfa, 0x2c, 0xd0, 0xc5, 0xf2, 0x59, 0x05, 0x28, 0x2d, 0x18, 0x0b, 0x48, 0x21, 0xca, 0xb9,
+	    0xff, 0xff, 0xff, 0xff, 0x48, 0x09, 0xc2};
+	// mov rdx, rax; shr rdx, 3; the rest as before or NOPs.
+	static constexpr uint8_t Patched[39] = {
+	    0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x03, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0x0f, 0x1f, 0x84, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0xc5, 0xf2, 0x59, 0x05, 0x28, 0x2d, 0x18, 0x0b, 0x0f, 0x1f, 0x00, 0xb9,
+	    0xff, 0xff, 0xff, 0xff, 0x0f, 0x1f, 0x00};
+	const uint64_t address      = eboot_base + Offset;
+	const auto     offset_print = static_cast<unsigned long long>(Offset);
+	if (!Common::VirtualMemory::IsReadable(address, sizeof(Expected))) {
+		::printf("NHL27JOBS: search time not patched: eboot+0x%llx is not readable\n", offset_print);
+		return;
+	}
+	if (std::memcmp(reinterpret_cast<const void*>(address), Expected, sizeof(Expected)) != 0) {
+		::printf("NHL27JOBS: search time not patched: the bytes at eboot+0x%llx differ (other game version?)\n", offset_print);
+		return;
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+	DWORD old_protect = 0;
+	if (VirtualProtect(ptr, sizeof(Patched), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+		::printf("NHL27JOBS: search time not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
+		return;
+	}
+	std::memcpy(ptr, Patched, sizeof(Patched));
+	DWORD unused = 0;
+	(void)VirtualProtect(ptr, sizeof(Patched), old_protect, &unused);
+	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Patched));
+	::printf("NHL27JOBS: job threads sleep after an eighth of the search time (eboot+0x%llx)\n", offset_print);
+#else
+	::printf("NHL27JOBS: search time not patched: not supported on this platform\n");
+#endif
+}
+
 // Team names on the leaderboard boards beside the rink (default on, KYTY_NHL_BOARD_TEAM_NAMES=0
 // turns it off; NHL 27 PPSA34063 v01.003.001, other versions are left alone because the bytes are
 // checked first): the rows of players of the two teams on the ice have an empty team column. The
@@ -2558,6 +2607,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchJobSpin(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
