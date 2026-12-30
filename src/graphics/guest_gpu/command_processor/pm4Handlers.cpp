@@ -2831,7 +2831,34 @@ static uint32_t CpOpWaitRegMemSized(CommandProcessor& cp, uint32_t cmd_id, const
 	auto  mask = CpOpWaitRegMemReadValue<T>(params + 3u + value_dw);
 	auto  poll = params[3u + value_dw * 2u];
 
-	EXIT_NOT_IMPLEMENTED((ctrl & 0x10u) == 0);
+	// Bit 4 clear: the wait is for a GPU register, not for memory. There is no such register here, and
+	// nothing would ever change one, so the wait counts as met and the next packet runs. It used to end the
+	// game (crash report 234: once, after 16 minutes, in the Be A Pro Creation Zone; the library's own
+	// packets always set the bit, so the game wrote that one itself or its memory was changed under the
+	// reader). The line gives the packet for the next report.
+	// KYTY_DBG_WAIT_REG_AT=n (test only): the n-th wait packet is read with the bit clear.
+	static const long debug_at = [] {
+		const char* value = std::getenv("KYTY_DBG_WAIT_REG_AT");
+		return value != nullptr ? std::strtol(value, nullptr, 10) : 0L;
+	}();
+	if (debug_at > 0) [[unlikely]] {
+		static std::atomic<long> packets {0};
+		if (packets.fetch_add(1, std::memory_order_relaxed) + 1 == debug_at) {
+			ctrl &= ~0x10u;
+		}
+	}
+	if ((ctrl & 0x10u) == 0) [[unlikely]] {
+		static std::atomic<uint32_t> seen {0};
+		const auto                   count = seen.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (count <= 8 || (count & (count - 1u)) == 0) {
+			std::printf("NHL27WAITREG: wait for a GPU register skipped (count %u): %u-bit header=0x%08x ctrl=0x%08x "
+			            "reg=0x%08x:0x%08x ref=0x%llx mask=0x%llx poll=%u\n",
+			            count, static_cast<unsigned>(sizeof(T) * 8u), cmd_id, ctrl, params[2], params[1],
+			            static_cast<unsigned long long>(ref), static_cast<unsigned long long>(mask), poll);
+			std::fflush(stdout);
+		}
+		return payload_dw;
+	}
 
 	cp.WaitRegMem(ctrl & 0x7u, addr, ref, mask, poll, CpOpWaitRegMemWaitOp<T>(ctrl));
 
