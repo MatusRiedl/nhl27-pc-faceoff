@@ -2039,11 +2039,15 @@ struct PipelineCache::ProgramCache {
 	}
 	void UnlockPrograms() { program_lock->clear(std::memory_order_release); }
 
+	// Resolve threads: the program the draw being resolved queued (AwaitAheadPrograms).
+	inline static thread_local std::optional<ProgramKey> ahead_queued;
+
 	// Under the program lock (resolve thread).
 	template <typename InputInfo>
 	void QueueCompile(ShaderType stage, const ShaderParams& params, const InputInfo& input_info,
 	                  uint32_t                                            push_data_cursor,
 	                  const ShaderRecompiler::IR::ResourceSpecialization* specialization) {
+		ahead_queued = lookup_key;
 		if (in_flight.contains(lookup_key)) {
 			// A draw needs a program of the store that still waits in the backlog: compile it
 			// before the rest of the backlog (nothing happens with one queue class).
@@ -4662,6 +4666,37 @@ bool PipelineCache::PredictGraphicsKey(const HW::Context& ctx, const HW::UserCon
 	return true;
 }
 
+void PipelineCache::BeginAheadDraw() noexcept {
+	ProgramCache::ahead_queued.reset();
+}
+
+bool PipelineCache::AwaitAheadPrograms() {
+	if (s_ahead_mode != 2 || !ProgramCache::ahead_queued || !m_ahead_ready.load(std::memory_order_acquire)) {
+		return false;
+	}
+	const auto key = *ProgramCache::ahead_queued;
+	ProgramCache::ahead_queued.reset();
+	// New programs: new pipelines follow.
+	const auto begin = std::chrono::steady_clock::now();
+	m_ahead_until.store((begin + std::chrono::minutes(1)).time_since_epoch() / std::chrono::nanoseconds(1),
+	                    std::memory_order_relaxed);
+	m_ahead_retries.fetch_add(1, std::memory_order_relaxed);
+	for (;;) {
+		{
+			const ProgramLockGuard lock(m_program_lock);
+			if (!m_program_cache->in_flight.contains(key)) {
+				return true;
+			}
+		}
+		// The worker may need the execution thread (a page the GPU wrote): never wait without an end.
+		if (std::chrono::steady_clock::now() - begin > std::chrono::seconds(2)) {
+			m_ahead_timeouts.fetch_add(1, std::memory_order_relaxed);
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+}
+
 // Resolve threads: the draw's predicted key, at the first draw that has it.
 void PipelineCache::NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
                                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
@@ -4791,13 +4826,15 @@ void PipelineCache::LogAhead(bool force) {
 	m_ahead_logged   = now;
 	const auto stats = m_ahead.Get();
 	std::printf("NHL27PIPEAHEAD queued=%llu built=%llu failed=%llu waiting=%zu ready=%llu waited=%llu wait_ms=%.0f "
-	            "self_queued=%llu self_unknown=%llu rebuilt=%llu none=%llu\n",
+	            "self_queued=%llu self_unknown=%llu rebuilt=%llu none=%llu retries=%llu timeouts=%llu\n",
 	            static_cast<unsigned long long>(stats.queued), static_cast<unsigned long long>(stats.built),
 	            static_cast<unsigned long long>(stats.failed), stats.waiting,
 	            static_cast<unsigned long long>(stats.taken_done), static_cast<unsigned long long>(stats.taken_waited),
 	            m_ahead_wait_ms, static_cast<unsigned long long>(stats.inline_queued),
 	            static_cast<unsigned long long>(stats.inline_unknown), static_cast<unsigned long long>(m_ahead_rebuilt),
-	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)));
+	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(m_ahead_retries.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(m_ahead_timeouts.load(std::memory_order_relaxed)));
 	std::fflush(stdout);
 }
 

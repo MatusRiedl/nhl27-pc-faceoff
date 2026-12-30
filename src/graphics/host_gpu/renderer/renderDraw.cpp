@@ -1847,8 +1847,20 @@ RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context
 	draw.programs.Reset();
 	const auto color_output_mask = DrawColorOutputMask(context);
 	state.ps_active              = PixelShaderActive(context, shaders, color_output_mask);
+	PipelineCache::BeginAheadDraw();
 	RefreshShaderPrograms(m_context.GetPipelineCache(), context, shaders, user_config,
 	                      color_output_mask, state, &draw.programs);
+	// KYTY_PIPELINE_AHEAD=2: the pixel and the vertex program can each be new, and then their
+	// permutations.
+	for (int tries = 0; PipelineCache::AheadMode() == 2 && draw.programs.reads.Failed() && tries < 4 &&
+	                    m_context.GetPipelineCache().AwaitAheadPrograms();
+	     tries++) {
+		ResetDrawRenderState(state, false);
+		draw.programs.Reset();
+		state.ps_active = PixelShaderActive(context, shaders, color_output_mask);
+		RefreshShaderPrograms(m_context.GetPipelineCache(), context, shaders, user_config,
+		                      color_output_mask, state, &draw.programs);
+	}
 	GuestReadLog::NoteResolved(draw.programs.reads);
 	if (draw.programs.reads.Failed()) {
 		return nullptr;

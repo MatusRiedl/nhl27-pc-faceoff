@@ -281,6 +281,12 @@ public:
 	// threads make the pipelines ahead of their draws, which take them or wait for the one being built
 	// (AheadBuilds): a scene with many new pipelines stops for the slowest one, not for their sum.
 	static int AheadMode() noexcept { return s_ahead_mode; }
+	// Resolve threads, mode 2. A draw with a new shader cannot be resolved until a worker has compiled
+	// it, so its pipeline was never predicted, and a new scene consists of such draws. BeginAheadDraw
+	// forgets the last draw; AwaitAheadPrograms waits for the program the draw queued: true = resolve
+	// the draw again.
+	static void BeginAheadDraw() noexcept;
+	bool        AwaitAheadPrograms();
 	void NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
 	                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
 	                       const GraphicsPrograms& programs, vk::PrimitiveTopology topology,
@@ -370,6 +376,8 @@ private:
 	uint64_t                                                m_ahead_misses  = 0; // execution thread
 	uint64_t                                                m_ahead_matches = 0; // execution thread
 	std::atomic_uint64_t                                    m_ahead_none {0};    // draws without a prediction
+	std::atomic_uint64_t                                    m_ahead_retries {0}; // waits for a new program
+	std::atomic_uint64_t                                    m_ahead_timeouts {0};
 	[[nodiscard]] bool PredictGraphicsKey(const HW::Context& ctx, const HW::UserConfig& user_config,
 	                                      const ShaderVertexInputInfo& vertex_info,
 	                                      const ShaderPixelInputInfo* pixel_info, const GraphicsPrograms& programs,
