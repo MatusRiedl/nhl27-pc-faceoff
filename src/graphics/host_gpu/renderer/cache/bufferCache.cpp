@@ -1924,6 +1924,16 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
+	// KYTY_UPLOAD_DIRECT=<MB>: the CPU writes uploads of game buffers into the card's own memory (Resizable BAR), so the
+	// card copies them at the speed of its memory and does not wait for the bus. 0 = through system memory.
+	if (const char* value = std::getenv("KYTY_UPLOAD_DIRECT"); value != nullptr && std::atoi(value) > 0) {
+		m_direct_staging = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream,
+		                                                  static_cast<uint64_t>(std::atoi(value)) * MiB);
+		if (!m_direct_staging->IsCoherent()) {
+			m_direct_staging.reset();
+		}
+		std::printf("NHL27UPLOAD: direct uploads %s\n", m_direct_staging ? "on" : "not possible");
+	}
 	m_gds_buffer.Flush(0, m_gds_buffer.Size());
 	SetVulkanObjectNameF(m_graphics.device, m_bda_pagetable_buffer->Handle(),
 	                     "BDA Page Table Buffer");
@@ -3226,18 +3236,91 @@ void BufferCache::FlushUploadBatch() {
 	m_upload_batch_bytes = 0;
 }
 
+namespace {
+// KYTY_DBG_UPLOAD_CENSUS=1: every 5 s the uploads of game buffers per 16 MB of guest memory, and how many of their bytes
+// did not change since the last upload of the same page (whole pages, and lines of 64 bytes).
+struct UploadCensus {
+	struct Region {
+		uint64_t bytes = 0, same_pages = 0, same_lines = 0, calls = 0;
+	};
+	static bool Enabled() {
+		static const bool enabled = std::getenv("KYTY_DBG_UPLOAD_CENSUS") != nullptr;
+		return enabled;
+	}
+	static void Note(uint64_t address, uint64_t size) {
+		static std::unordered_map<uint64_t, std::vector<uint8_t>> pages;
+		static std::unordered_map<uint64_t, Region>               regions;
+		static auto                                               last = std::chrono::steady_clock::now();
+		regions[address >> 24u].calls++;
+		for (uint64_t at = address; at < address + size;) {
+			const uint64_t end    = std::min(address + size, (at | 0xfffu) + 1u);
+			const auto*    source = reinterpret_cast<const uint8_t*>(at);
+			auto&          region = regions[at >> 24u];
+			auto&          old    = pages[at >> 12u];
+			const uint64_t offset = at & 0xfffu;
+			region.bytes += end - at;
+			if (old.empty()) {
+				old.assign(4096, 0);
+			} else {
+				uint64_t same = 0;
+				for (uint64_t i = 0; i < end - at; i += 64) {
+					const uint64_t bytes = std::min<uint64_t>(64, end - at - i);
+					same += std::memcmp(old.data() + offset + i, source + i, bytes) == 0 ? bytes : 0;
+				}
+				region.same_lines += same;
+				region.same_pages += same == end - at ? same : 0;
+			}
+			std::memcpy(old.data() + offset, source, end - at);
+			at = end;
+		}
+		const auto now = std::chrono::steady_clock::now();
+		if (now - last < std::chrono::seconds(5)) {
+			return;
+		}
+		last = now;
+		std::vector<std::pair<uint64_t, Region>> rows(regions.begin(), regions.end());
+		std::sort(rows.begin(), rows.end(), [](const auto& x, const auto& y) { return x.second.bytes > y.second.bytes; });
+		Region all;
+		for (const auto& [key, r]: rows) {
+			all.bytes += r.bytes;
+			all.same_pages += r.same_pages;
+			all.same_lines += r.same_lines;
+			all.calls += r.calls;
+		}
+		const auto print = [](const char* name, uint64_t key, const Region& r) {
+			std::printf("NHL27UPLOADS: %s 0x%llx KiB=%llu same_pages=%llu same_lines=%llu calls=%llu\n", name,
+			            static_cast<unsigned long long>(key << 24u), static_cast<unsigned long long>(r.bytes >> 10u),
+			            static_cast<unsigned long long>(r.same_pages >> 10u),
+			            static_cast<unsigned long long>(r.same_lines >> 10u), static_cast<unsigned long long>(r.calls));
+		};
+		print("all", 0, all);
+		for (size_t i = 0; i < rows.size() && i < 12; i++) {
+			print("at", rows[i].first, rows[i].second);
+		}
+		std::fflush(stdout);
+		regions.clear();
+	}
+};
+} // namespace
+
 vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> copies,
                                      uint64_t total_size) {
 	if (copies.empty()) {
 		return nullptr;
 	}
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferUploadBytes, total_size);
+	if (UploadCensus::Enabled()) {
+		for (const auto& copy: copies) {
+			UploadCensus::Note(buffer.CpuAddress() + copy.dstOffset, copy.size);
+		}
+	}
 
-	auto [mapped, base_offset] = m_staging_buffer.Map(total_size, 4);
+	auto& ring = m_direct_staging && total_size <= m_direct_staging->Size() / 8 ? *m_direct_staging : m_staging_buffer;
+	auto [mapped, base_offset] = ring.Map(total_size, 4);
 	if (mapped != nullptr) {
 		// The copies into coherent staging memory go to the host copy thread like the stream
 		// buffer's (StreamGuestData); the submission waits for them.
-		const bool async = m_staging_buffer.IsCoherent();
+		const bool async = ring.IsCoherent();
 		for (auto& copy: copies) {
 			const auto address = buffer.CpuAddress() + copy.dstOffset;
 			if (async) {
@@ -3247,8 +3330,8 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 			}
 			copy.srcOffset += base_offset;
 		}
-		m_staging_buffer.Commit();
-		return m_staging_buffer.Handle();
+		ring.Commit();
+		return ring.Handle();
 	}
 
 	auto temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Upload, 0,

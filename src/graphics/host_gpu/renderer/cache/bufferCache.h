@@ -489,6 +489,7 @@ private:
 	MemoryTracker                                     m_memory_tracker;
 	uint64_t                                           m_gpu_write_generation = 0;
 	StreamBuffer                                      m_staging_buffer;
+	std::unique_ptr<StreamBuffer>                     m_direct_staging; // KYTY_UPLOAD_DIRECT
 	std::vector<UploadBatchItem>                      m_upload_batch;
 	std::vector<vk::BufferCopy>                       m_upload_batch_copies;
 	uint64_t                                          m_upload_batch_bytes = 0;
