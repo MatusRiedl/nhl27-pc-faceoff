@@ -33,7 +33,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Configure
         run: |
-          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - name: Build the emulator (all errors)
@@ -49,10 +49,24 @@ jobs:
             lru_cache_tests host_input_tests archive_file_tests resource_tracking_tests -- -k 0
           ctest --test-dir _Build/linux --output-on-failure \
             -R '^(page_manager|memory_tracker|virtual_memory_allocation|lru_cache|host_input|archive_file|resource_tracking)$'
+      - name: Package
+        run: |
+          d=NHL27-Faceoff-Linux-experimental
+          mkdir -p "$d"
+          cmake --install _Build/linux --prefix "$PWD/$d"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp LICENSE* "$d/" || true
+          python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
+          rm -f "$d/cfgGlobal.json"
+          chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
+          mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          rm -f "$d"/game_path.txt "$d"/play_log*.txt
+          ls -laR "$d" | head -60
+          tar -czf "$d.tar.gz" "$d"
       - uses: actions/upload-artifact@v4
         with:
-          name: emulator-linux-x86_64
-          path: _Build/linux/kyty_emulator
+          name: package-linux
+          path: NHL27-Faceoff-*.tar.gz
           if-no-files-found: error
 
   macos:
@@ -71,7 +85,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Configure
         run: |
-          cmake -S . -B _Build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+          cmake -S . -B _Build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - name: Build the emulator (all errors)
@@ -80,8 +94,29 @@ jobs:
         run: |
           file _Build/macos/kyty_emulator
           _Build/macos/kyty_emulator --help
+      - name: Package
+        run: |
+          d=NHL27-Faceoff-macOS-experimental
+          mkdir -p "$d"
+          cmake --install _Build/macos --prefix "$PWD/$d"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp LICENSE* "$d/" || true
+          python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
+          rm -f "$d/cfgGlobal.json"
+          chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
+          curl --fail --location --retry 3 --output mvk.tar https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+          echo "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e  mvk.tar" | shasum -a 256 --check
+          tar -xf mvk.tar
+          install -m 755 MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib "$d/libMoltenVK.dylib"
+          install -m 644 MoltenVK/LICENSE "$d/LICENSE.MoltenVK"
+          codesign --force --sign - --timestamp=none "$d/libMoltenVK.dylib"
+          codesign --verify --strict "$d/kyty_emulator"
+          mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          rm -f "$d"/game_path.txt "$d"/play_log*.txt
+          ls -laR "$d" | head -60
+          tar -czf "$d.tar.gz" "$d"
       - uses: actions/upload-artifact@v4
         with:
-          name: emulator-macos-x86_64
-          path: _Build/macos/kyty_emulator
+          name: package-macos
+          path: NHL27-Faceoff-*.tar.gz
           if-no-files-found: error
