@@ -2705,7 +2705,11 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 		m_async_graphics = true;
 		m_late_graphics  = true;
 	}
-	if (const char* ahead = std::getenv("KYTY_PIPELINE_AHEAD"); ahead != nullptr && (ahead[0] == '1' || ahead[0] == '2')) {
+	const char* ahead = std::getenv("KYTY_PIPELINE_AHEAD");
+	if (ahead == nullptr || (ahead[0] != '0' && ahead[0] != '1')) {
+		ahead = "2";
+	}
+	if (ahead[0] != '0') {
 		s_ahead_mode     = ahead[0] - '0';
 		m_async_graphics = true; // AdoptAsyncGraphics sees every pipeline a draw has to create
 		std::printf("NHL27PIPEAHEAD: %s\n", s_ahead_mode == 1 ? "counting (nothing is built ahead)" : "on");

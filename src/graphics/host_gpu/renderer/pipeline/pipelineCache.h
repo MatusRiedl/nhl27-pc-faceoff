@@ -278,7 +278,7 @@ public:
 	Pipeline& GetComputePipeline(const ShaderComputeInputInfo& input_info,
 	                             const ShaderProgram&          compute_program);
 
-	// KYTY_PIPELINE_AHEAD (default 0 = off): a draw's pipeline key is known when its programs are
+	// KYTY_PIPELINE_AHEAD (default 2 since v0.80; 0 = off): a draw's pipeline key is known when its programs are
 	// resolved, up to 192 draws before it executes. 1 = count only (NHL27PIPEAHEAD): for each
 	// pipeline a draw has to create, whether the key was predicted, and how long before. 2 = builder
 	// threads make the pipelines ahead of their draws, which take them or wait for the one being built
