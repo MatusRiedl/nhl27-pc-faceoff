@@ -19,9 +19,7 @@ public:
 	~DescriptorHeap();
 	KYTY_CLASS_NO_COPY(DescriptorHeap);
 
-	// tick: the submission the set is used in. The pool is externally synchronized: one thread
-	// calls this (the recording thread when command buffers are recorded on a thread of their own).
-	[[nodiscard]] vk::DescriptorSet Commit(vk::DescriptorSetLayout layout, uint64_t tick);
+	[[nodiscard]] vk::DescriptorSet Commit(vk::DescriptorSetLayout layout);
 
 	// Sampled images of one pool; bindless image tables take tens of thousands of them per set
 	// (GTA V's ray tracing table: ~82000).

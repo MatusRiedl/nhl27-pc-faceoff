@@ -1,7 +1,5 @@
 #include "graphics/host_gpu/renderer/commandRecorder.h"
 
-#include "graphics/host_gpu/renderer/pipeline/descriptorHeap.h"
-
 #include <algorithm>
 #include <cstdlib>
 
@@ -141,10 +139,14 @@ void CommandRecorder::bindDescriptorSets(vk::PipelineBindPoint bind_point,
 	});
 }
 
-// Copies descriptor writes and what they point to into the stream, with 128 bytes to spare for the
-// record that uses them (one chunk holds both).
-static vk::WriteDescriptorSet* CopyWrites(CommandStream& stream, uint32_t write_count,
-                                          const vk::WriteDescriptorSet* writes) {
+void CommandRecorder::pushDescriptorSetKHR(vk::PipelineBindPoint bind_point,
+                                           vk::PipelineLayout layout, uint32_t set,
+                                           uint32_t                      write_count,
+                                           const vk::WriteDescriptorSet* writes) const {
+	if (m_stream == nullptr) {
+		m_direct.pushDescriptorSetKHR(bind_point, layout, set, write_count, writes);
+		return;
+	}
 	size_t bytes = CommandStream::RoundUp(sizeof(vk::WriteDescriptorSet) * write_count) + 128;
 	for (uint32_t i = 0; i < write_count; i++) {
 		const auto& write = writes[i];
@@ -159,58 +161,24 @@ static vk::WriteDescriptorSet* CopyWrites(CommandStream& stream, uint32_t write_
 			bytes += CommandStream::RoundUp(sizeof(vk::BufferView) * write.descriptorCount);
 		}
 	}
-	stream.Reserve(bytes);
-	auto* copy = stream.Copy(writes, write_count);
+	m_stream->Reserve(bytes);
+	auto* copy = m_stream->Copy(writes, write_count);
 	for (uint32_t i = 0; i < write_count; i++) {
 		auto& write = copy[i];
 		if (write.pBufferInfo != nullptr) {
-			write.pBufferInfo = stream.Copy(write.pBufferInfo, write.descriptorCount);
+			write.pBufferInfo = m_stream->Copy(write.pBufferInfo, write.descriptorCount);
 		}
 		if (write.pImageInfo != nullptr) {
-			write.pImageInfo = stream.Copy(write.pImageInfo, write.descriptorCount);
+			write.pImageInfo = m_stream->Copy(write.pImageInfo, write.descriptorCount);
 		}
 		if (write.pTexelBufferView != nullptr) {
-			write.pTexelBufferView = stream.Copy(write.pTexelBufferView, write.descriptorCount);
+			write.pTexelBufferView = m_stream->Copy(write.pTexelBufferView, write.descriptorCount);
 		}
 	}
-	return copy;
-}
-
-void CommandRecorder::pushDescriptorSetKHR(vk::PipelineBindPoint bind_point,
-                                           vk::PipelineLayout layout, uint32_t set,
-                                           uint32_t                      write_count,
-                                           const vk::WriteDescriptorSet* writes) const {
-	if (m_stream == nullptr) {
-		m_direct.pushDescriptorSetKHR(bind_point, layout, set, write_count, writes);
-		return;
-	}
-	const vk::WriteDescriptorSet* writes_copy = CopyWrites(*m_stream, write_count, writes);
+	const vk::WriteDescriptorSet* writes_copy = copy;
 	m_stream->Record([=](vk::CommandBuffer c) {
 		c.pushDescriptorSetKHR(bind_point, layout, set, write_count, writes_copy);
 	});
-}
-
-void CommandRecorder::updateAndBindDescriptorSet(vk::PipelineBindPoint   bind_point,
-                                                 vk::PipelineLayout      layout, vk::Device device,
-                                                 DescriptorHeap&         heap,
-                                                 vk::DescriptorSetLayout set_layout, uint64_t tick,
-                                                 uint32_t                write_count,
-                                                 vk::WriteDescriptorSet* writes) const {
-	const auto run = [bind_point, layout, device, heap = &heap, set_layout, tick, write_count](
-	                     vk::CommandBuffer command, vk::WriteDescriptorSet* list) {
-		const auto set = heap->Commit(set_layout, tick);
-		for (uint32_t i = 0; i < write_count; i++) {
-			list[i].dstSet = set;
-		}
-		device.updateDescriptorSets(write_count, list, 0, nullptr);
-		command.bindDescriptorSets(bind_point, layout, 0, 1, &set, 0, nullptr);
-	};
-	if (m_stream == nullptr) {
-		run(m_direct, writes);
-		return;
-	}
-	auto* copy = CopyWrites(*m_stream, write_count, writes);
-	m_stream->Record([=](vk::CommandBuffer c) { run(c, copy); });
 }
 
 void CommandRecorder::updateBuffer(vk::Buffer buffer, vk::DeviceSize offset, vk::DeviceSize size,

@@ -32,7 +32,7 @@ DescriptorHeap::~DescriptorHeap() {
 	}
 }
 
-vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout layout, uint64_t tick) {
+vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout layout) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(layout == nullptr);
 
@@ -44,11 +44,11 @@ vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout layout, uint64_
 		return batch.sets[--batch.size];
 	}
 
-	m_pending_pools.emplace_back(m_current_pool, tick);
+	m_pending_pools.emplace_back(m_current_pool, m_master_semaphore.CurrentTick());
 	if (!m_master_semaphore.IsFree(m_pending_pools.front().second)) {
 		m_master_semaphore.Refresh();
 	}
-	if (const auto& [pool, last_tick] = m_pending_pools.front(); m_master_semaphore.IsFree(last_tick)) {
+	if (const auto& [pool, tick] = m_pending_pools.front(); m_master_semaphore.IsFree(tick)) {
 		m_current_pool = pool;
 		m_pending_pools.pop_front();
 		EXIT_IF(m_graphics.device.resetDescriptorPool(m_current_pool, {}) != vk::Result::eSuccess);
