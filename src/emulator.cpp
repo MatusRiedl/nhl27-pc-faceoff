@@ -1,4 +1,5 @@
 #include "emulator.h"
+#include "libs/crosscreaseDiscord.h"
 
 #include "common/abi.h"
 #include "common/assert.h"
@@ -234,6 +235,7 @@ void Run(const RunOptions& options) {
 	}
 	::Libs::Graphics::NvxSelfTest("T4_elf");
 
+	auto discord = CrossCrease::StartDiscord(title_id);
 	Execute(options.game_patch);
 }
 

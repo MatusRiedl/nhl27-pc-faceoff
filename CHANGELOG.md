@@ -2,6 +2,10 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- Windows NHL 27 sessions can show the cover, CrossCrease badge and elapsed time on Discord. Set "KYTY_NHL27_DISCORD=0" to opt out.
+
 ## v0.70.2
 
 - 🔤 **Missing letters in menus: one likely cause is fixed.** The game draws its letters into small sheets that exist
