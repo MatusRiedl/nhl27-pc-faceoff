@@ -1,26 +1,9 @@
-#include "common/drawCensus.h"
 #include "common/abi.h"
 #include "libs/agc.h"
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
 
-#include <intrin.h>
-
 namespace Libs {
-
-// KYTY_DBG_DRAW_FROM: a draw function of the graphics library that also notes who called it.
-template <auto F>
-struct Counted;
-template <class... Args, uint32_t*(KYTY_SYSV_ABI* F)(Args...)>
-struct Counted<F> {
-	static uint32_t* KYTY_SYSV_ABI Call(Args... args) {
-		uint32_t* const packet = F(args...);
-		if (Common::DrawCensus::Enabled()) {
-			Common::DrawCensus::Written(packet, static_cast<const uint64_t*>(_AddressOfReturnAddress()), __PRETTY_FUNCTION__);
-		}
-		return packet;
-	}
-};
 
 namespace LibGen5 {
 
@@ -73,7 +56,7 @@ LIB_DEFINE(InitAgcDriver_1) {
 
 	LIB_FUNC("LtTouSCZjHM", Gen5::AgcCbNop);
 	LIB_FUNC("t7PlZ9nt5Lc", Gen5::AgcCbNopGetSize);
-	LIB_FUNC("k3GhuSNmBLU", Counted<Gen5::AgcCbDispatch>::Call);
+	LIB_FUNC("k3GhuSNmBLU", Gen5::AgcCbDispatch);
 	LIB_FUNC("Abendgtz+3o", Gen5::AgcCbDispatchGetSize);
 	LIB_FUNC("w1KFAHVqpaU", Gen5::AgcCbBranch);
 	LIB_FUNC("uZW-mqsxkrM", Gen5::AgcCbBranchGetSize);
@@ -99,7 +82,7 @@ LIB_DEFINE(InitAgcDriver_1) {
 	LIB_FUNC("-RnpfpxIhec", Gen5::AgcAcbDmaData);
 	LIB_FUNC("qzMN2XKGA4k", Gen5::AgcAcbCopyData);
 	LIB_FUNC("CbQh3DKMSno", Gen5::AgcAcbCopyDataGetSize);
-	LIB_FUNC("j3EtxFkSIhQ", Counted<Gen5::AgcAcbDispatchIndirect>::Call);
+	LIB_FUNC("j3EtxFkSIhQ", Gen5::AgcAcbDispatchIndirect);
 	LIB_FUNC("eZ4+17OQz4Q", Gen5::AgcAcbWriteData);
 	LIB_FUNC("xAeBOa0A3kk", Gen5::AgcAcbSetMarker);
 	LIB_FUNC("cpCILPya5Zk", Gen5::AgcAcbPushMarker);
@@ -123,22 +106,22 @@ LIB_DEFINE(InitAgcDriver_1) {
 	LIB_FUNC("8N2tmT3jmC8", Gen5::AgcDcbSetIndexCount);
 	LIB_FUNC("tSBxhAPyytQ", Gen5::AgcDcbSetNumInstances);
 	LIB_FUNC("6DFuRKT4C9w", Gen5::AgcDcbSetNumInstancesGetSize);
-	LIB_FUNC("q88lQ+GP5Yk", Counted<Gen5::AgcDcbDrawIndex>::Call);
+	LIB_FUNC("q88lQ+GP5Yk", Gen5::AgcDcbDrawIndex);
 	LIB_FUNC("6ee9Hd3EWXQ", Gen5::AgcDcbDrawIndexGetSize);
 	LIB_FUNC("Ikfdt-rIqCE", Gen5::AgcJumpPatchSetTarget_0300);
-	LIB_FUNC("Rlx+bykm0r0", Counted<Gen5::AgcDcbDrawIndexMultiInstanced>::Call);
+	LIB_FUNC("Rlx+bykm0r0", Gen5::AgcDcbDrawIndexMultiInstanced);
 	LIB_FUNC("mR9j7+SfM34", Gen5::AgcDcbDrawIndexMultiInstancedGetSize);
-	LIB_FUNC("Yw0jKSqop+E", Counted<Gen5::AgcDcbDrawIndexAuto>::Call);
+	LIB_FUNC("Yw0jKSqop+E", Gen5::AgcDcbDrawIndexAuto);
 	LIB_FUNC("WrdP9Zxx3lQ", Gen5::AgcDcbDrawIndexAutoGetSize);
-	LIB_FUNC("B+aG9DUnTKA", Counted<Gen5::AgcDcbDrawIndexOffset>::Call);
+	LIB_FUNC("B+aG9DUnTKA", Gen5::AgcDcbDrawIndexOffset);
 	LIB_FUNC("qMlfB1ZhMDc", Gen5::AgcDcbDrawIndexOffsetGetSize);
 	LIB_FUNC("RmaJwLtc8rY", Gen5::AgcDcbSetBaseIndirectArgs);
-	LIB_FUNC("1q1titRBL6o", Counted<Gen5::AgcDcbDrawIndirect>::Call);
+	LIB_FUNC("1q1titRBL6o", Gen5::AgcDcbDrawIndirect);
 	LIB_FUNC("cxPZ4Wgvdj8", Gen5::AgcDcbDrawIndirectGetSize);
-	LIB_FUNC("kUlvghKs-mA", Counted<Gen5::AgcDcbDrawIndirectMulti>::Call);
-	LIB_FUNC("t1vNu082-jM", Counted<Gen5::AgcDcbDrawIndexIndirect>::Call);
-	LIB_FUNC("ypVBz4uPKcQ", Counted<Gen5::AgcDcbDrawIndexIndirectMulti>::Call);
-	LIB_FUNC("CtB+A9-VxO0", Counted<Gen5::AgcDcbDispatchIndirect>::Call);
+	LIB_FUNC("kUlvghKs-mA", Gen5::AgcDcbDrawIndirectMulti);
+	LIB_FUNC("t1vNu082-jM", Gen5::AgcDcbDrawIndexIndirect);
+	LIB_FUNC("ypVBz4uPKcQ", Gen5::AgcDcbDrawIndexIndirectMulti);
+	LIB_FUNC("CtB+A9-VxO0", Gen5::AgcDcbDispatchIndirect);
 	LIB_FUNC("w8HVkEeXPv8", Gen5::AgcDcbDispatchIndirectGetSize);
 	LIB_FUNC("aJf+j5yntiU", Gen5::AgcDcbEventWrite);
 	LIB_FUNC("C4l9fB17t8w", Gen5::AgcDcbEventWriteGetSize);

@@ -32,9 +32,6 @@
 #include "loader/gamePatch.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
-#if defined(_WIN32)
-#include "loader/nhlRenderOps.h"
-#endif
 #include "loader/nhlStreamGuard.h"
 #include "loader/nullSlots.h"
 #include "loader/symbolDatabase.h"
@@ -460,26 +457,6 @@ void NhlPatchJobSpin(uint64_t eboot_base) {
 	    0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x03, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0x0f, 0x1f, 0x84, 0x00,
 	    0x00, 0x00, 0x00, 0x00, 0xc5, 0xf2, 0x59, 0x05, 0x28, 0x2d, 0x18, 0x0b, 0x0f, 0x1f, 0x00, 0xb9,
 	    0xff, 0xff, 0xff, 0xff, 0x0f, 0x1f, 0x00};
-	uint8_t code[sizeof(Patched)];
-	std::memcpy(code, Patched, sizeof(Patched));
-	// KYTY_NHL_JOB_WORKERS=<4..12>, a test: the game sets up only the first N of its 13 job threads. RBX is the
-	// start and R14 the end of its list of threads (72 bytes each), read just before these bytes and used
-	// just after them: lea r14, [rbx + N * 72] takes the place of NOPs.
-	int         workers     = 0;
-	const char* workers_env = std::getenv("KYTY_NHL_JOB_WORKERS");
-	if (workers_env != nullptr) {
-		workers = std::atoi(workers_env);
-	}
-	if (workers >= 4 && workers <= 12) {
-		const uint32_t length = static_cast<uint32_t>(workers) * 72u;
-		code[7]               = 0x4c;
-		code[8]               = 0x8d;
-		code[9]               = 0xb3;
-		std::memcpy(code + 10, &length, sizeof(length));
-		static constexpr uint8_t Nop3[3] = {0x0f, 0x1f, 0x00};
-		std::memcpy(code + 14, Nop3, sizeof(Nop3));
-		std::memcpy(code + 17, Nop3, sizeof(Nop3));
-	}
 	const uint64_t address      = eboot_base + Offset;
 	const auto     offset_print = static_cast<unsigned long long>(Offset);
 	if (!Common::VirtualMemory::IsReadable(address, sizeof(Expected))) {
@@ -497,14 +474,11 @@ void NhlPatchJobSpin(uint64_t eboot_base) {
 		::printf("NHL27JOBS: search time not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
 		return;
 	}
-	std::memcpy(ptr, code, sizeof(code));
+	std::memcpy(ptr, Patched, sizeof(Patched));
 	DWORD unused = 0;
-	(void)VirtualProtect(ptr, sizeof(code), old_protect, &unused);
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(code));
+	(void)VirtualProtect(ptr, sizeof(Patched), old_protect, &unused);
+	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Patched));
 	::printf("NHL27JOBS: job threads sleep after an eighth of the search time (eboot+0x%llx)\n", offset_print);
-	if (workers >= 4 && workers <= 12) {
-		::printf("NHL27JOBS: test, only %d job threads\n", workers);
-	}
 #else
 	::printf("NHL27JOBS: search time not patched: not supported on this platform\n");
 #endif
@@ -2921,11 +2895,6 @@ int RuntimeLinker::StartModule(Program* program, size_t args, const void* argp,
 	LOGF_COLOR(Log::Color::BrightYellow, "---\n--- Start module: %s\n---\n",
 	           Common::PathToString(program->file_name).c_str());
 
-#if defined(_WIN32)
-	if (program->file_name.filename() == "Engine.Render.Core2.PlatformPs5.prx") {
-		Loader::NhlRenderOps::Patch(program->base_vaddr);
-	}
-#endif
 	return reinterpret_cast<module_ini_fini_func_t>(program->dynamic_info->init_vaddr +
 	                                                program->base_vaddr)(args, argp, func);
 }

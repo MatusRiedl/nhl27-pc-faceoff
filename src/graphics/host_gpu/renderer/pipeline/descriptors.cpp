@@ -50,7 +50,6 @@
 #include <span>
 #include <string_view>
 #include <unordered_set>
-#include <unordered_map>
 #include <vector>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -1224,49 +1223,12 @@ bool DrawPrepDeltaVerifyEnabled() {
 
 } // namespace
 
-// KYTY_DBG_STAGE_STATS: how often a stage gets the tables an earlier draw of its program had (NHL27SAME).
-template <class Program, class Snapshot>
-__attribute__((noinline)) static void CountSameTables(const Program& program, const Snapshot& snapshot) {
-	const auto mix = [](uint64_t h, const auto& list) {
-		for (const auto& value: list) {
-			const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
-			for (size_t i = 0; i < sizeof(value); i += 4) {
-				uint32_t word = 0;
-				std::memcpy(&word, bytes + i, 4);
-				h = (h ^ word) * 0x100000001b3ull;
-				h ^= h >> 29u;
-			}
-		}
-		return h;
-	};
-	struct Seen {
-		uint64_t key[3] {};
-	};
-	static thread_local std::unordered_map<const void*, Seen> last;
-	static thread_local std::vector<uint64_t>                 recent[3];
-	uint64_t                                                  key[3];
-	key[0] = mix(mix(reinterpret_cast<uint64_t>(&program), snapshot.images), snapshot.samplers);
-	key[1] = mix(key[0], snapshot.buffers);
-	key[2] = mix(mix(key[1], snapshot.flattened_srt), snapshot.user_data);
-	StageStats::g_same_stages.fetch_add(1, std::memory_order_relaxed);
-	auto& mine = last[&program];
-	for (size_t i = 0; i < 3; i++) {
-		if (mine.key[i] == key[i]) StageStats::g_same_last[i].fetch_add(1, std::memory_order_relaxed);
-		mine.key[i] = key[i];
-		recent[i].resize(size_t {1} << 15u);
-		auto& slot = recent[i][key[i] >> 49u];
-		if (slot == key[i]) StageStats::g_same_recent[i].fetch_add(1, std::memory_order_relaxed);
-		slot = key[i];
-	}
-}
-
 void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
                                      PreparedBindings& prepared) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(!runtime);
 	const auto& program  = *runtime.program;
 	const auto& snapshot = *runtime.resources;
-	if (StageStats::Enabled()) [[unlikely]] CountSameTables(program, snapshot);
 	prepared.runtime = &runtime;
 	prepared.gds = {nullptr, 0, VK_WHOLE_SIZE};
 	prepared.flattened_srt = prepared.flattened_srt_uniform = {};

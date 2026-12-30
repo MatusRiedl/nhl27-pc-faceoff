@@ -1,6 +1,5 @@
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
-#include "common/drawCensus.h"
 #include "common/eventTrace.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/renderer/bindEpoch.h"
@@ -842,15 +841,6 @@ static void PrintStageStats() {
 		const auto wr    = StageStats::g_bind_written.exchange(0, std::memory_order_relaxed);
 		std::printf("NHL27BINDS: buffer bindings/s=%.0f same-as-last=%.0f written=%.0f\n", static_cast<double>(total) / seconds,
 		            static_cast<double>(same) / seconds, static_cast<double>(wr) / seconds);
-		const auto take = [seconds](std::atomic<uint64_t>& v) { return static_cast<double>(v.exchange(0, std::memory_order_relaxed)) / seconds; };
-		using namespace StageStats;
-		const double stages = std::max(take(g_same_stages), 1.0) / 100.0;
-		std::printf("NHL27SAME: stages/s=%.0f same as the program's last draw: images=%.1f%% +buffers=%.1f%% +constants=%.1f%%"
-		            " | as any recent draw: images=%.1f%% +buffers=%.1f%% +constants=%.1f%%\n",
-		            stages * 100.0, take(g_same_last[0]) / stages, take(g_same_last[1]) / stages, take(g_same_last[2]) / stages,
-		            take(g_same_recent[0]) / stages, take(g_same_recent[1]) / stages, take(g_same_recent[2]) / stages);
-		std::printf("NHL27PASSES: passes/s=%.0f barrier calls/s=%.0f images in them/s=%.0f\n", take(g_passes), take(g_barriers),
-		            take(g_barrier_images));
 	}
 	// By operation kind: ms/s and us per operation.
 	static uint64_t last_kind_ns[8] {}, last_kind_count[8] {};
@@ -3073,14 +3063,6 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 			FrameBreakdown::GpuBusyScope busy_scope(PacketBusyBucket(opcode));
 			const bool op_timed = FrameBreakdown::Enabled();
 			const auto op_start = op_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
-			if (Common::DrawCensus::Enabled() &&
-			    (opcode == Pm4::IT_DISPATCH_DIRECT || opcode == Pm4::IT_DISPATCH_INDIRECT || opcode == Pm4::IT_DRAW_INDIRECT ||
-			     opcode == Pm4::IT_DRAW_INDEX_INDIRECT || opcode == Pm4::IT_DRAW_INDIRECT_MULTI ||
-			     opcode == Pm4::IT_DRAW_INDEX_INDIRECT_MULTI || opcode == Pm4::IT_DRAW_INDEX_2 ||
-			     opcode == Pm4::IT_DRAW_INDEX_OFFSET_2 || opcode == Pm4::IT_DISPATCH_DRAW_PREAMBLE ||
-			     opcode == Pm4::IT_DRAW_INDEX_AUTO)) {
-				Common::DrawCensus::Ran(guest_packet, static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
-			}
 			packet_dw = handler(*this, packet_header & ~1u, packet + 1, remaining_dw, total_dw) + 1;
 			if (op_timed) {
 				Pm4OpStatsAdd(opcode, packet_header, static_cast<uint64_t>(
