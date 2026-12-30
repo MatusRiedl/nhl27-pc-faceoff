@@ -33,7 +33,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <bit>
 #include <memory>
+#include <tuple>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -925,6 +927,9 @@ void BufferCache::ForgetGpuWrite(uint64_t vaddr, uint64_t size) {
 
 void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* source,
                                   uint64_t size) {
+	if (m_split_count != 0) {
+		CompleteSplitReadsBeforeWrite(address, size);
+	}
 	auto* bytes = static_cast<const uint8_t*>(source);
 	// A readback on the second queue waits for the buffer's last writer only: without this, one
 	// that followed a label write (TryWriteLabel) copied the buffer before the label's copy ran
@@ -1063,8 +1068,8 @@ void BufferCache::DeleteBuffer(BufferId id) {
 	if (IsBufferInvalid(id)) {
 		return;
 	}
-	if (m_async_count.load(std::memory_order_acquire) != 0) {
-		WaitAsyncReadbacksOf(id);
+	if (m_split_count != 0) {
+		CompleteSplitReadsOf(id);
 	}
 	PerfCount(PerfEvent::BufferDelete);
 	BigBufferLog("delete", m_slot_buffers[id].CpuAddress(), m_slot_buffers[id].Size(), nullptr);
@@ -1351,8 +1356,136 @@ static std::atomic<uint32_t> g_async_keep_reported {0};
 	return size <= (uint64_t {4} << 20u) && g_async_keep_reported.load(std::memory_order_relaxed) < 64;
 }
 
+// One read of finished data (AsyncReadback). The first of the guest thread and the execution thread that needs the
+// bytes waits for the copy and publishes it. Its staging buffer goes with it back to m_split_free.
+struct BufferCache::SplitRead {
+	std::mutex                   mutex;
+	bool                         done      = false;
+	uint64_t                     wait_tick = 0;
+	uint64_t                     capacity  = 0;
+	BufferId                     buffer_id = NULL_BUFFER_ID;
+	vk::CommandBuffer            command   = nullptr;
+	vk::Fence                    fence     = nullptr;
+	std::unique_ptr<Buffer>      staging;
+	Common::UniqueFunction<void> publish;
+};
+static std::atomic<uint64_t> g_split_reads {0};
+static std::atomic<uint64_t> g_split_gpu_wait_ns {0};
+
+std::shared_ptr<BufferCache::SplitRead> BufferCache::TakeSplitRead(uint64_t bytes) {
+	constexpr uint64_t MinBytes = 64 * 1024;
+	constexpr uint64_t MaxBytes = 1024 * 1024;
+	if (bytes > MaxBytes || m_graphics.readback_queues[1] == nullptr) {
+		return nullptr;
+	}
+	std::shared_ptr<SplitRead> split;
+	// Not one that its guest thread still holds: that thread may yet look at it.
+	const auto unused = std::ranges::find_if(m_split_free, [](const auto& free) { return free.use_count() == 1; });
+	if (unused != m_split_free.end()) {
+		std::atomic_thread_fence(std::memory_order_acquire);
+		split = std::move(*unused);
+		m_split_free.erase(unused);
+	} else {
+		if (m_split_pool == nullptr) {
+			vk::CommandPoolCreateInfo pool_info {};
+			pool_info.flags            = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
+			pool_info.queueFamilyIndex = m_graphics.readback_families[1];
+			if (m_graphics.device.createCommandPool(&pool_info, nullptr, &m_split_pool) != vk::Result::eSuccess) {
+				m_split_pool = nullptr;
+				return nullptr;
+			}
+		}
+		split = std::make_shared<SplitRead>();
+		vk::CommandBufferAllocateInfo alloc {};
+		alloc.commandPool        = m_split_pool;
+		alloc.level              = vk::CommandBufferLevel::ePrimary;
+		alloc.commandBufferCount = 1;
+		vk::FenceCreateInfo fence_info {};
+		if (m_graphics.device.allocateCommandBuffers(&alloc, &split->command) != vk::Result::eSuccess ||
+		    m_graphics.device.createFence(&fence_info, nullptr, &split->fence) != vk::Result::eSuccess) {
+			return nullptr;
+		}
+	}
+	if (split->capacity < bytes) {
+		split->capacity = std::max(MinBytes, std::bit_ceil(bytes));
+		split->staging  = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
+		                                           vk::BufferUsageFlagBits::eTransferDst, split->capacity);
+	}
+	split->done = false;
+	return split;
+}
+
+bool BufferCache::SubmitSplitRead(SplitRead& split, const Buffer& source, std::span<const vk::BufferCopy> copies,
+                                  uint64_t wait_tick) {
+	vk::CommandBufferBeginInfo begin {};
+	begin.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
+	if (split.command.begin(&begin) != vk::Result::eSuccess) {
+		return false;
+	}
+	split.command.copyBuffer(source.Handle(), split.staging->Handle(), static_cast<uint32_t>(copies.size()), copies.data());
+	vk::MemoryBarrier host {};
+	host.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	host.dstAccessMask = vk::AccessFlagBits::eHostRead;
+	split.command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, 1, &host, 0,
+	                              nullptr, 0, nullptr);
+	if (split.command.end() != vk::Result::eSuccess) {
+		return false;
+	}
+	// The writer has finished (the caller checked); the wait gives the copy its memory dependency.
+	const auto                      semaphore = m_scheduler.GetMasterSemaphore().Handle();
+	const vk::PipelineStageFlags    stage     = vk::PipelineStageFlagBits::eTransfer;
+	vk::TimelineSemaphoreSubmitInfo timeline {};
+	timeline.waitSemaphoreValueCount = 1;
+	timeline.pWaitSemaphoreValues    = &wait_tick;
+	vk::SubmitInfo submit {};
+	submit.pNext              = &timeline;
+	submit.waitSemaphoreCount = 1;
+	submit.pWaitSemaphores    = &semaphore;
+	submit.pWaitDstStageMask  = &stage;
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers    = &split.command;
+	const auto                           asked = Common::HopTrace::NowNs();
+	Common::LockGuard                    lock(m_graphics.queue_mutex);
+	const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Readback, asked);
+	return m_graphics.readback_queues[1].submit(1, &submit, split.fence) == vk::Result::eSuccess;
+}
+
+void BufferCache::CompleteSplitRead(SplitRead& split) {
+	const std::scoped_lock lock(split.mutex);
+	if (split.done) {
+		return;
+	}
+	EXIT_NOT_IMPLEMENTED(ReadbackFenceWait(m_graphics, split.fence) != vk::Result::eSuccess);
+	// Older asynchronous downloads of these bytes publish first, as on the synchronous path.
+	m_scheduler.WaitPriorityOperations(split.wait_tick);
+	split.publish();
+	split.publish = {};
+	split.done    = true;
+}
+
+// GPU thread: a write recorded now must not reach the card before a copy of the old bytes has finished.
+void BufferCache::CompleteSplitReadsBeforeWrite(uint64_t vaddr, uint64_t size) {
+	for (const auto& read: m_pending_guest_reads) {
+		if (read.split != nullptr && read.vaddr < vaddr + size && vaddr < read.vaddr + read.size) {
+			const auto start = FrameBreakdown::NowNs();
+			CompleteSplitRead(*read.split);
+			g_split_gpu_wait_ns.fetch_add(FrameBreakdown::NowNs() - start, std::memory_order_relaxed);
+		}
+	}
+}
+
+// GPU thread: a buffer that a copy still reads must not go away.
+void BufferCache::CompleteSplitReadsOf(BufferId id) {
+	for (const auto& read: m_pending_guest_reads) {
+		if (read.split != nullptr && read.split->buffer_id == id) {
+			CompleteSplitRead(*read.split);
+		}
+	}
+}
+
 template <bool async, bool merge>
-bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+                                       [[maybe_unused]] std::shared_ptr<SplitRead>* split) {
 	static_assert(async || !merge);
 	DropGpuFills(vaddr, size);
 	// The publish writes only what is still mapped by then (unmaps no longer wait for it).
@@ -1456,16 +1589,29 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferDownloadBytes, total_size);
 
 
-	auto [mapped, offset] = m_download_buffer.Map(total_size, 64);
+	std::shared_ptr<SplitRead> split_read;
+	if constexpr (async && !merge) {
+		if (split != nullptr) {
+			split_read = TakeSplitRead(total_size);
+		}
+	}
+	uint8_t*                mapped = nullptr;
+	uint64_t                offset = 0;
 	std::unique_ptr<Buffer> temporary;
-	if (mapped == nullptr) {
+	if (split_read != nullptr) {
+		mapped = split_read->staging->Mapped().data();
+	} else {
+		std::tie(mapped, offset) = m_download_buffer.Map(total_size, 64);
+	}
+	if (split_read != nullptr) {
+	} else if (mapped == nullptr) {
 		temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
 		                                     vk::BufferUsageFlagBits::eTransferDst, total_size);
 		mapped = temporary->Mapped().data();
 	} else {
 		m_download_buffer.Commit();
 	}
-	const auto& download = temporary ? *temporary : m_download_buffer;
+	const Buffer& download = split_read != nullptr ? *split_read->staging : temporary ? *temporary : m_download_buffer;
 	for (auto& copy: copies) {
 		copy.dstOffset += offset;
 	}
@@ -1486,9 +1632,10 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		}
 	}
 	auto publish = [this, mapped, offset, total_size, buffer_address, copies = copies, unmap_sequence,
+	                staging = split_read != nullptr ? split_read->staging.get() : nullptr,
 	                owner = std::move(temporary), snapshot = std::move(snapshot)]() mutable {
 		const auto publish_start = async && PerfStatsEnabled() ? FrameBreakdown::NowNs() : 0;
-		(owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
+		(staging != nullptr ? *staging : owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
 		uint64_t at = 0;
 		for (const auto& copy: copies) {
 			const auto* gpu = mapped + (copy.dstOffset - offset);
@@ -1535,6 +1682,18 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			g_rd_publish_ns.fetch_add(FrameBreakdown::NowNs() - publish_start, std::memory_order_relaxed);
 		}
 	};
+	if constexpr (async && !merge) {
+		if (split_read != nullptr) {
+			split_read->wait_tick = buffer.last_write_tick;
+			split_read->publish   = std::move(publish);
+			// The ordinary way is no longer open here: the bytes left the dirty ranges, and a failed submission
+			// on this queue means a lost card.
+			EXIT_NOT_IMPLEMENTED(!SubmitSplitRead(*split_read, buffer, copies, split_read->wait_tick));
+			g_split_reads.fetch_add(1, std::memory_order_relaxed);
+			*split = std::move(split_read);
+			return true;
+		}
+	}
 	ReadbackWaitNote wait_note;
 	if constexpr (!async) {
 		const uint64_t wait_tick = buffer.last_write_tick;
@@ -2079,7 +2238,17 @@ void BufferCache::FinishPendingGuestReads(uint64_t vaddr, uint64_t size) {
 		m_pending_guest_reads.erase(m_pending_guest_reads.begin() + static_cast<ptrdiff_t>(i));
 		// The publish wrote the downloaded bytes to guest memory. Pages the GPU wrote again since
 		// keep their protection, like ForgetGpuWrite.
-		m_scheduler.WaitPriorityOperations(read.tick);
+		if (read.split != nullptr) {
+			const auto start = FrameBreakdown::NowNs();
+			CompleteSplitRead(*read.split);
+			g_split_gpu_wait_ns.fetch_add(FrameBreakdown::NowNs() - start, std::memory_order_relaxed);
+			(void)m_graphics.device.resetFences(1, &read.split->fence);
+			(void)read.split->command.reset({});
+			m_split_free.push_back(read.split);
+			m_split_count--;
+		} else {
+			m_scheduler.WaitPriorityOperations(read.tick);
+		}
 		m_pending_guest_read_count.fetch_sub(1, std::memory_order_release);
 		rebuild.finished = true;
 		const auto first = read.vaddr & ~(TRACKER_PAGE_SIZE - 1);
@@ -2222,56 +2391,6 @@ void BufferCache::NoteDirtyRead(uint64_t vaddr, uint64_t size) {
 	}
 }
 
-// Experiment AsyncReadback (KYTY_ASYNC_READBACK): see BufferCache::ReadMemory.
-struct BufferCache::AsyncReadback {
-	uint64_t                                    vaddr          = 0;
-	uint64_t                                    size           = 0;
-	bool                                        is_write       = false;
-	bool                                        stale          = false;
-	BufferId                                    buffer_id      = NULL_BUFFER_ID;
-	uint64_t                                    buffer_address = 0;
-	uint64_t                                    wait_tick      = 0;
-	uint64_t                                    total          = 0;
-	vk::CommandBuffer                           command        = nullptr;
-	vk::Fence                                   fence          = nullptr;
-	std::unique_ptr<Buffer>                     staging;
-	std::vector<vk::BufferCopy>                 copies;
-	std::vector<std::pair<uint64_t, uint64_t>>  ranges; // download ranges (address, bytes)
-};
-
-namespace {
-// NHL27ASYNCRB (KYTY_PERF_STATS): async readbacks every 5 s.
-struct AsyncReadbackStats {
-	std::atomic<uint64_t> started {0};
-	std::atomic<uint64_t> stale {0};
-	std::atomic<uint64_t> sync {0};
-	std::atomic<uint64_t> wait_ns {0};
-	std::atomic<int64_t>  last_print_ms {0};
-};
-AsyncReadbackStats g_async_rb_stats;
-
-void AsyncReadbackMaybePrint() {
-	if (!FrameBreakdown::Enabled()) return;
-	auto&      s      = g_async_rb_stats;
-	const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-	                        std::chrono::steady_clock::now().time_since_epoch()).count();
-	const auto last = s.last_print_ms.load(std::memory_order_relaxed);
-	if (last == 0) {
-		s.last_print_ms.store(now_ms, std::memory_order_relaxed);
-		return;
-	}
-	if (now_ms - last < 5000) return;
-	s.last_print_ms.store(now_ms, std::memory_order_relaxed);
-	std::printf("NHL27ASYNCRB: window=%.1fs started=%llu stale=%llu sync=%llu guest_wait_ms=%.1f\n",
-	            static_cast<double>(now_ms - last) / 1000.0,
-	            static_cast<unsigned long long>(s.started.exchange(0, std::memory_order_relaxed)),
-	            static_cast<unsigned long long>(s.stale.exchange(0, std::memory_order_relaxed)),
-	            static_cast<unsigned long long>(s.sync.exchange(0, std::memory_order_relaxed)),
-	            static_cast<double>(s.wait_ns.exchange(0, std::memory_order_relaxed)) / 1e6);
-	std::fflush(stdout);
-}
-} // namespace
-
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadCaller caller) {
 	if (!GuestGpu::IsGpuThread() && CommandScheduler::InDeferredOperation()) {
 		EXIT("unsupported buffer readback from an asynchronous GPU completion, "
@@ -2291,6 +2410,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 	// Experiment AsyncGuestReads: a guest thread's read is queued and submitted by the GPU
 	// thread, which then goes on recording; the guest thread waits for the copy itself.
 	uint64_t       async_tick = 0;
+	std::shared_ptr<SplitRead> split_read;
 	const uint64_t fault_rip = on_gpu ? static_cast<uint64_t>(g_write_tag)
 	                                : g_fault_rip != 0 ? g_fault_rip : static_cast<uint64_t>(WriteTag::Count);
 	const bool     split       = PerfStatsEnabled() && !on_gpu;
@@ -2304,7 +2424,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		uint64_t       retry_tick = 0;
 		const uint64_t split_sent = split ? FrameBreakdown::NowNs() : 0;
 		m_scheduler.Context().GetGpu().SendUrgentCommandSync([this, vaddr, size, is_write, caller, on_gpu, tid,
-		                                                      fault_rip, origin, &async_tick, attempt, &retry_tick,
+		                                                      fault_rip, origin, &async_tick, &split_read, attempt, &retry_tick,
 		                                                      split, &trace] {
 			const RdSplitLeave split_leave {split ? &trace.left : nullptr};
 			trace.entered = split ? FrameBreakdown::NowNs() : 0;
@@ -2333,8 +2453,12 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			}
 			// Experiment AsyncReadDoneSync: a finished writer needs no place in the main queue; the
 			// sync path below copies on the second queue while the main queue goes on.
+			// Experiment AsyncReadback: the same copy, but this thread goes on and the guest thread waits.
+			const bool done_sync  = writer_done && Common::Experiments::Enabled(Common::Experiments::AsyncReadDoneSync);
+			const bool split_copy = done_sync && buffer.last_write_tick != 0 &&
+			                        Common::Experiments::Enabled(Common::Experiments::AsyncReadback);
 			if (!is_write && !on_gpu && Common::Experiments::Enabled(Common::Experiments::AsyncGuestReads) &&
-			    !(writer_done && Common::Experiments::Enabled(Common::Experiments::AsyncReadDoneSync))) {
+			    (!done_sync || split_copy)) {
 				// The download covers whole tracker pages; so does the pending record. The bytes it
 				// carries are the GPU-written ones of those pages.
 				const auto first = read_vaddr & ~(TRACKER_PAGE_SIZE - 1);
@@ -2352,13 +2476,20 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 				}
 				const bool async_downloaded = [&] {
 					RdSplitSpan span(trace, RdCopy, split);
-					return DownloadBufferMemory<true>(buffer, read_vaddr, read_size);
+					return DownloadBufferMemory<true>(buffer, read_vaddr, read_size, split_copy ? &split_read : nullptr);
 				}();
 				if (async_downloaded) {
 					trace.downloaded = true;
 					trace.bytes      = m_last_download_bytes;
+					if (split_read != nullptr) {
+						split_read->buffer_id = FindBuffer(vaddr, size);
+						m_pending_guest_reads.push_back(
+						    {first, last - first, split_read->wait_tick, std::move(bytes), split_read});
+						m_split_count++;
+						return;
+					}
 					async_tick       = m_scheduler.CurrentTick();
-					m_pending_guest_reads.push_back({first, last - first, async_tick, std::move(bytes)});
+					m_pending_guest_reads.push_back({first, last - first, async_tick, std::move(bytes), nullptr});
 					g_scheduler_flush_sites[2].fetch_add(1, std::memory_order_relaxed);
 					{
 						RdSplitSpan span(trace, RdFlush, split);
@@ -2582,10 +2713,14 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		const uint64_t wait_start = RetryWriterSubmit(retry_tick);
 		RetryWriterWait(retry_tick, vaddr, attempt, wait_start);
 	}
-	if (async_tick != 0) {
+	if (async_tick != 0 || split_read != nullptr) {
 		{
 			RdSplitSpan span(trace, RdWait, split);
-			AsyncReadWait(async_tick);
+			if (split_read != nullptr) {
+				CompleteSplitRead(*split_read);
+			} else {
+				AsyncReadWait(async_tick);
+			}
 		}
 		const uint64_t split_sent = split ? FrameBreakdown::NowNs() : 0;
 		m_scheduler.Context().GetGpu().SendUrgentCommandSync([this, vaddr, size, split, &trace] {
@@ -2727,39 +2862,12 @@ void BufferCachePrintReadWaits() {
 	const auto async_max = take_ms(s.async_max);
 	std::printf("NHL27RDWAIT: retry_n=%llu retry_ms=%.1f retry_max_ms=%.1f submit_ms=%.1f escapes=%llu "
 	            "escape_after_ms=%.1f escape_after_max_ms=%.1f async_n=%llu async_ms=%.1f async_max_ms=%.1f "
-	            "budget_ms=%llu\n",
+	            "budget_ms=%llu split_n=%llu split_draw_ms=%.1f\n",
 	            retry_n, retry_ms, retry_max, submit_ms, escapes, escape_ms, escape_mx, async_n, async_ms, async_max,
-	            static_cast<unsigned long long>(ReadWaitEscapeNs() / 1000000u));
+	            static_cast<unsigned long long>(ReadWaitEscapeNs() / 1000000u), take(g_split_reads),
+	            take_ms(g_split_gpu_wait_ns));
 	// NHL27EVFLAG rides on this 5 s call (it prints every 30 s), so the per-frame caller stays as it is.
 	Libs::LibKernel::EventFlag::PrintEventFlagStats();
-}
-
-void BufferCache::NoteAsyncReadbackWrite(uint64_t vaddr, uint64_t size) {
-	const auto       end = vaddr + size;
-	std::scoped_lock lock(m_async_mutex);
-	for (auto* readback: m_async_readbacks) {
-		for (const auto& [address, bytes]: readback->ranges) {
-			if (address < end && vaddr < address + bytes) {
-				readback->stale = true;
-				break;
-			}
-		}
-	}
-}
-
-// A buffer an async copy still reads must not be destroyed before the copy finished.
-void BufferCache::WaitAsyncReadbacksOf(BufferId id) {
-	std::vector<vk::Fence> fences;
-	{
-		std::scoped_lock lock(m_async_mutex);
-		for (const auto* readback: m_async_readbacks) {
-			if (readback->buffer_id == id) fences.push_back(readback->fence);
-		}
-	}
-	if (!fences.empty()) {
-		EXIT_NOT_IMPLEMENTED(m_graphics.device.waitForFences(static_cast<uint32_t>(fences.size()), fences.data(),
-		                                                     VK_TRUE, UINT64_MAX) != vk::Result::eSuccess);
-	}
 }
 
 BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
@@ -3364,8 +3472,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			PublishGpuRangesVersion();
 			PageWriteSeq::RaiseCurrent(vaddr, size);
 		}
-		if (m_async_count.load(std::memory_order_acquire) != 0) {
-			NoteAsyncReadbackWrite(vaddr, size);
+		if (m_split_count != 0) {
+			CompleteSplitReadsBeforeWrite(vaddr, size);
 		}
 		++m_gpu_dirty_generation;
 		if (!m_watched_writes.empty() && !m_submit_requested &&
@@ -4098,8 +4206,8 @@ void BufferCache::NoteGpuWrites(uint64_t vaddr, uint64_t size) {
 				    PublishGpuRangesVersion();
 				    PageWriteSeq::RaiseCurrent(first, last - first);
 			    }
-			    if (m_async_count.load(std::memory_order_acquire) != 0) {
-				    NoteAsyncReadbackWrite(first, last - first);
+			    if (m_split_count != 0) {
+				    CompleteSplitReadsBeforeWrite(first, last - first);
 			    }
 		    });
 	}

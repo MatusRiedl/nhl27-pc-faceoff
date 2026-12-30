@@ -436,8 +436,10 @@ private:
 	[[nodiscard]] bool SynchronizeBufferFromImage(Buffer& buffer, Common::SlotId id);
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	// merge (async only): the publish keeps bytes the CPU changed since the download was queued.
+	// split (async only): asks for the copy on the second queue; stays null when the ordinary way was taken.
 	template <bool async, bool merge = false>
-	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size);
+	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+	                                        std::shared_ptr<SplitRead>* split = nullptr);
 	[[nodiscard]] bool LazySharedWriteEligible(uint64_t vaddr, uint64_t size);
 	// Experiment AsyncGuestReads (GPU thread): waits for the asynchronous guest reads overlapping
 	// the range and releases their pages that hold no newer GPU-written bytes.
@@ -498,20 +500,18 @@ private:
 	vk::Fence                                         m_readback_fence[3] {};
 	bool ReadbackOnSecondQueue(const Buffer& source, const Buffer& destination,
 	                           std::span<const vk::BufferCopy> copies, uint64_t wait_tick);
-	// Experiment AsyncReadback (KYTY_ASYNC_READBACK, measured slower, not wired since the Oct 18 sync with
-	// nhl27-eadb): the bookkeeping of downloads waited for by the requesting thread.
-	struct AsyncReadback;
-	struct AsyncSlot {
-		vk::CommandBuffer command = nullptr;
-		vk::Fence         fence   = nullptr;
-	};
-	void NoteAsyncReadbackWrite(uint64_t vaddr, uint64_t size);
-	void WaitAsyncReadbacksOf(BufferId id);
-	std::mutex                                        m_async_mutex;
-	std::vector<AsyncReadback*>                       m_async_readbacks;
-	std::atomic<uint32_t>                             m_async_count {0};
-	vk::CommandPool                                   m_async_pool = nullptr;
-	std::vector<AsyncSlot>                            m_async_free;
+	// Experiment AsyncReadback (KYTY_ASYNC_READBACK): a guest read whose writer has finished is copied on
+	// the second queue, and the guest thread waits for that copy and publishes it, not the execution thread.
+	struct SplitRead;
+	std::shared_ptr<SplitRead> TakeSplitRead(uint64_t bytes);
+	[[nodiscard]] bool         SubmitSplitRead(SplitRead& split, const Buffer& source, std::span<const vk::BufferCopy> copies,
+	                                           uint64_t wait_tick);
+	void                       CompleteSplitRead(SplitRead& split);
+	void                       CompleteSplitReadsBeforeWrite(uint64_t vaddr, uint64_t size);
+	void                       CompleteSplitReadsOf(BufferId id);
+	std::vector<std::shared_ptr<SplitRead>>           m_split_free;
+	size_t                                            m_split_count = 0; // of m_pending_guest_reads (GPU thread)
+	vk::CommandPool                                   m_split_pool  = nullptr;
 	StreamBuffer                                      m_device_buffer;
 	TextureCache&                                     m_texture_cache;
 	struct GpuFill {
@@ -536,6 +536,7 @@ private:
 		uint64_t                                     size;
 		uint64_t                                     tick;
 		std::vector<std::pair<uint64_t, uint64_t>> bytes;
+		std::shared_ptr<SplitRead>                 split; // AsyncReadback: the copy on the second queue
 	};
 	std::vector<PendingGuestRead>                     m_pending_guest_reads;
 	std::atomic<size_t>                               m_pending_guest_read_count {0};
