@@ -331,6 +331,78 @@ void StartNhlResolutionWatch(uint64_t settings, uint64_t eboot_base) {
 }
 #endif
 
+// Writes new bytes over the game's code, on every platform. Runs before any game code, so no thread can run the
+// bytes while they change. Windows puts the old page protection back; elsewhere the page stays writable.
+bool NhlWriteCode(uint64_t address, const void* data, uint64_t size, const char* what) {
+	void* ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	DWORD old_protect = 0;
+	if (VirtualProtect(ptr, size, PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+		::printf("%s: not patched: VirtualProtect failed (0x%08lx)\n", what, static_cast<unsigned long>(GetLastError()));
+		return false;
+	}
+#else
+	if (!Common::VirtualMemory::Protect(address, size, Common::VirtualMemory::Mode::ExecuteReadWrite)) {
+		::printf("%s: not patched: the page cannot be made writable\n", what);
+		return false;
+	}
+#endif
+	std::memcpy(ptr, data, size);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	DWORD unused = 0;
+	if (VirtualProtect(ptr, size, old_protect, &unused) == 0) {
+		::printf("%s: the old page protection was NOT restored\n", what);
+	}
+#endif
+	Common::VirtualMemory::FlushInstructionCache(address, size);
+	return true;
+}
+
+// KYTY_NHL_OUTPUT_SIZE=<width>x<height> (NHL 27 PPSA34063 v01.003.001): the size of the game's own output picture
+// instead of 3840x2160, for ultrawide monitors (such as 3440x1440 or 5120x1440). The engine has a setting for it
+// (RenderDeviceSettings: ForceSwapchainToFullscreenSize, FullscreenWidth, FullscreenHeight), read once at start-up
+// (eboot+0x93b50ed): with it on, width, height and refresh rate come from the settings. The patch puts the size
+// straight into the registers. A second one keeps the "4K output" flag (Gen4kEnable) on, so that a smaller height
+// does not choose other graphics presets.
+void NhlPatchOutputSize(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_OUTPUT_SIZE");
+	if (env == nullptr || env[0] == 0 || eboot_base == 0) {
+		return;
+	}
+	unsigned width  = 0;
+	unsigned height = 0;
+	if (std::sscanf(env, "%ux%u", &width, &height) != 2 || width < 1280 || width > 7680 || height < 720 || height > 2160 ||
+	    (width & 7u) != 0 || (height & 7u) != 0) {
+		::printf("NHL27WIDE: ignoring KYTY_NHL_OUTPUT_SIZE=%s (expected 1280x720 to 7680x2160, multiples of 8)\n", env);
+		return;
+	}
+	constexpr uint64_t       SizeOffset = 0x93b50ed;
+	constexpr uint64_t       FlagOffset = 0x93b51ca;
+	static constexpr uint8_t SizeExpected[25] = {
+	    0x80, 0xb9, 0xf6, 0x00, 0x00, 0x00, 0x01, 0x75, 0x10, 0x8b, 0x51, 0x6c, 0x8b,
+	    0x81, 0x90, 0x00, 0x00, 0x00, 0x49, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff};
+	static constexpr uint8_t FlagExpected[3] = {0x45, 0x20, 0xc1}; // and r9b, r8b
+	static constexpr uint8_t FlagPatched[3]  = {0x41, 0xb1, 0x01}; // mov r9b, 1
+	// mov edx, width; mov eax, height; mov r15, -1; nop
+	uint8_t size_patched[25] = {0xba, 0, 0, 0, 0, 0xb8, 0, 0, 0, 0, 0x49, 0xc7, 0xc7,
+	                            0xff, 0xff, 0xff, 0xff, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00};
+	std::memcpy(size_patched + 1, &width, 4);
+	std::memcpy(size_patched + 6, &height, 4);
+	const uint64_t size_address = eboot_base + SizeOffset;
+	const uint64_t flag_address = eboot_base + FlagOffset;
+	if (!Common::VirtualMemory::IsReadable(size_address, sizeof(SizeExpected)) ||
+	    !Common::VirtualMemory::IsReadable(flag_address, sizeof(FlagExpected)) ||
+	    std::memcmp(reinterpret_cast<const void*>(size_address), SizeExpected, sizeof(SizeExpected)) != 0 ||
+	    std::memcmp(reinterpret_cast<const void*>(flag_address), FlagExpected, sizeof(FlagExpected)) != 0) {
+		::printf("NHL27WIDE: output size not patched: other bytes in the game (other game version?)\n");
+		return;
+	}
+	if (NhlWriteCode(size_address, size_patched, sizeof(size_patched), "NHL27WIDE") &&
+	    NhlWriteCode(flag_address, FlagPatched, sizeof(FlagPatched), "NHL27WIDE")) {
+		::printf("NHL27WIDE: the game draws %ux%u\n", width, height);
+	}
+}
+
 // At every scene change the game copies a per-scene preset into the settings (function eboot+0x7919500,
 // found with KYTY_NHL_RES_WATCH=1 on 2026-11-22). The copy puts the preset scale (0.91666) and minimum (1)
 // back; the poller then writes the chosen scale again, so the frame size changes twice at each cut and the
@@ -361,23 +433,9 @@ void NhlPatchCutStores(uint64_t eboot_base) {
 		         offset_print);
 		return;
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-	DWORD old_protect = 0;
-	if (VirtualProtect(ptr, sizeof(Nops), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-		::printf("NHL27RES: cut stores not patched: VirtualProtect failed (0x%08lx)\n",
-		         static_cast<unsigned long>(GetLastError()));
-		return;
+	if (NhlWriteCode(address, Nops, sizeof(Nops), "NHL27RES: cut stores")) {
+		::printf("NHL27RES: cut stores patched at eboot+0x%llx (the scale stays at scene changes)\n", offset_print);
 	}
-	std::memcpy(ptr, Nops, sizeof(Nops));
-	DWORD      unused   = 0;
-	const bool restored = VirtualProtect(ptr, sizeof(Nops), old_protect, &unused) != 0;
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Nops));
-	::printf("NHL27RES: cut stores patched at eboot+0x%llx (the scale stays at scene changes)%s\n", offset_print,
-	         restored ? "" : "; the old page protection was NOT restored");
-#else
-	::printf("NHL27RES: cut stores not patched: not supported on this platform\n");
-#endif
 }
 
 // Size-keyed texture lookup fix (default on, KYTY_NHL_POOL_LOOKUP_FALLBACK=0 turns it off; NHL 27 PPSA34063
@@ -417,22 +475,13 @@ void NhlPatchPoolLookup(uint64_t eboot_base) {
 		         static_cast<unsigned long long>(Offset));
 		return;
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-	DWORD old_protect = 0;
-	if (VirtualProtect(ptr, sizeof(Expected), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-		::printf("NHL27POOL: lookup not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
-		return;
+	uint8_t code[sizeof(Expected)];
+	std::memcpy(code, Expected, sizeof(code));
+	std::memcpy(code, Patched, sizeof(Patched));
+	if (NhlWriteCode(address, code, sizeof(code), "NHL27POOL: lookup")) {
+		::printf("NHL27POOL: size lookup at eboot+0x%llx falls back to the first entry instead of crashing\n",
+		         static_cast<unsigned long long>(Offset));
 	}
-	std::memcpy(ptr, Patched, sizeof(Patched));
-	DWORD unused = 0;
-	(void)VirtualProtect(ptr, sizeof(Expected), old_protect, &unused);
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Expected));
-	::printf("NHL27POOL: size lookup at eboot+0x%llx falls back to the first entry instead of crashing\n",
-	         static_cast<unsigned long long>(Offset));
-#else
-	::printf("NHL27POOL: lookup not patched: not supported on this platform\n");
-#endif
 }
 
 // How long a job thread of the game looks for a next job before it sleeps (default on, KYTY_NHL_JOB_SPIN=0 turns
@@ -467,21 +516,9 @@ void NhlPatchJobSpin(uint64_t eboot_base) {
 		::printf("NHL27JOBS: search time not patched: the bytes at eboot+0x%llx differ (other game version?)\n", offset_print);
 		return;
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-	DWORD old_protect = 0;
-	if (VirtualProtect(ptr, sizeof(Patched), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-		::printf("NHL27JOBS: search time not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
-		return;
+	if (NhlWriteCode(address, Patched, sizeof(Patched), "NHL27JOBS: search time")) {
+		::printf("NHL27JOBS: job threads sleep after an eighth of the search time (eboot+0x%llx)\n", offset_print);
 	}
-	std::memcpy(ptr, Patched, sizeof(Patched));
-	DWORD unused = 0;
-	(void)VirtualProtect(ptr, sizeof(Patched), old_protect, &unused);
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Patched));
-	::printf("NHL27JOBS: job threads sleep after an eighth of the search time (eboot+0x%llx)\n", offset_print);
-#else
-	::printf("NHL27JOBS: search time not patched: not supported on this platform\n");
-#endif
 }
 
 // Team names on the leaderboard boards beside the rink (default on, KYTY_NHL_BOARD_TEAM_NAMES=0
@@ -528,7 +565,6 @@ void NhlPatchBoardTeamNames(uint64_t eboot_base) {
 			return;
 		}
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	// Behind the game's modules, in reach of a 32-bit call.
 	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
 	    eboot_base + 0x40000000u, 0x4000, Common::VirtualMemory::Mode::ExecuteReadWrite,
@@ -545,23 +581,11 @@ void NhlPatchBoardTeamNames(uint64_t eboot_base) {
 	Common::VirtualMemory::FlushInstructionCache(page, StartCodeOffset + sizeof(StartCode));
 
 	const auto patch_call = [eboot_base](uint64_t offset, uint64_t target) {
-		const uint64_t address     = eboot_base + offset;
-		void*          ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-		const auto     distance    = static_cast<int32_t>(target - (address + sizeof(Expected)));
-		uint8_t        call[5]     = {0xe8};
-		DWORD          old_protect = 0;
+		const uint64_t address  = eboot_base + offset;
+		const auto     distance = static_cast<int32_t>(target - (address + sizeof(Expected)));
+		uint8_t        call[5]  = {0xe8};
 		std::memcpy(call + 1, &distance, sizeof(distance));
-		if (VirtualProtect(ptr, sizeof(call), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-			::printf("NHL27BOARD: eboot+0x%llx not patched: VirtualProtect failed (0x%08lx)\n",
-			         static_cast<unsigned long long>(offset),
-			         static_cast<unsigned long>(GetLastError()));
-			return false;
-		}
-		std::memcpy(ptr, call, sizeof(call));
-		DWORD unused = 0;
-		(void)VirtualProtect(ptr, sizeof(call), old_protect, &unused);
-		Common::VirtualMemory::FlushInstructionCache(address, sizeof(call));
-		return true;
+		return NhlWriteCode(address, call, sizeof(call), "NHL27BOARD");
 	};
 	const bool changed = patch_call(ChangedOffset, page);
 	const bool start   = patch_call(StartOffset, page + StartCodeOffset);
@@ -570,9 +594,6 @@ void NhlPatchBoardTeamNames(uint64_t eboot_base) {
 		         "0x%llx)\n",
 		         static_cast<unsigned long long>(page));
 	}
-#else
-	::printf("NHL27BOARD: team names not patched: not supported on this platform\n");
-#endif
 }
 
 void StartNhlResolutionScale(uint64_t eboot_base) {
@@ -2606,6 +2627,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchOutputSize(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchJobSpin(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
