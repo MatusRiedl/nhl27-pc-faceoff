@@ -1911,22 +1911,9 @@ static uint64_t BdaTableStartSize() {
 	return std::min<uint64_t>(start, BufferCache::BDA_PAGETABLE_SIZE);
 }
 
-static uint64_t DirectUploadBytes(GraphicContext& graphics) {
+static uint64_t DirectUploadBytes() {
 	if (const char* value = std::getenv("KYTY_UPLOAD_DIRECT"); value != nullptr) {
 		return std::min<uint64_t>(std::strtoull(value, nullptr, 10), 1024) * MiB;
-	}
-	// Only a card whose whole memory the CPU can write: without Resizable BAR that window is about 256 MB.
-	const auto& memory = graphics.physical_device_memory_properties;
-	const auto  wanted = vk::MemoryPropertyFlagBits::eDeviceLocal | vk::MemoryPropertyFlagBits::eHostVisible |
-	                    vk::MemoryPropertyFlagBits::eHostCoherent;
-	if (graphics.physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
-		return 0;
-	}
-	for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
-		if ((memory.memoryTypes[i].propertyFlags & wanted) == wanted &&
-		    memory.memoryHeaps[memory.memoryTypes[i].heapIndex].size >= 4096 * MiB) {
-			return (graphics.GetTotalMemoryBudget() <= 6656 * MiB ? 64 : 128) * MiB;
-		}
 	}
 	return 0;
 }
@@ -1946,8 +1933,9 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
 	// KYTY_UPLOAD_DIRECT=<MB>: the CPU writes uploads of game buffers into the card's own memory (Resizable BAR), so the
 	// card copies them at the speed of its memory and does not wait for the bus (about 16 MB a frame: 0.7 -> 0.26 ms of
-	// card time in play). 0 = through system memory. Default: 128 MB, 64 MB on cards up to about 7 GB.
-	if (const uint64_t ring = DirectUploadBytes(graphics); ring != 0) {
+	// card time in play). Off by default: two of eight test
+	// games with it had a 40 % slower draw thread, cause unknown.
+	if (const uint64_t ring = DirectUploadBytes(); ring != 0) {
 		m_direct_staging = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream, ring);
 		if (!m_direct_staging->IsCoherent()) {
 			m_direct_staging.reset();
