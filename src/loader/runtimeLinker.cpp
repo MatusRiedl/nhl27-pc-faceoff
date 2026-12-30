@@ -32,6 +32,9 @@
 #include "loader/gamePatch.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#if defined(_WIN32)
+#include "loader/nhlRenderOps.h"
+#endif
 #include "loader/nhlStreamGuard.h"
 #include "loader/nullSlots.h"
 #include "loader/symbolDatabase.h"
@@ -2918,6 +2921,11 @@ int RuntimeLinker::StartModule(Program* program, size_t args, const void* argp,
 	LOGF_COLOR(Log::Color::BrightYellow, "---\n--- Start module: %s\n---\n",
 	           Common::PathToString(program->file_name).c_str());
 
+#if defined(_WIN32)
+	if (program->file_name.filename() == "Engine.Render.Core2.PlatformPs5.prx") {
+		Loader::NhlRenderOps::Patch(program->base_vaddr);
+	}
+#endif
 	return reinterpret_cast<module_ini_fini_func_t>(program->dynamic_info->init_vaddr +
 	                                                program->base_vaddr)(args, argp, func);
 }
