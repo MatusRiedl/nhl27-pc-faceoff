@@ -823,6 +823,70 @@ void AppendNgxExtensions(const char* kind, const VkExtensionProperties* required
 	std::fflush(stdout);
 }
 
+
+// "<module file>+0x<offset>" of an address, or the bare address; the file name only, never its folder.
+std::string FaultPlace(uint64_t address) {
+	char    text[96];
+	HMODULE module = nullptr;
+	char    path[MAX_PATH];
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       reinterpret_cast<LPCSTR>(address), &module) != FALSE &&
+	    module != nullptr) {
+		const DWORD length = GetModuleFileNameA(module, path, sizeof(path));
+		if (length != 0 && length < sizeof(path)) {
+			const char* name = std::strrchr(path, '\\');
+			std::snprintf(text, sizeof(text), "%.60s+0x%llx", name != nullptr ? name + 1 : path,
+			              static_cast<unsigned long long>(address - reinterpret_cast<uint64_t>(module)));
+			return text;
+		}
+	}
+	std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(address));
+	return text;
+}
+
+// What NGX says the rendering device needs. The two calls run NVIDIA's code in this process before a device
+// exists; an access violation in there (seen on one PC: RTX 3060 Ti, driver 621.47, a Windows preview build)
+// must not end the start: the caller turns DLSS off and the game runs on its own upscaler.
+// KYTY_DBG_DLSS_QUERY_FAULT=1 (test only) faults at this place.
+struct NgxDeviceQuery {
+	NVSDK_NGX_FeatureRequirement requirement {};
+	NVSDK_NGX_Result             req_result    = NVSDK_NGX_Result_Fail;
+	NVSDK_NGX_Result             ext_result    = NVSDK_NGX_Result_Fail;
+	uint32_t                     count         = 0;
+	VkExtensionProperties*       required      = nullptr;
+	uint32_t                     fault_code    = 0;
+	uint64_t                     fault_address = 0;
+};
+
+// In a function of its own: __try covers faults in the functions it calls, as with NGX.
+[[gnu::noinline]] void TestFault(volatile int* target) noexcept {
+	*target = 1;
+}
+
+[[gnu::noinline]] bool QueryNgxDevice(VkInstance instance, VkPhysicalDevice physical,
+                                      const NVSDK_NGX_FeatureDiscoveryInfo* info, NgxDeviceQuery& query) noexcept {
+	const char* fault      = std::getenv("KYTY_DBG_DLSS_QUERY_FAULT");
+	const bool  test_fault = fault != nullptr && fault[0] == '1';
+#if defined(_WIN32)
+	__try {
+#endif
+		if (test_fault) {
+			TestFault(nullptr);
+		}
+		query.req_result = NVSDK_NGX_VULKAN_GetFeatureRequirements(instance, physical, info, &query.requirement);
+		query.ext_result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, physical, info,
+		                                                                          &query.count, &query.required);
+#if defined(_WIN32)
+	} __except (query.fault_code = GetExceptionCode(),
+	            query.fault_address =
+	                reinterpret_cast<uint64_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
+	            EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#endif
+	return true;
+}
+
 } // namespace
 #endif
 
@@ -854,13 +918,24 @@ void DlssAppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physic
 	}
 	const auto vk_instance = static_cast<VkInstance>(instance);
 	const auto vk_physical = static_cast<VkPhysicalDevice>(physical);
-	NVSDK_NGX_FeatureRequirement requirement {};
-	const auto                   req_result =
-	    NVSDK_NGX_VULKAN_GetFeatureRequirements(vk_instance, vk_physical, &Discovery().info, &requirement);
-	uint32_t               count    = 0;
-	VkExtensionProperties* required = nullptr;
-	const auto             ext_result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
-        vk_instance, vk_physical, &Discovery().info, &count, &required);
+	// A line before the calls: a start that dies inside NGX still names the place (crash reports 210-215 ended
+	// right here, 3 s after the start, before the crash recorder watches for exceptions).
+	std::printf("NHL27DLSS vk requirements query\n");
+	std::fflush(stdout);
+	NgxDeviceQuery query;
+	if (!QueryNgxDevice(vk_instance, vk_physical, &Discovery().info, query)) {
+		std::printf("NHL27DLSS vk requirements crashed inside NGX: code=0x%08x at %s; DLSS is off for this session "
+		            "(KYTY_DLSS=0 skips the query)\n",
+		            query.fault_code, FaultPlace(query.fault_address).c_str());
+		std::fflush(stdout);
+		DlssDisable();
+		return;
+	}
+	const auto& requirement = query.requirement;
+	const auto  req_result  = query.req_result;
+	const auto  ext_result  = query.ext_result;
+	const auto  count       = query.count;
+	auto* const required    = query.required;
 	// The "vk" line doubles as the build marker: its presence in a log (and in the
 	// binary) proves the Vulkan NGX path is the compiled one.
 	std::printf("NHL27DLSS vk requirements result=%d feature_supported=%u min_hw_arch=%u extensions result=%d "

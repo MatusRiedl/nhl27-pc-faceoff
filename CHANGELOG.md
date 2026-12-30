@@ -4,6 +4,10 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- 🚀 **A crash 3 seconds after pressing Play, on a PC where NVIDIA's DLSS code fails at start, should be gone.** The
+  emulator asked DLSS what it needs, and a crash inside that NVIDIA code ended the start every time. The game now starts
+  with DLSS off for that session and the log says so. Found through crash reports from one PC; we could not test it on
+  that PC.
 - 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
   damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
   damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
