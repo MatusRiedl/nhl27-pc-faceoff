@@ -36,6 +36,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <system_error>
 #include <thread>
 
 namespace Libs::Graphics {
@@ -82,7 +83,22 @@ static void MountOrCreateDir(const std::filesystem::path& dir, const std::string
 		Common::File::CreateDirectories(dir);
 	}
 
-	EXIT_NOT_IMPLEMENTED(!Common::File::IsDirectoryExisting(dir));
+	// The emulator keeps the game's downloads and temporary files in folders of its own, next to where it runs.
+	// It used to end here with "Not implemented" (crash report 241), which told the player nothing. The folder
+	// is named as given (relative, no personal path); the number is the system's own error for a second try.
+	if (!Common::File::IsDirectoryExisting(dir)) {
+		std::error_code error;
+		std::filesystem::create_directories(dir, error);
+		if (!Common::File::IsDirectoryExisting(dir)) {
+			EXIT("The emulator could not create its folder \"%s\" (the game's %s) in the folder it runs from "
+			     "(system error %d).\n"
+			     "That folder is write-protected, the disk is full, a file with that name is in the way, or security "
+			     "software blocks it (for example Windows \"Controlled folder access\").\n"
+			     "Move the emulator to a folder you can write to, for example in Documents or on another drive, or "
+			     "allow it in the security software, and start again.\n",
+			     Common::PathToGenericString(dir).c_str(), point.c_str(), error.value());
+		}
+	}
 
 	Libs::LibKernel::FileSystem::Mount(dir, point);
 	auto dir_text = Common::PathToString(dir);
