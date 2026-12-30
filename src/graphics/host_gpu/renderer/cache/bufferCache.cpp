@@ -235,6 +235,7 @@ bool PerfStatsEnabled() {
 enum RdSplitPart : size_t { RdHop, RdLambda, RdFinish, RdCopy, RdFlush, RdBack, RdRetry, RdWait, RdHop2, RdPub, RdParts };
 
 struct RdSplitTrace {
+	uint64_t writer = 0; // Hash of the shader that wrote the page (KYTY_DBG_READ_CENSUS).
 	uint64_t ns[RdParts] {};
 	uint64_t entered     = 0;
 	uint64_t left        = 0;
@@ -318,6 +319,50 @@ void RdSplitCommit(const RdSplitTrace& trace, bool is_write, uint64_t total_ns) 
 	stat.writer_done.fetch_add(trace.writer_done ? 1 : 0, std::memory_order_relaxed);
 	stat.bytes.fetch_add(trace.bytes, std::memory_order_relaxed);
 	stat.total_ns.fetch_add(total_ns, std::memory_order_relaxed);
+}
+
+// NHL27RDFROM (KYTY_DBG_READ_CENSUS=1 with KYTY_PERF_STATS=1): which game code reads card-written memory
+// (fault = its address), what wrote it, and how many reads hit a page that was also read 4 to 60 ms before
+// (again): such pages could be copied ahead of the read. Every 5 s, the ten most expensive.
+bool RdCensusEnabled() {
+	static const bool on = std::getenv("KYTY_DBG_READ_CENSUS") != nullptr;
+	return on;
+}
+
+void RdCensus(uint64_t rip, uint64_t writer, bool is_write, uint64_t vaddr, uint64_t bytes, uint64_t ns) {
+	struct Entry {
+		uint64_t n = 0, again = 0, bytes = 0, ns = 0, last = 0;
+	};
+	static std::mutex                                                   lock;
+	static std::map<std::tuple<uint64_t, uint64_t, bool>, Entry>        entries;
+	static std::unordered_map<uint64_t, uint64_t>                       pages;
+	static uint64_t                                                     printed = 0;
+	const uint64_t                                                      now     = FrameBreakdown::NowNs();
+	std::scoped_lock                                                    guard(lock);
+	auto&                                                               entry = entries[{rip, writer, is_write}];
+	auto&                                                               seen  = pages[vaddr & ~(TRACKER_PAGE_SIZE - 1)];
+	entry.n++;
+	entry.again += now - seen >= 4000000 && now - seen <= 60000000 ? 1 : 0;
+	entry.bytes += bytes;
+	entry.ns += ns;
+	entry.last = vaddr;
+	seen       = now;
+	if (now - printed < 5000000000ull) {
+		return;
+	}
+	printed = now;
+	std::vector<std::pair<std::tuple<uint64_t, uint64_t, bool>, Entry>> top(entries.begin(), entries.end());
+	std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+	for (size_t i = 0; i < top.size() && i < 10; ++i) {
+		const auto& [key, e] = top[i];
+		std::printf("NHL27RDFROM: %s rip=0x%llx writer=%016llx n=%llu again=%llu KiB=%llu ms=%.1f last=0x%llx\n",
+		            std::get<2>(key) ? "write" : "read", static_cast<unsigned long long>(std::get<0>(key)),
+		            static_cast<unsigned long long>(std::get<1>(key)), static_cast<unsigned long long>(e.n),
+		            static_cast<unsigned long long>(e.again), static_cast<unsigned long long>(e.bytes / 1024),
+		            static_cast<double>(e.ns) / 1e6, static_cast<unsigned long long>(e.last));
+	}
+	entries.clear();
+	pages.clear();
 }
 
 void RdSplitPrint(uint64_t flips, uint64_t tick) {
@@ -2464,6 +2509,16 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			const bool writer_done = buffer.last_write_tick == 0 || m_scheduler.IsFree(buffer.last_write_tick);
 			if (split && attempt == 0) {
 				trace.writer_done = writer_done;
+				if (RdCensusEnabled()) {
+					const auto page = vaddr & ~(TRACKER_PAGE_SIZE - 1);
+					for (size_t n = 0; n < m_writer_log.size(); ++n) {
+						const auto& rec = m_writer_log[(m_writer_head + m_writer_log.size() - 1 - n) % m_writer_log.size()];
+						if (rec.begin < page + TRACKER_PAGE_SIZE && page < rec.end) {
+							trace.writer = rec.hash;
+							break;
+						}
+					}
+				}
 			}
 			// KYTY_READBACK_WINDOW_KIB=<n> (upstream 1d5c8787 uses 512; default 0 = off): a read of
 			// GPU-written bytes widens to the aligned n KiB window of its buffer, on the asynchronous guest
@@ -2760,7 +2815,11 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		}
 	}
 	if (split) {
-		RdSplitCommit(trace, is_write, FrameBreakdown::NowNs() - split_start);
+		const uint64_t split_ns = FrameBreakdown::NowNs() - split_start;
+		RdSplitCommit(trace, is_write, split_ns);
+		if (RdCensusEnabled()) {
+			RdCensus(fault_rip, trace.writer, is_write, vaddr, trace.bytes, split_ns);
+		}
 	}
 }
 
