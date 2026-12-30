@@ -2,6 +2,15 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
+  damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
+  damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
+  what damages the list.
+- 📨 **Crash reports say more** about two crashes whose cause is still open: the damaged list above, and a missing entry in a
+  list of the game's graphics code.
+
 ## v0.70.3
 
 - 🛑 **AMD: a crash at the end of a match should be gone.** On RX 5000 and 6000 cards, AMD's shader compiler could crash on

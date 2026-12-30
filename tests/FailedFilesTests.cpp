@@ -1,10 +1,15 @@
-// Tests for the list of game files that failed (common/failedFiles.h) and for the empty indirect SH entry rule (pm4.h).
+// Tests for the list of game files that failed (common/failedFiles.h) for the empty indirect SH entry rule (pm4.h),
+// the damaged register tables (damagedTables.h) and the empty list entry of a crash (nullSlots.h).
 
 #include "common/failedFiles.h"
+#include "graphics/guest_gpu/command_processor/damagedTables.h"
 #include "graphics/guest_gpu/pm4.h"
+#include "loader/nullSlots.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -80,6 +85,48 @@ int main() {
 	Check(Pm4::DropWholeIndirectTable(5, 10), "half of the entries unknown: dropped");
 	Check(!Pm4::DropWholeIndirectTable(1, 10), "one unknown entry of ten: the others are used");
 	Check(Pm4::DropWholeIndirectTable(1, 1), "a table of one unknown entry is dropped");
+
+	{
+		Libs::Graphics::DamagedTables tables;
+		const uint32_t                words[4] = {0, 0x1fe53e70, 0, 0x100};
+		const auto                    hash     = Libs::Graphics::DamagedTables::Hash(words, 4);
+		Check(tables.Skip(0x1fe0021c00, 2, hash) == 0, "a table that never failed is not skipped");
+		tables.Add(0x1fe0021c00, 2, hash);
+		Check(tables.Skip(0x1fe0021c00, 2, hash) == 1 && tables.Skip(0x1fe0021c00, 2, hash) == 2, "skips are counted");
+		Check(tables.Skip(0x1fe0021c00, 2, hash + 1) == 0, "other words at the address are a new table");
+		Check(tables.Skip(0x1fe0021c08, 2, hash) == 0, "the same words elsewhere are a new table");
+		for (uint64_t i = 0; i < Libs::Graphics::DamagedTables::Capacity; i++) {
+			tables.Add(0x1000 + i * 16, 2, hash);
+		}
+		Check(tables.Skip(0x1fe0021c00, 2, hash) == 0 && tables.Skip(0x1000, 2, hash) == 1, "the oldest table makes room");
+	}
+	{
+		// The list and the registers of a player's crash: entry 1097 of 3431 is empty.
+		constexpr uint64_t    list = 0x2b2e6b0018;
+		std::vector<uint64_t> entries(3431, 0x29be011dd0);
+		entries[1097]   = 0;
+		const auto read = [&](uint64_t address, uint64_t& value) {
+			if (address < list || address >= list + entries.size() * 8) {
+				return false;
+			}
+			value = entries[(address - list) / 8];
+			return true;
+		};
+		uint64_t         regs[] = {0, 0x2b2e6b0000, 0x12de803ac0, 0xd67, 0x6b38, list, 0x2248, 0};
+		Loader::NullSlot slots[4];
+		Check(Loader::FindNullSlots(regs, 8, slots, 4, read) == 1 && slots[0].base == 5 && slots[0].index == 6 &&
+		          slots[0].address == list + 0x2248,
+		      "the empty entry is found from the registers");
+		Check(slots[0].empty_before == 0 && slots[0].empty_after == 0 && slots[0].looked_at == 2333 && slots[0].filled_later == 2333,
+		      "one hole: the list goes on after it");
+		std::fill(entries.begin() + 1097, entries.end(), 0);
+		// The end of the list is now empty too, so the register with its size (0x6b38) gives a second candidate.
+		Check(Loader::FindNullSlots(regs, 8, slots, 4, read) == 2 && slots[1].address == list + 0x2248 &&
+		          slots[1].empty_after == 2333 && slots[1].filled_later == 0,
+		      "a list that ends early");
+		std::fill(entries.begin(), entries.end(), 1);
+		Check(Loader::FindNullSlots(regs, 8, slots, 4, read) == 0, "a filled entry is not reported");
+	}
 
 	std::printf(g_failed == 0 ? "failed_files_tests: all passed\n" : "failed_files_tests: %d failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;

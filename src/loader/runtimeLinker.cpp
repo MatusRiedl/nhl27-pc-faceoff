@@ -33,6 +33,7 @@
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
 #include "loader/nhlStreamGuard.h"
+#include "loader/nullSlots.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -1485,6 +1486,45 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 	return true;
 }
 
+// The entry a null read came from (see NullSlots): the words around it, whether the list goes on after it, and the
+// emulator's writes to the list. Players' games stopped in the game's render module on such an entry.
+static void ReportNullSlots(const std::pair<const char*, uint64_t>* regs, size_t reg_count) {
+	uint64_t values[16] = {};
+	reg_count           = std::min(reg_count, std::size(values));
+	for (size_t i = 0; i < reg_count; i++) {
+		values[i] = regs[i].second;
+	}
+	uint64_t   page = 0; // the last page found readable: one query per page, not per word
+	const auto read = [&page](uint64_t address, uint64_t& value) {
+		if ((address & ~uint64_t {0xfff}) != page) {
+			if (!IsReadableRange(address & ~uint64_t {0xfff}, 0x1000)) {
+				return false;
+			}
+			page = address & ~uint64_t {0xfff};
+		}
+		value = *reinterpret_cast<const uint64_t*>(address);
+		return true;
+	};
+	Loader::NullSlot slots[4];
+	const auto       found = Loader::FindNullSlots(values, reg_count, slots, std::size(slots), read);
+	for (size_t i = 0; i < found; i++) {
+		const auto& slot = slots[i];
+		std::printf("NHL27NULLSLOT: %s+%s 0x%016" PRIx64 " entry=%" PRIu64 " empty_before=%" PRIu64 " empty_after=%" PRIu64
+		            " filled_later=%" PRIu64 "/%" PRIu64,
+		            regs[slot.base].first, regs[slot.index].first, slot.address, values[slot.index] / 8, slot.empty_before,
+		            slot.empty_after, slot.filled_later, slot.looked_at);
+		for (int64_t w = -16; w < 16; w++) {
+			uint64_t   value = 0;
+			const bool ok    = read(slot.address + static_cast<uint64_t>(w * 8), value);
+			std::printf("%s%c%016" PRIx64, w % 4 == 0 ? "\n " : "", w == 0 ? '>' : ' ', ok ? value : ~uint64_t {0});
+		}
+		std::printf("\n");
+		Libs::LibKernel::Memory::ReportHostWritesIn("entry", slot.address, slot.address + 8, 8);
+		Libs::LibKernel::Memory::ReportHostWritesIn("list", values[slot.base], slot.address + (slot.empty_after + 1) * 8, 16);
+	}
+	std::printf("NHL27NULLSLOT: %zu found\n", found);
+}
+
 // KYTY_PERF_GPU_FAULT_STACKS=1 (diagnostic): the faults the GPU (execution) thread takes on GPU-tracked
 // memory, grouped by host call stack. Every 5 s the groups that spent the most time in the fault handler
 // print as NHL27GPUFAULT lines: count, time, the operation being executed, how many bytes of the faulting
@@ -1840,6 +1880,9 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 					std::printf("\n");
 				}
 				Libs::LibKernel::Memory::ReportHostWrites(name, value, 0x400);
+			}
+			if (info->access_violation_vaddr < 0x1000) {
+				ReportNullSlots(regs, std::size(regs));
 			}
 		}
 		if (IsReadableRange(info->exception_address - 48, 96)) {
