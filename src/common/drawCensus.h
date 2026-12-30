@@ -16,7 +16,10 @@ namespace Common::DrawCensus {
 
 constexpr uint64_t GuestBase = 0x900000000ull;
 constexpr uint64_t GuestCode = 0xbfb0000ull;
-constexpr size_t   Depth     = 9;
+// The render module of the game (Engine.Render.Core2.PlatformPs5.prx) writes all draws.
+constexpr uint64_t RenderBase = 0x930000000ull;
+constexpr uint64_t RenderCode = 0x18da2cull;
+constexpr size_t   Depth     = 12;
 constexpr size_t   Chains    = 4096; // Entry 0 = not known.
 constexpr size_t   Packets   = size_t {1} << 19u;
 
@@ -45,7 +48,7 @@ inline std::atomic<uint64_t>                      g_refused_from {0};
 
 // slot = where the return address into the game stands on the stack.
 __attribute__((noinline)) inline void Written(const uint32_t* packet, const uint64_t* slot, const char* kind) noexcept {
-	const auto is_code = [](uint64_t v) { return v > GuestBase && v < GuestBase + GuestCode; };
+	const auto is_code = [](uint64_t v) { return (v > GuestBase && v < GuestBase + GuestCode) || (v > RenderBase && v < RenderBase + RenderCode); };
 	std::array<uint32_t, Depth> from {};
 	size_t                      n   = 0;
 	uint64_t                    key = reinterpret_cast<uint64_t>(kind);
