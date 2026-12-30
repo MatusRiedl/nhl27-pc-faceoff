@@ -110,8 +110,9 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	        ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT
 	        : 0;
 
-	const bool                keep = with_bda && usage == MemoryUsage::DeviceLocal && Vram::KeepWork();
-	const Vram::PriorityScope priority(keep);
+	const bool                work = with_bda && usage == MemoryUsage::DeviceLocal;
+	const bool                keep = work && Vram::BufferMayExceedBudget(graphics.allocator, size);
+	const Vram::PriorityScope priority(work);
 	VmaAllocationCreateInfo   allocation_info {};
 	// Experiment DirectGpuReads: game buffers go to CPU-visible video memory when the driver offers
 	// it (Resizable BAR), so finished GPU results can be read without a GPU copy. Otherwise VMA

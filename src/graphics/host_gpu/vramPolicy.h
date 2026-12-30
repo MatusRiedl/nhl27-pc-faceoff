@@ -14,6 +14,7 @@
 // Images that video memory refuses go to system memory (vma.cpp, CreateImageOrSpill) instead of ending the run.
 
 #include <cstdint>
+#include <vk_mem_alloc.h>
 
 namespace Libs::Graphics::Vram {
 
@@ -28,6 +29,11 @@ void SetPriorityEnabled(bool enabled) noexcept;
 // and game buffers may go over the budget. 0 = as before: every block has the same priority, and a buffer made over the
 // budget lives in system memory for good (6 GB card: 500 to 950 MB, read over PCIe in every frame).
 [[nodiscard]] bool KeepWork() noexcept;
+
+// A game buffer of this size may still go over the budget: smaller than 32 MiB, and with it at most
+// KYTY_VRAM_KEEP_OVER_MB (default 512) over. Without a limit a replay went 1.4 GB over on a 6 GB card, and Windows
+// moved memory for up to 3.7 s.
+[[nodiscard]] bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept;
 
 // The priority of the device memory that this thread allocates while it lives (only with KeepWork).
 class PriorityScope {

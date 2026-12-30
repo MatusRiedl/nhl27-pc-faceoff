@@ -462,6 +462,30 @@ bool KeepWork() noexcept {
 	return wanted && PriorityEnabled();
 }
 
+bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept {
+	static const uint64_t over = [] {
+		const char* value = std::getenv("KYTY_VRAM_KEEP_OVER_MB");
+		return (value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {512}) << 20u;
+	}();
+	if (!KeepWork() || size >= (uint64_t {32} << 20u)) {
+		return false;
+	}
+	const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+	vmaGetMemoryProperties(allocator, &properties);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint32_t card = 0; // The largest video memory heap.
+	uint64_t most = 0;
+	for (uint32_t heap = 0; heap < properties->memoryHeapCount; heap++) {
+		if ((properties->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+		    properties->memoryHeaps[heap].size > most) {
+			most = properties->memoryHeaps[heap].size;
+			card = heap;
+		}
+	}
+	return budgets[card].usage + size <= budgets[card].budget + over;
+}
+
 PriorityScope::PriorityScope(bool high) noexcept: m_previous(t_high_priority) {
 	t_high_priority = high && KeepWork();
 }
