@@ -29,13 +29,13 @@ inline void SpinPause() noexcept {
 #endif
 }
 
-// The spin time on this PC (threads.cpp): 2 ms, or 20 us with 8 logical CPUs or fewer. There the
+// The spin time on this PC (threads.cpp): 100 us, or 20 us with 12 logical CPUs or fewer. There the
 // spinning stages take the cores that the game's own threads need.
 uint32_t DefaultSpinMicros() noexcept;
 
 // How long a pipeline thread spins on an empty or full handoff before it falls back to a kernel
-// wait: KYTY_GPU_SPIN_US microseconds, else DefaultSpinMicros(). Within a busy frame the stages
-// never wait 2 ms, so they never enter the kernel; an idle stage stops burning its core.
+// wait: KYTY_GPU_SPIN_US microseconds, else DefaultSpinMicros(). Short waits stay out of the
+// kernel; an idle stage stops burning its core.
 inline std::chrono::nanoseconds SpinBudget() noexcept {
 	static std::atomic<int64_t> budget = [] {
 		uint64_t micros = DefaultSpinMicros();
