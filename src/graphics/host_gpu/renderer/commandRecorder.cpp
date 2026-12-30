@@ -75,12 +75,6 @@ void CommandRecorder::pipelineBarrier(vk::PipelineStageFlags src_stages,
                                       const vk::MemoryBarrier* memory, uint32_t buffer_count,
                                       const vk::BufferMemoryBarrier* buffers,
                                       uint32_t image_count, const vk::ImageMemoryBarrier* images) const {
-	if (image_count == 0) {
-		g_gap_work.memory++;
-	}
-	for (uint32_t i = 0; i < image_count; i++) {
-		(images[i].oldLayout == images[i].newLayout ? g_gap_work.same_layout : g_gap_work.images)++;
-	}
 	if (m_stream == nullptr) {
 		m_direct.pipelineBarrier(src_stages, dst_stages, dependency, memory_count, memory,
 		                         buffer_count, buffers, image_count, images);
@@ -102,13 +96,6 @@ void CommandRecorder::pipelineBarrier(vk::PipelineStageFlags src_stages,
 }
 
 void CommandRecorder::pipelineBarrier2(const vk::DependencyInfo& dependency) const {
-	if (dependency.imageMemoryBarrierCount == 0) {
-		g_gap_work.memory++;
-	}
-	for (uint32_t i = 0; i < dependency.imageMemoryBarrierCount; i++) {
-		const auto& image = dependency.pImageMemoryBarriers[i];
-		(image.oldLayout == image.newLayout ? g_gap_work.same_layout : g_gap_work.images)++;
-	}
 	if (m_stream == nullptr) {
 		m_direct.pipelineBarrier2(dependency);
 		return;
@@ -196,7 +183,6 @@ void CommandRecorder::pushDescriptorSetKHR(vk::PipelineBindPoint bind_point,
 
 void CommandRecorder::updateBuffer(vk::Buffer buffer, vk::DeviceSize offset, vk::DeviceSize size,
                                    const void* data) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-update", 0, size);
 	if (m_stream == nullptr) {
 		m_direct.updateBuffer(buffer, offset, size, data);
@@ -222,7 +208,6 @@ void CommandRecorder::pushConstants(vk::PipelineLayout layout, vk::ShaderStageFl
 }
 
 void CommandRecorder::beginRendering(const vk::RenderingInfo& rendering) const {
-	g_gap_work.begins++;
 	if (m_stream == nullptr) {
 		m_direct.beginRendering(rendering);
 		return;
@@ -262,7 +247,6 @@ void CommandRecorder::bindVertexBuffers2(uint32_t first, uint32_t count,
 
 void CommandRecorder::copyBuffer(vk::Buffer source, vk::Buffer destination, uint32_t count,
                                  const vk::BufferCopy* regions) const {
-	g_gap_work.other++;
 	if (m_stream == nullptr) {
 		m_direct.copyBuffer(source, destination, count, regions);
 		return;
@@ -276,7 +260,6 @@ void CommandRecorder::copyBuffer(vk::Buffer source, vk::Buffer destination, uint
 void CommandRecorder::copyImage(vk::Image source, vk::ImageLayout source_layout,
                                 vk::Image destination, vk::ImageLayout destination_layout,
                                 uint32_t count, const vk::ImageCopy* regions) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-copyimg", (static_cast<uint64_t>(regions[0].extent.width) << 32u) | regions[0].extent.height,
 	                        static_cast<uint64_t>(regions[0].extent.width) * regions[0].extent.height);
 	if (m_stream == nullptr) {
@@ -294,7 +277,6 @@ void CommandRecorder::copyImage(vk::Image source, vk::ImageLayout source_layout,
 void CommandRecorder::resolveImage(vk::Image source, vk::ImageLayout source_layout,
                                    vk::Image destination, vk::ImageLayout destination_layout,
                                    uint32_t count, const vk::ImageResolve* regions) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-resolve", 0, 0);
 	if (m_stream == nullptr) {
 		m_direct.resolveImage(source, source_layout, destination, destination_layout, count,
@@ -312,7 +294,6 @@ void CommandRecorder::blitImage(vk::Image source, vk::ImageLayout source_layout,
                                 vk::Image destination, vk::ImageLayout destination_layout,
                                 uint32_t count, const vk::ImageBlit* regions,
                                 vk::Filter filter) const {
-	g_gap_work.other++;
 	if (m_stream == nullptr) {
 		m_direct.blitImage(source, source_layout, destination, destination_layout, count, regions,
 		                   filter);
@@ -328,7 +309,6 @@ void CommandRecorder::blitImage(vk::Image source, vk::ImageLayout source_layout,
 void CommandRecorder::copyImageToBuffer(vk::Image source, vk::ImageLayout source_layout,
                                         vk::Buffer destination, uint32_t count,
                                         const vk::BufferImageCopy* regions) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-img2buf",
 	                        (static_cast<uint64_t>(regions[0].imageExtent.width) << 32u) | regions[0].imageExtent.height,
 	                        static_cast<uint64_t>(regions[0].imageExtent.width) * regions[0].imageExtent.height);
@@ -346,7 +326,6 @@ void CommandRecorder::copyImageToBuffer(vk::Image source, vk::ImageLayout source
 void CommandRecorder::copyBufferToImage(vk::Buffer source, vk::Image destination,
                                         vk::ImageLayout destination_layout, uint32_t count,
                                         const vk::BufferImageCopy* regions) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-buf2img",
 	                        (static_cast<uint64_t>(regions[0].imageExtent.width) << 32u) | regions[0].imageExtent.height,
 	                        static_cast<uint64_t>(regions[0].imageExtent.width) * regions[0].imageExtent.height);
@@ -364,7 +343,6 @@ void CommandRecorder::copyBufferToImage(vk::Buffer source, vk::Image destination
 void CommandRecorder::clearColorImage(vk::Image image, vk::ImageLayout layout,
                                       const vk::ClearColorValue* color, uint32_t range_count,
                                       const vk::ImageSubresourceRange* ranges) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-clearcolor", 0, 0);
 	if (m_stream == nullptr) {
 		m_direct.clearColorImage(image, layout, color, range_count, ranges);
@@ -382,7 +360,6 @@ void CommandRecorder::clearColorImage(vk::Image image, vk::ImageLayout layout,
 void CommandRecorder::clearAttachments(uint32_t attachment_count,
                                        const vk::ClearAttachment* attachments,
                                        uint32_t rect_count, const vk::ClearRect* rects) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-clearatt",
 	                        (static_cast<uint64_t>(rects[0].rect.extent.width) << 32u) | rects[0].rect.extent.height, rects[0].layerCount);
 	if (m_stream == nullptr) {
@@ -402,7 +379,6 @@ void CommandRecorder::clearDepthStencilImage(vk::Image image, vk::ImageLayout la
                                              const vk::ClearDepthStencilValue* value,
                                              uint32_t                          range_count,
                                              const vk::ImageSubresourceRange*  ranges) const {
-	g_gap_work.other++;
 	const HostTiming timing(*this, "h-cleardepth", 0, 0);
 	if (m_stream == nullptr) {
 		m_direct.clearDepthStencilImage(image, layout, value, range_count, ranges);

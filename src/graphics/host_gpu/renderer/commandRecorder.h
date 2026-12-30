@@ -206,12 +206,6 @@ private:
 // The vkCmd* subset used by the renderer. A recorder either calls the Vulkan command buffer
 // directly or appends the command to a CommandStream; the method names and signatures follow
 // vk::CommandBuffer so recording code does not depend on the mode.
-// KYTY_PERF_GPU_TIMING: untimed commands since the last timed one, the reason of a gap on the card.
-struct GapWork {
-	uint32_t memory = 0, images = 0, same_layout = 0, begins = 0, ends = 0, other = 0;
-};
-inline GapWork g_gap_work;
-
 class CommandRecorder {
 public:
 	CommandRecorder() = default;
@@ -279,7 +273,6 @@ public:
 	void beginRendering(const vk::RenderingInfo& rendering) const;
 	void beginRendering(const vk::RenderingInfo* rendering) const { beginRendering(*rendering); }
 	void endRendering() const {
-		g_gap_work.ends++;
 		if (m_stream == nullptr) {
 			m_direct.endRendering();
 			return;
@@ -612,7 +605,6 @@ struct HostTimingHooks {
 	std::atomic<void (*)(const CommandRecorder&, uint32_t)>                            end {nullptr};
 };
 inline HostTimingHooks g_host_timing_hooks;
-
 
 class HostTiming {
 public:

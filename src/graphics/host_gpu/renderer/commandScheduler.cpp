@@ -386,7 +386,6 @@ struct GpuTimingSlot {
 	uint64_t    info   = 0;
 	uint64_t    elements = 0; // draws: vertices or indices x instances
 	uint32_t    buffer   = 0; // command buffer number, for the time between two operations
-	GapWork     work {};
 };
 
 struct GpuTimingAccum {
@@ -413,7 +412,6 @@ struct GpuTimingState {
 	uint32_t                              prev_buffer = ~0u;
 	uint64_t                              prev_end    = 0;
 	uint64_t                              prev_hash   = 0;
-	const char*                           prev_kind   = nullptr;
 	uint64_t                              dropped     = 0;
 	uint64_t                              samples     = 0;
 	double                                total_ms    = 0.0;
@@ -563,17 +561,6 @@ void GpuTimingPollLocked() {
 				gap_acc.own_ms += gap;
 				gap_acc.count++;
 				gap_acc.info = slot.info;
-				// The same gap by its reason: operation before and after, memory barriers, layout changes, image
-				// barriers without a change, passes begun and ended, other untimed commands.
-				const auto& w   = slot.work;
-				const auto  cap = [](uint32_t n) { return std::min(n, 4u); };
-				auto&       why = g_timing.accum[GpuTimingKey {
-				    fmt::format("why-{}-{}-m{}i{}s{}b{}e{}o{}", g_timing.prev_kind != nullptr ? g_timing.prev_kind : "x",
-				                slot.kind != nullptr ? slot.kind : "x", cap(w.memory), cap(w.images), cap(w.same_layout),
-				                cap(w.begins), cap(w.ends), cap(w.other)), 0, 0}];
-				why.total_ms += gap;
-				why.own_ms += gap;
-				why.count++;
 			}
 			const uint64_t own_from = std::max(r[0], g_timing.prev_end);
 			if (r[2] > own_from) {
@@ -581,7 +568,6 @@ void GpuTimingPollLocked() {
 			}
 			g_timing.prev_buffer = slot.buffer;
 			g_timing.prev_hash   = slot.hash_a;
-			g_timing.prev_kind   = slot.kind;
 			g_timing.prev_end    = std::max(g_timing.prev_end, r[2]);
 			g_timing.total_ms += ms;
 			g_timing.samples++;
@@ -636,8 +622,7 @@ uint32_t GpuTimingBeginLocked(const CommandRecorder& cmd, const char* kind, uint
 	const uint32_t slot = static_cast<uint32_t>(g_timing.head % GPU_TIMING_PAIRS);
 	g_timing.head++;
 	g_timing.slots[slot] = {kind, hash_a, hash_b, info, elements,
-	                        g_timing.buffer.load(std::memory_order_relaxed), g_gap_work};
-	g_gap_work = {};
+	                        g_timing.buffer.load(std::memory_order_relaxed)};
 	// The previous use of this pair has been read back (tail passed it), so the host reset is safe.
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkResetQueryPool(static_cast<VkDevice>(g_timing.device),
 	                                               static_cast<VkQueryPool>(g_timing.pool), slot * 2u,
@@ -658,7 +643,6 @@ void GpuTimingEnd(const CommandRecorder& cmd, uint32_t slot_plus_one) {
 	if (slot_plus_one == 0) {
 		return;
 	}
-	g_gap_work = {};
 	cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, g_timing.pool,
 	                   (slot_plus_one - 1u) * 2u + 1u);
 }
