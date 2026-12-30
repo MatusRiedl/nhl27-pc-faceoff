@@ -2698,7 +2698,8 @@ static void LogZeroInstanceDraw(const char* kind, uint64_t submit_id, CommandBuf
 
 namespace {
 // KYTY_DBG_DRAW_COST=1: CPU time of RenderExecutor::DrawIndex per shader pair (program addresses),
-// printed every 5 s as NHL27DRAWCOST lines (top 16 by total time).
+// printed every 5 s as NHL27DRAWCOST lines (top 16 by total time), and per render target as NHL27DRAWPASS lines:
+// shaders = draws with the shaders of the draw before, mesh = those that draw the same indices again.
 struct DrawCostScope {
 	static bool Enabled() {
 		static const bool enabled = std::getenv("KYTY_DBG_DRAW_COST") != nullptr;
@@ -2711,7 +2712,60 @@ struct DrawCostScope {
 		static std::unordered_map<uint64_t, Entry> table;
 		return table;
 	}
-	uint64_t                              vs = 0, ps = 0;
+	struct Pass {
+		uint64_t ns = 0, count = 0, shaders = 0, mesh = 0, indices = 0, few_indices = 0, instanced = 0, runs = 0;
+		uint64_t color = 0, depth = 0;
+		uint32_t width = 0, height = 0;
+		bool     z_write = false;
+	};
+	static std::unordered_map<uint64_t, Pass>& Passes() {
+		static std::unordered_map<uint64_t, Pass> table;
+		return table;
+	}
+	void SetPass(const HW::Context& hw, uint64_t index_addr, uint32_t index_count, uint32_t instances) {
+		static uint64_t last_pass = 0, last_vs = 0, last_ps = 0, last_index = 0;
+		const auto&     z     = hw.GetDepthRenderTarget();
+		const uint64_t  depth = z.z_write_base_addr != 0 ? z.z_write_base_addr : z.z_read_base_addr;
+		const uint64_t  color = hw.GetRenderTargetMask() != 0 ? hw.GetRenderTarget(0).base.addr : 0;
+		pass                  = color * 0x9E3779B97F4A7C15ull ^ depth ^ (hw.GetDepthControl().z_write_enable ? 1u : 0u);
+		auto& e               = Passes()[pass];
+		e.color               = color;
+		e.depth               = depth;
+		e.width               = hw.GetDepthDepthSizeXY().x_max + 1u;
+		e.height              = hw.GetDepthDepthSizeXY().y_max + 1u;
+		e.z_write             = hw.GetDepthControl().z_write_enable;
+		const bool same       = pass == last_pass && vs == last_vs && ps == last_ps;
+		e.shaders += same ? 1 : 0;
+		e.mesh += same && index_addr == last_index ? 1 : 0;
+		e.runs += pass == last_pass ? 0 : 1;
+		e.indices += static_cast<uint64_t>(index_count) * std::max(instances, 1u);
+		e.few_indices += index_count <= 96 ? 1 : 0;
+		e.instanced += instances > 1 ? 1 : 0;
+		last_pass  = pass;
+		last_vs    = vs;
+		last_ps    = ps;
+		last_index = index_addr;
+	}
+	static void PrintPasses() {
+		std::vector<Pass> rows;
+		for (const auto& [key, entry]: Passes()) {
+			rows.push_back(entry);
+		}
+		std::sort(rows.begin(), rows.end(), [](const Pass& x, const Pass& y) { return x.ns > y.ns; });
+		for (size_t i = 0; i < rows.size() && i < 24; ++i) {
+			const auto& r = rows[i];
+			std::printf("NHL27DRAWPASS: %7.1f ms n=%llu runs=%llu shaders=%llu mesh=%llu small=%llu instanced=%llu "
+			            "indices=%llu color=0x%llx depth=0x%llx %ux%u zwrite=%d\n",
+			            static_cast<double>(r.ns) / 1e6, static_cast<unsigned long long>(r.count),
+			            static_cast<unsigned long long>(r.runs), static_cast<unsigned long long>(r.shaders),
+			            static_cast<unsigned long long>(r.mesh), static_cast<unsigned long long>(r.few_indices),
+			            static_cast<unsigned long long>(r.instanced), static_cast<unsigned long long>(r.indices),
+			            static_cast<unsigned long long>(r.color), static_cast<unsigned long long>(r.depth), r.width,
+			            r.height, r.z_write ? 1 : 0);
+		}
+		Passes().clear();
+	}
+	uint64_t                              vs = 0, ps = 0, pass = 0;
 	std::chrono::steady_clock::time_point start;
 	DrawCostScope(uint64_t vs_addr, uint64_t ps_addr): vs(vs_addr), ps(ps_addr), start(std::chrono::steady_clock::now()) {}
 	~DrawCostScope() {
@@ -2721,6 +2775,9 @@ struct DrawCostScope {
 		e.count++;
 		e.vs = vs;
 		e.ps = ps;
+		auto& p = Passes()[pass];
+		p.ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count());
+		p.count++;
 		static auto last = now;
 		if (now - last < std::chrono::seconds(5)) return;
 		last = now;
@@ -2741,6 +2798,7 @@ struct DrawCostScope {
 			            static_cast<double>(rows[i].ns) / 1e3 / static_cast<double>(std::max<uint64_t>(1, rows[i].count)),
 			            static_cast<unsigned long long>(rows[i].vs), static_cast<unsigned long long>(rows[i].ps));
 		}
+		PrintPasses();
 		std::fflush(stdout);
 		Table().clear();
 	}
@@ -2782,6 +2840,8 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 		const auto& vs_info = buffer.GetShaders().GetVs();
 		draw_cost.emplace(vs_info.gs_regs.data_addr != 0 ? vs_info.gs_regs.data_addr : vs_info.es_regs.data_addr,
 		                  buffer.GetShaders().GetPs().ps_regs.data_addr);
+		draw_cost->SetPass(buffer.GetRegisters(), reinterpret_cast<uint64_t>(args.index_addr), args.index_count,
+		                   args.instance_count);
 	}
 
 	EXIT_IF(buffer.IsInvalid());
