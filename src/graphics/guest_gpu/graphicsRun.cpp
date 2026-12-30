@@ -731,7 +731,7 @@ void GuestGpu::CheckCpBackingRead(CommandProcessor& cp, uint64_t address, const 
 	cp.EmitHostCommand([this, address, size, hash = HashBytes(bytes, size)] {
 		auto& stats = g_cp_backing_reads;
 		stats.checked++;
-		if (m_renderer.GetBufferCache().HasGpuDirtyBytes(address, size)) {
+		if (m_renderer.GetBufferCache().HasGpuDirtyBytesShared(address, size)) {
 			// An earlier operation wrote bytes the CP already used: compare with what it wrote.
 			stats.dirty++;
 			std::vector<uint8_t> actual(size);
@@ -1760,6 +1760,8 @@ bool TestWaitRegMemValue(uint64_t value, uint64_t ref, uint64_t mask, uint32_t f
 	return false;
 }
 
+// The command thread asks while the execution thread changes the dirty ranges, so every lookup in
+// this file takes the shared lock (an unlocked one crashed in RangeSet::Intersects).
 bool CommandProcessor::TryPeekCleanBackingBytes(const volatile void* addr, void* out, uint64_t size) {
 	// Read current bytes without a GPU->CPU download when they are not GPU-dirty. The
 	// backing copy is authoritative for CPU-written bytes: a guest computation writes
@@ -1769,7 +1771,7 @@ bool CommandProcessor::TryPeekCleanBackingBytes(const volatile void* addr, void*
 	// the property that makes a false-sharing read cheap: a dirty neighbour on the same
 	// 4 KiB page must not drag a whole-page download and queue drain behind it.
 	const auto vaddr = reinterpret_cast<uint64_t>(addr);
-	if (!GuestRange {vaddr, size}.Valid() || m_renderer.GetBufferCache().HasGpuDirtyBytes(vaddr, size) ||
+	if (!GuestRange {vaddr, size}.Valid() || m_renderer.GetBufferCache().HasGpuDirtyBytesShared(vaddr, size) ||
 	    !LibKernel::Memory::TryReadBacking(vaddr, out, size)) {
 		return false;
 	}
@@ -1846,7 +1848,7 @@ void CommandProcessor::NoteStuckWait(uint64_t address, uint64_t value, uint64_t 
 		return;
 	}
 	stuck.printed      = now;
-	const bool gpu_dirty = m_renderer.GetBufferCache().HasGpuDirtyBytes(address, size);
+	const bool gpu_dirty = m_renderer.GetBufferCache().HasGpuDirtyBytesShared(address, size);
 	std::printf("NHL27STUCKWAIT: addr=0x%llx size=%u func=%u ref=0x%llx mask=0x%llx value=0x%llx polls=%llu "
 	            "for %.1f s queue=%u async=%d gpu_dirty=%d pending_writes=%llu\n",
 	            static_cast<unsigned long long>(address), size, func, static_cast<unsigned long long>(ref),
@@ -2916,7 +2918,7 @@ const uint32_t* CommandProcessor::ShadowPm4Packet(const uint32_t* packet, uint32
 	if (page != m_pm4_page || generation != m_pm4_page_generation) {
 		m_pm4_page            = page;
 		m_pm4_page_generation = generation;
-		m_pm4_page_dirty = GuestRange {page, 0x1000}.Valid() && buffers.HasGpuDirtyBytes(page, 0x1000);
+		m_pm4_page_dirty = GuestRange {page, 0x1000}.Valid() && buffers.HasGpuDirtyBytesShared(page, 0x1000);
 	}
 	if (!m_pm4_page_dirty) {
 		return packet;
@@ -2924,7 +2926,7 @@ const uint32_t* CommandProcessor::ShadowPm4Packet(const uint32_t* packet, uint32
 	const auto read = [&](uint64_t offset_dw, uint32_t* out, uint64_t count_dw) {
 		const auto at    = address + offset_dw * 4u;
 		const auto bytes = count_dw * 4u;
-		return !buffers.HasGpuDirtyBytes(at, bytes) &&
+		return !buffers.HasGpuDirtyBytesShared(at, bytes) &&
 		       LibKernel::Memory::TryReadBacking(at, out, bytes);
 	};
 	uint32_t header[2] {};
