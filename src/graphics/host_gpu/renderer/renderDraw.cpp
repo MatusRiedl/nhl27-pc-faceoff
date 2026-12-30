@@ -2160,6 +2160,17 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	                                     bool primitive_restart_enable) {
 	BufferCache::PerfTimerScope phase_timer(BufferCache::PerfTimer::DrawExecute);
 	auto& ucfg = buffer.GetUserConfig();
+	// KYTY_DBG_DRAW_SPIN=<ns>: makes each draw that much longer, to measure how much of the draw thread's
+	// time reaches the frame time before work is spent on making it shorter.
+	static const int64_t spin_ns = [] {
+		const char* value = std::getenv("KYTY_DBG_DRAW_SPIN");
+		return value != nullptr ? static_cast<int64_t>(std::atoll(value)) : int64_t {0};
+	}();
+	if (spin_ns > 0) {
+		const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spin_ns);
+		while (std::chrono::steady_clock::now() < until) {
+		}
+	}
 	if (CopyDepthToColor(buffer, draw, emit, state)) {
 		return;
 	}
