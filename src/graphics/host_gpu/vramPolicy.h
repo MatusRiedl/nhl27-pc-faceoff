@@ -30,9 +30,9 @@ void SetPriorityEnabled(bool enabled) noexcept;
 // budget lives in system memory for good (6 GB card: 500 to 950 MB, read over PCIe in every frame).
 [[nodiscard]] bool KeepWork() noexcept;
 
-// A game buffer of this size may still go over the budget: smaller than 32 MiB, and with it at most
-// KYTY_VRAM_KEEP_OVER_MB (default 512) over. Without a limit a replay went 1.4 GB over on a 6 GB card, and Windows
-// moved memory for up to 3.7 s.
+// A game buffer of this size may still go over the budget: 8 MiB or more always (the ice, 49 to 196 MB, is used in
+// every frame: in system memory it halves the frame rate), a smaller one while the card is at most
+// KYTY_VRAM_KEEP_OVER_MB (default 512) over.
 [[nodiscard]] bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept;
 
 // The priority of the device memory that this thread allocates while it lives (only with KeepWork).

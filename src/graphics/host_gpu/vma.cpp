@@ -467,8 +467,11 @@ bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept {
 		const char* value = std::getenv("KYTY_VRAM_KEEP_OVER_MB");
 		return (value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {512}) << 20u;
 	}();
-	if (!KeepWork() || size >= (uint64_t {32} << 20u)) {
+	if (!KeepWork()) {
 		return false;
+	}
+	if (size >= (uint64_t {8} << 20u)) {
+		return true;
 	}
 	const VkPhysicalDeviceMemoryProperties* properties = nullptr;
 	vmaGetMemoryProperties(allocator, &properties);
