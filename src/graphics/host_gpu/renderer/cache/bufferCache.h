@@ -436,6 +436,7 @@ private:
 	[[nodiscard]] bool SynchronizeBufferFromImage(Buffer& buffer, Common::SlotId id);
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	// merge (async only): the publish keeps bytes the CPU changed since the download was queued.
+	struct SplitRead;
 	// split (async only): asks for the copy on the second queue; stays null when the ordinary way was taken.
 	template <bool async, bool merge = false>
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
@@ -502,7 +503,6 @@ private:
 	                           std::span<const vk::BufferCopy> copies, uint64_t wait_tick);
 	// Experiment AsyncReadback (KYTY_ASYNC_READBACK): a guest read whose writer has finished is copied on
 	// the second queue, and the guest thread waits for that copy and publishes it, not the execution thread.
-	struct SplitRead;
 	std::shared_ptr<SplitRead> TakeSplitRead(uint64_t bytes);
 	[[nodiscard]] bool         SubmitSplitRead(SplitRead& split, const Buffer& source, std::span<const vk::BufferCopy> copies,
 	                                           uint64_t wait_tick);
