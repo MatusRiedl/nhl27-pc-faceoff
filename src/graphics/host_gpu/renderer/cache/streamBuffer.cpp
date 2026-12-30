@@ -7,6 +7,7 @@
 #include "common/profiler.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/vramPolicy.h"
 
 #include <atomic>
 #include <cinttypes>
@@ -109,7 +110,9 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	        ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT
 	        : 0;
 
-	VmaAllocationCreateInfo allocation_info {};
+	const bool                keep = with_bda && usage == MemoryUsage::DeviceLocal && Vram::KeepWork();
+	const Vram::PriorityScope priority(keep);
+	VmaAllocationCreateInfo   allocation_info {};
 	// Experiment DirectGpuReads: game buffers go to CPU-visible video memory when the driver offers
 	// it (Resizable BAR), so finished GPU results can be read without a GPU copy. Otherwise VMA
 	// keeps them in ordinary video memory and they stay unmapped.
@@ -119,7 +122,7 @@ Buffer::Buffer(GraphicContext& graphics, CommandScheduler& scheduler, MemoryUsag
 	              VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT
 	        : 0;
 	allocation_info.flags =
-	    VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | bda_flag | AllocationFlags(usage) | host_flags;
+	    (keep ? 0 : VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) | bda_flag | AllocationFlags(usage) | host_flags;
 
 	allocation_info.usage = AllocationUsage(usage);
 	allocation_info.preferredFlags = usage == MemoryUsage::DeviceLocal

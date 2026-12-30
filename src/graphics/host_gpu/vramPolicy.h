@@ -23,6 +23,24 @@ namespace Libs::Graphics::Vram {
 void SetPriorityEnabled(bool enabled) noexcept;
 [[nodiscard]] bool PriorityEnabled() noexcept;
 
+// KYTY_VRAM_KEEP_WORK (default 1; needs KYTY_VRAM_PAGEABLE's extensions): on a full card, the memory that the card
+// works in stays there and Windows moves idle textures out. Render targets and game buffers get the highest priority,
+// and game buffers may go over the budget. 0 = as before: every block has the same priority, and a buffer made over the
+// budget lives in system memory for good (6 GB card: 500 to 950 MB, read over PCIe in every frame).
+[[nodiscard]] bool KeepWork() noexcept;
+
+// The priority of the device memory that this thread allocates while it lives (only with KeepWork).
+class PriorityScope {
+public:
+	explicit PriorityScope(bool high) noexcept;
+	~PriorityScope();
+	PriorityScope(const PriorityScope&)            = delete;
+	PriorityScope& operator=(const PriorityScope&) = delete;
+
+private:
+	bool m_previous;
+};
+
 } // namespace Libs::Graphics::Vram
 
 #endif /* EMULATOR_INCLUDE_EMULATOR_GRAPHICS_VRAMPOLICY_H_ */

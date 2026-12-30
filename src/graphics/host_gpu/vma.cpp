@@ -452,6 +452,24 @@ bool PriorityEnabled() noexcept {
 	return g_memory_priority.load(std::memory_order_relaxed);
 }
 
+static thread_local bool t_high_priority = false;
+
+bool KeepWork() noexcept {
+	static const bool wanted = [] {
+		const char* value = std::getenv("KYTY_VRAM_KEEP_WORK");
+		return value == nullptr || value[0] != '0';
+	}();
+	return wanted && PriorityEnabled();
+}
+
+PriorityScope::PriorityScope(bool high) noexcept: m_previous(t_high_priority) {
+	t_high_priority = high && KeepWork();
+}
+
+PriorityScope::~PriorityScope() {
+	t_high_priority = m_previous;
+}
+
 } // namespace Vram
 
 // Diagnostic, always on: an allocation or a free of video memory that takes 20 ms or more gets a line (at most 400).
@@ -470,8 +488,16 @@ static void SlowMemoryCallLog(const char* what, std::chrono::steady_clock::time_
 static VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
                                                           const VkAllocationCallbacks* callbacks,
                                                           VkDeviceMemory* memory) {
-	const auto start  = std::chrono::steady_clock::now();
-	const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, info, callbacks, memory);
+	const auto start = std::chrono::steady_clock::now();
+	// The allocator adds no priority of its own (VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT is not set).
+	VkMemoryPriorityAllocateInfoEXT priority {VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT};
+	VkMemoryAllocateInfo            prioritized = *info;
+	if (Vram::t_high_priority) {
+		priority.pNext    = info->pNext;
+		priority.priority = 1.0f;
+		prioritized.pNext = &priority;
+	}
+	const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, &prioritized, callbacks, memory);
 	SlowMemoryCallLog("allocate", start, info->allocationSize, info->memoryTypeIndex);
 	return result;
 }
@@ -916,6 +942,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 	if (native_image == VK_NULL_HANDLE) {
+		// A render target of 512x512 or more has memory of its own, so its priority is not shared with textures.
+		const bool target = Vram::KeepWork() &&
+		                    static_cast<bool>(image_info.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+		                                                          vk::ImageUsageFlagBits::eDepthStencilAttachment)) &&
+		                    static_cast<uint64_t>(image_info.extent.width) * image_info.extent.height *
+		                            image_info.extent.depth * image_info.arrayLayers >= 512u * 512u;
+		if (target) {
+			alloc_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+		}
+		const Vram::PriorityScope priority(target);
 		auto result = static_cast<vk::Result>(vmaCreateImage(
 		    allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info), &alloc_info,
 		    &native_image, &image.allocation, nullptr));
