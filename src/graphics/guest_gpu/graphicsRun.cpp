@@ -1,5 +1,6 @@
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
+#include "common/drawCensus.h"
 #include "common/eventTrace.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/renderer/bindEpoch.h"
@@ -3063,6 +3064,14 @@ void CommandProcessor::ProcessPm4(Pm4Execution& execution) {
 			FrameBreakdown::GpuBusyScope busy_scope(PacketBusyBucket(opcode));
 			const bool op_timed = FrameBreakdown::Enabled();
 			const auto op_start = op_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+			if (Common::DrawCensus::Enabled() &&
+			    (opcode == Pm4::IT_DISPATCH_DIRECT || opcode == Pm4::IT_DISPATCH_INDIRECT || opcode == Pm4::IT_DRAW_INDIRECT ||
+			     opcode == Pm4::IT_DRAW_INDEX_INDIRECT || opcode == Pm4::IT_DRAW_INDIRECT_MULTI ||
+			     opcode == Pm4::IT_DRAW_INDEX_INDIRECT_MULTI || opcode == Pm4::IT_DRAW_INDEX_2 ||
+			     opcode == Pm4::IT_DRAW_INDEX_OFFSET_2 || opcode == Pm4::IT_DISPATCH_DRAW_PREAMBLE ||
+			     opcode == Pm4::IT_DRAW_INDEX_AUTO)) {
+				Common::DrawCensus::Ran(guest_packet, static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
+			}
 			packet_dw = handler(*this, packet_header & ~1u, packet + 1, remaining_dw, total_dw) + 1;
 			if (op_timed) {
 				Pm4OpStatsAdd(opcode, packet_header, static_cast<uint64_t>(
