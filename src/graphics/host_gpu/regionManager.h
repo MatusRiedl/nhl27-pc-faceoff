@@ -302,6 +302,49 @@ public:
 		return m_has_gpu_dirty.load(std::memory_order_acquire);
 	}
 
+	// Hot pages (MemoryTracker::ScanHotPages): never write protected, their writes are found by comparing.
+	// Callers of all but MayHaveHot hold the lock.
+	[[nodiscard]] bool MayHaveHot(uint64_t offset, uint64_t size) const {
+		if (!m_has_hot.load(std::memory_order_acquire)) {
+			return false;
+		}
+		const auto [start, end] = GetPageRange(m_cpu_addr + offset, size);
+		return m_hot.AnyInRangeUnlocked(start, end);
+	}
+	[[nodiscard]] bool IsHot(size_t page) const { return m_hot.Get(page); }
+	[[nodiscard]] bool IsPageDirty(DirtySource source, size_t page) const {
+		return source == DirtySource::Cpu ? m_cpu_dirty.Get(page) : m_gpu_dirty.Get(page);
+	}
+	void SetHot(size_t page) {
+		m_hot.SetRange(page, page + 1);
+		m_has_hot.store(true, std::memory_order_release);
+		UpdateProtection<false, false>();
+	}
+	// The page is protected again unless it is CPU dirty.
+	void ClearHot(size_t page) {
+		m_hot.UnsetRange(page, page + 1);
+		m_has_hot.store(m_hot.Any(), std::memory_order_release);
+		UpdateProtection<true, false>();
+	}
+	// A write the comparison found: made before the current write epoch began.
+	void MarkHotWritten(size_t page) {
+		const bool fresh = !m_cpu_dirty.Get(page);
+		ChangeState<DirtySource::Cpu, true>(m_cpu_addr + page * TRACKER_PAGE_SIZE, TRACKER_PAGE_SIZE);
+		// A page can be CPU dirty with a later epoch: a fault next to it released its window.
+		const auto before = s_write_epoch.load(std::memory_order_acquire) - 1;
+		if (fresh || (m_page_epoch[page] != 0 && EpochBefore(before, m_page_epoch[page]))) {
+			m_page_epoch[page] = before;
+		}
+	}
+	// Counts a write fault; true once when the page had `limit` of them within a second.
+	[[nodiscard]] bool NoteFault(size_t page, uint32_t second, uint32_t limit) {
+		auto& entry = m_faults[page];
+		if (entry.second != static_cast<uint16_t>(second)) {
+			entry = {static_cast<uint16_t>(second), 0};
+		}
+		return ++entry.count == limit;
+	}
+
 	TrackingSpinLock lock;
 	// Intrusive pending-upload list: fault handlers never allocate or take a queue mutex.
 	std::atomic_bool cpu_dirty_queued {false};
@@ -310,7 +353,12 @@ public:
 private:
 	template <bool track, bool is_read>
 	void UpdateProtection() {
-		const auto protection = is_read ? ~m_gpu_dirty : m_cpu_dirty;
+		auto       protection = is_read ? ~m_gpu_dirty : m_cpu_dirty;
+		if constexpr (!is_read) {
+			if (m_has_hot.load(std::memory_order_relaxed)) {
+				protection |= m_hot;
+			}
+		}
 		auto&      previous   = is_read ? m_readable : m_writable;
 		auto       mask       = protection ^ previous;
 		if (mask.None()) {
@@ -359,6 +407,13 @@ private:
 	RegionBits   m_gpu_dirty;
 	RegionBits   m_writable;
 	RegionBits   m_readable;
+	RegionBits   m_hot;
+	std::atomic_bool m_has_hot {false};
+	struct FaultCount {
+		uint16_t second = 0;
+		uint16_t count  = 0;
+	};
+	std::array<FaultCount, TRACKER_REGION_PAGES> m_faults {};
 	// A new region starts with every page CPU dirty.
 	std::atomic_bool      m_has_cpu_dirty {true};
 	std::atomic_bool      m_has_gpu_dirty {false};

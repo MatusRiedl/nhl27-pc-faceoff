@@ -1,4 +1,5 @@
 #include "graphics/guest_gpu/stageStats.h"
+#include "graphics/host_gpu/memoryTracker.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
 #include "common/eventTrace.h"
 #include "graphics/guest_gpu/graphicsRun.h"
@@ -1423,6 +1424,8 @@ void CommandProcessor::ApplyContextStateOperation(ContextStateOperation operatio
 
 // KYTY_IDLE_TRACE: the PM4 packet the command processor thread is handling (GpuOperation::trace_op).
 static thread_local uint16_t g_trace_op = 0;
+// The write epoch of the last MemoryTracker::ScanHotPages.
+static std::atomic<uint32_t> g_hot_scan_epoch {0};
 
 GpuOperation CommandProcessor::MakeOperation(GpuOperationKind kind) {
 	GpuOperation operation;
@@ -1432,6 +1435,14 @@ GpuOperation CommandProcessor::MakeOperation(GpuOperationKind kind) {
 	operation.submit_id     = m_submit_id;
 	operation.num_instances = m_num_instances_stage;
 	operation.after_wait    = std::exchange(m_wait_since_operation, false);
+	if (MemoryTracker::HotPageLimit() != 0) {
+		// Noted after the scan: another command thread that comes in between scans as well.
+		const auto epoch = RegionManager::CurrentWriteEpoch();
+		if (g_hot_scan_epoch.load(std::memory_order_acquire) != epoch) {
+			m_renderer.GetBufferCache().ScanHotPages();
+			g_hot_scan_epoch.store(epoch, std::memory_order_release);
+		}
+	}
 	operation.write_epoch   = RegionManager::CurrentWriteEpoch();
 	if (m_pipeline == nullptr) {
 		operation.state = {&m_ctx, &m_ucfg, &m_sh_ctx};
