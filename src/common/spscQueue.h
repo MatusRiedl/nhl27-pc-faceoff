@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -36,14 +37,22 @@ uint32_t DefaultSpinMicros() noexcept;
 // wait: KYTY_GPU_SPIN_US microseconds, else DefaultSpinMicros(). Within a busy frame the stages
 // never wait 2 ms, so they never enter the kernel; an idle stage stops burning its core.
 inline std::chrono::nanoseconds SpinBudget() noexcept {
-	static const auto budget = [] {
+	static std::atomic<int64_t> budget = [] {
 		uint64_t micros = DefaultSpinMicros();
 		if (const char* value = std::getenv("KYTY_GPU_SPIN_US"); value != nullptr) {
 			micros = std::strtoull(value, nullptr, 10);
 		}
-		return std::chrono::nanoseconds(micros * 1000u);
+		return static_cast<int64_t>(micros * 1000u);
 	}();
-	return budget;
+	// KYTY_DBG_SPIN_LIVE=1: tools/spin_ab.py changes the value inside a running test game.
+	static const bool shown = [] {
+		if (const char* value = std::getenv("KYTY_DBG_SPIN_LIVE"); value != nullptr && value[0] == '1') {
+			std::printf("NHL27SPINADDR 0x%llx\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&budget)));
+		}
+		return true;
+	}();
+	(void)shown;
+	return std::chrono::nanoseconds(budget.load(std::memory_order_relaxed));
 }
 
 // Busy-waiting with an exponential _mm_pause backoff (1, 2, 4 ... 64 pauses per round) that
