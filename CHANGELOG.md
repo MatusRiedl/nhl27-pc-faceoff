@@ -4,6 +4,10 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## Unreleased
 
+- 🧩 **A rare crash in the middle of play ("Not implemented", seen in the Be A Pro Creation Zone) should be gone.** The
+  game asked the graphics chip to wait for one of its registers, which the emulator does not have, and the emulator
+  ended the game. It now skips that wait and writes it to the log. Found through a crash report; we could not make it
+  happen ourselves, so the test used a made-up wait.
 - 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
   damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
   damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
