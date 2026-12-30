@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -3789,16 +3790,40 @@ int KYTY_SYSV_ABI AgcQueueEndOfPipeActionPatchAddress(uint32_t*             cmd,
 	auto vaddr = reinterpret_cast<uint64_t>(address);
 	auto op    = (cmd[0] >> 8u) & 0xffu;
 
-	if ((op == Pm4::IT_NOP && KYTY_PM4_R(cmd[0]) == Pm4::R_RELEASE_MEM) ||
-	    op == Pm4::IT_RELEASE_MEM) {
+	// KYTY_DBG_EOP_PATCH_BAD_AT=n (test only): the n-th call patches as usual, then logs and answers as for a
+	// packet that is none (the game's reaction to the answer; an unpatched real packet would write to address 0).
+	static const long     debug_at = [] {
+        const char* value = std::getenv("KYTY_DBG_EOP_PATCH_BAD_AT");
+        return value != nullptr ? std::strtol(value, nullptr, 10) : 0L;
+	}();
+	static std::atomic<long> calls {0};
+	const bool               debug_bad =
+	    debug_at > 0 && calls.fetch_add(1, std::memory_order_relaxed) + 1 == debug_at;
+
+	bool patched = true;
+	if ((op == Pm4::IT_NOP && KYTY_PM4_R(cmd[0]) == Pm4::R_RELEASE_MEM) || op == Pm4::IT_RELEASE_MEM) {
 		cmd[3] = static_cast<uint32_t>(vaddr & 0xffffffffu);
 		cmd[4] = static_cast<uint32_t>((vaddr >> 32u) & 0xffffffffu);
 	} else if (op == Pm4::IT_EVENT_WRITE_EOP) {
 		cmd[2] = static_cast<uint32_t>(vaddr & 0xffffffffu);
 		cmd[3] = (cmd[3] & 0xffff0000u) | static_cast<uint32_t>((vaddr >> 32u) & 0xffffu);
 	} else {
-		EXIT("unsupported queueEndOfPipeAction packet for address patch: 0x%08" PRIx32 "\n",
-		     cmd[0]);
+		patched = false;
+	}
+	if (!patched || debug_bad) [[unlikely]] {
+		// Not an end-of-pipe packet: nothing here to patch. It used to end the game (crash report 226: header
+		// 0x00000000, once, 44 minutes in). Now the same answer as AgcQueueEndOfPipeActionPatchData and the
+		// wait-packet patch helpers give, and a line with the packet for the next report.
+		static std::atomic<uint32_t> seen {0};
+		const auto                   count = seen.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (count <= 8 || (count & (count - 1u)) == 0) {
+			std::printf("NHL27EOPPATCH: address patch for a packet that is no end-of-pipe packet, not done (count %u): "
+			            "header=0x%08" PRIx32 " next=0x%08" PRIx32 " 0x%08" PRIx32 " 0x%08" PRIx32 " label=0x%" PRIx64
+			            "\n",
+			            count, cmd[0], cmd[1], cmd[2], cmd[3], vaddr);
+			std::fflush(stdout);
+		}
+		return GRAPHICS5_ERROR_INVALID_PACKET;
 	}
 
 	return OK;

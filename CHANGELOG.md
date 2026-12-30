@@ -8,6 +8,10 @@ Newest first. Download: [the release page](../../releases/latest).
   emulator asked DLSS what it needs, and a crash inside that NVIDIA code ended the start every time. The game now starts
   with DLSS off for that session and the log says so. Found through crash reports from one PC; we could not test it on
   that PC.
+- 🧩 **Another rare crash in the middle of a game ("unsupported queueEndOfPipeAction packet") should be gone.** The game
+  asked to change a graphics command that was not there (empty memory), and the emulator ended the game. It now refuses
+  that one request, as it already did for similar ones, and writes it to the log. Found through a crash report; we do
+  not know yet why the command was empty, and whether the game runs on cleanly after it.
 - 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
   damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
   damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
