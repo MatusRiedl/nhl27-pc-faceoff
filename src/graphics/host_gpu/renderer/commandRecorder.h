@@ -17,6 +17,8 @@
 
 namespace Libs::Graphics {
 
+class DescriptorHeap;
+
 // A linear buffer of Vulkan commands recorded on one thread and replayed into a command buffer
 // later, possibly on another thread. Every command is a trivially copyable callable stored in a
 // chunk together with copies of the arrays it points to, so replay only calls the callable.
@@ -267,6 +269,12 @@ public:
 	                          uint32_t set, vk::ArrayProxy<const vk::WriteDescriptorSet> const& writes) const {
 		pushDescriptorSetKHR(bind_point, layout, set, writes.size(), writes.data());
 	}
+	// Allocates a set from the heap, writes it and binds it as set 0, all where the commands are
+	// recorded: with a recording thread of its own the draw thread only copies the writes.
+	void updateAndBindDescriptorSet(vk::PipelineBindPoint bind_point, vk::PipelineLayout layout,
+	                                vk::Device device, DescriptorHeap& heap,
+	                                vk::DescriptorSetLayout set_layout, uint64_t tick,
+	                                uint32_t write_count, vk::WriteDescriptorSet* writes) const;
 	void pushConstants(vk::PipelineLayout layout, vk::ShaderStageFlags stages, uint32_t offset,
 	                   uint32_t size, const void* values) const;
 

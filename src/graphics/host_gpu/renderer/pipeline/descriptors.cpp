@@ -2273,16 +2273,12 @@ void RenderExecutor::CommitBindings(CommandBuffer&                     buffer,
 				                               m_descriptor_writes.data());
 			}
 		} else {
-			const auto set = m_context.GetDescriptorHeap().Commit(pipeline.descriptor_set_layout);
-			for (auto& write: m_descriptor_writes) {
-				write.dstSet = set;
-			}
-			m_context.GetGraphics().device.updateDescriptorSets(
-			    static_cast<uint32_t>(m_descriptor_writes.size()), m_descriptor_writes.data(), 0,
-			    nullptr);
 			InvalidateRedundantBinds();
-			vk_buffer.bindDescriptorSets(pipeline_bind_point, pipeline.pipeline_layout, 0, 1, &set,
-			                             0, nullptr);
+			vk_buffer.updateAndBindDescriptorSet(
+			    pipeline_bind_point, pipeline.pipeline_layout, m_context.GetGraphics().device,
+			    m_context.GetDescriptorHeap(), pipeline.descriptor_set_layout,
+			    m_context.GetCommandScheduler().CurrentTick(),
+			    static_cast<uint32_t>(m_descriptor_writes.size()), m_descriptor_writes.data());
 		}
 	}
 }
