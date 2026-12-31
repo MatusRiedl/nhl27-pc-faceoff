@@ -982,6 +982,12 @@ Presenter& WindowInit(uint32_t width, uint32_t height) {
 	return presenter;
 }
 
+void WindowClose() {
+	SDL_Event event {};
+	event.type = SDL_EVENT_QUIT;
+	SDL_PushEvent(&event);
+}
+
 void WindowRun() {
 	KYTY_PROFILER_THREAD("Thread_Window");
 	EXIT_IF(g_window == nullptr);

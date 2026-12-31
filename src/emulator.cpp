@@ -34,6 +34,8 @@
 #include "loader/systemContent.h"
 #include "loader/timer.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -170,6 +172,30 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 	}
 }
 
+// KYTY_PREPARE_SHADERS=1: builds the stored shaders and pipelines, saves the driver's cache and ends. No game code is
+// loaded or run. Faceoff's "Prepare shaders" fills the stores before (from the player's own game files).
+static bool PrepareShadersOnly() {
+	static const bool only = [] {
+		const char* value = std::getenv("KYTY_PREPARE_SHADERS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return only;
+}
+
+static void PrepareShaders() {
+	Common::StartStage().store("preparing shaders");
+	if (const auto& wait = Common::ShaderStartupWait(); wait) {
+		wait("prepare shaders only");
+	}
+	std::printf("NHL27PREPARE: done\n");
+	std::fflush(stdout);
+	// The window's thread saves the cache and ends the process.
+	Libs::Graphics::WindowClose();
+	for (;;) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+}
+
 // The game's load, then the wait for the shader start-up.
 static void LoadGame(const std::filesystem::path& elf) {
 	Common::StartStage().store("preparing the game's code");
@@ -206,12 +232,15 @@ static void Execute(const std::filesystem::path& elf, const std::filesystem::pat
 	GameStart   start {elf, game_patch, where == nullptr || where[0] != 'w'};
 	std::printf("NHL27STARTUP: the game loads on %s thread\n", start.load_here ? "its own" : "the window's");
 	std::fflush(stdout);
-	if (!start.load_here) {
+	if (!start.load_here && !PrepareShadersOnly()) {
 		LoadGame(start.elf);
 	}
 	Common::Thread guest_thread(
 	    [](void* param) {
 		    const auto* start = static_cast<const GameStart*>(param);
+		    if (PrepareShadersOnly()) {
+			    PrepareShaders();
+		    }
 		    if (start->load_here) {
 			    LoadGame(start->elf);
 		    }
