@@ -249,7 +249,8 @@ Kind Classify(uint32_t exit_code, bool exception, bool fatal, bool frozen) noexc
 	if (exit_code != 0 && fatal) {
 		return Kind::Fatal;
 	}
-	if (exit_code >= 0xC0000000u && exit_code != control_c) {
+	constexpr uint32_t guard_page = 0x80000001u; // a thread ran into the end of its stack (NoteException)
+	if ((exit_code >= 0xC0000000u && exit_code != control_c) || exit_code == guard_page) {
 		return Kind::Exception;
 	}
 	if (frozen) {
@@ -286,6 +287,7 @@ struct Shared {
 	char                 fatal_text[2048];
 	std::atomic<int32_t> frozen;
 	std::atomic<int32_t> closing;
+	std::atomic<int32_t> setup_problem;
 	char                 freeze_reason[96];
 	char                 freeze_state[512];
 	std::atomic<int32_t> exception; // odd while being written
@@ -434,8 +436,10 @@ void NoteFatal(std::string_view text, const char* file, int line) noexcept {
 void NoteException(uint32_t code, uint64_t address, uint32_t access, uint64_t access_address,
                    const void* context, bool ends_process) noexcept {
 	auto* shared = g_shared.load(std::memory_order_acquire);
-	if (shared == nullptr || code < 0xC0000000u || code == 0xE06D7363u) {
-		return; // not an error, or a C++ throw on its way to its catch
+	if (shared == nullptr || (code < 0xC0000000u && code != static_cast<uint32_t>(STATUS_GUARD_PAGE_VIOLATION)) ||
+	    code == 0xE06D7363u) {
+		return; // not an error, or a C++ throw on its way to its catch. A guard page that Windows does not take for
+		        // the growing stack of the thread ends the process like an access violation.
 	}
 	if (shared->exception_ends_process.load() != 0) {
 		return; // the first one that ends the process counts
@@ -489,6 +493,12 @@ void NoteRunning() noexcept {
 void NoteClosing() noexcept {
 	if (auto* shared = g_shared.load(std::memory_order_acquire); shared != nullptr) {
 		shared->closing.store(1, std::memory_order_release);
+	}
+}
+
+void NoteSetupProblem() noexcept {
+	if (auto* shared = g_shared.load(std::memory_order_acquire); shared != nullptr) {
+		shared->setup_problem.store(1, std::memory_order_release);
 	}
 }
 
@@ -862,7 +872,7 @@ int Watch(HANDLE process, const Shared& shared) {
 	}
 	const Kind kind = Classify(exit_code, shared.exception_ends_process.load() != 0,
 	                           shared.fatal.load(std::memory_order_acquire) == 2, shared.frozen.load() != 0);
-	if (kind == Kind::None) {
+	if (kind == Kind::None || shared.setup_problem.load(std::memory_order_acquire) != 0) {
 		return 0;
 	}
 	const std::string crash = CrashText(kind, exit_code, shared, build, (GetTickCount64() - started) / 1000);
@@ -925,6 +935,7 @@ void NoteException(uint32_t /*code*/, uint64_t /*address*/, uint32_t /*access*/,
 void NoteFreeze(const char* /*reason*/, const char* /*state*/) noexcept {}
 void NoteRunning() noexcept {}
 void NoteClosing() noexcept {}
+void NoteSetupProblem() noexcept {}
 
 #endif
 

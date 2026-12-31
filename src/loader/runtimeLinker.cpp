@@ -2603,13 +2603,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	// Guest code has no Windows stack probes and may jump over the guard page. Module
 	// initializers execute on the host stack too, so grow it before calling any guest code.
-	size_t expanded_size = 0;
-	while (expanded_size < static_cast<size_t>(768) * 1024) {
-		sys_dbg_stack_info_t stack {};
-		SysStackUsage(stack);
-		*reinterpret_cast<uint32_t*>(stack.guard_addr) = 0;
-		expanded_size += stack.guard_size;
-	}
+	SysGrowStack(static_cast<size_t>(768) * 1024);
 #endif
 
 	// The runtime automatically loads libc; other PRXs are requested by the application.

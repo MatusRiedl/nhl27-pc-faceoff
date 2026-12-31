@@ -45,6 +45,8 @@ void NoteFreeze(const char* reason, const char* state) noexcept;
 void NoteRunning() noexcept;
 // The player closed the game: the report of a crash after this says so.
 void NoteClosing() noexcept;
+// The game cannot start with this setup (files of the game are missing) and the player was told: no report.
+void NoteSetupProblem() noexcept;
 
 // ---- parts of the watcher that the tests check -------------------------------------------------------
 

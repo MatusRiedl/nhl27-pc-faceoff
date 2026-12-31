@@ -31,5 +31,9 @@ struct sys_dbg_stack_info_t {
 };
 
 void SysStackUsage(sys_dbg_stack_info_t& s); // NOLINT(google-runtime-references)
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// Commits `size` bytes of the calling thread's stack below the current position, page by page.
+void SysGrowStack(size_t size);
+#endif
 
 #endif /* KYTY_COMMON_PLATFORM_SYSDBG_H_ */
