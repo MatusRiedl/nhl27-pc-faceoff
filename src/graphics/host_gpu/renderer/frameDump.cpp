@@ -942,7 +942,15 @@ void BarrierImage(const CommandRecorder& cmd, const Target& t, vk::ImageLayout f
 
 // KYTY_DBG_FRAME_DUMP_FROM=<seq>: images and buffers of the draws and dispatches from that one on only (the
 // last passes of a frame, which the readback cap otherwise skips).
+bool g_hair_seen = false; // this capture has reached the hair rasterizer
+
 uint32_t DumpFrom() {
+	// KYTY_DBG_FRAME_DUMP_HAIR=1: from the hair rasterizer on.
+	static const bool hair = [] {
+		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_HAIR");
+		return v != nullptr && *v == '1';
+	}();
+	if (hair) return g_hair_seen ? 0u : UINT32_MAX;
 	static const uint32_t from = [] {
 		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_FROM");
 		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
@@ -1087,6 +1095,7 @@ void BeginCapture(CommandBuffer& buffer) {
 	g_pending.clear();
 	g_log.clear();
 	g_seq = 0;
+	g_hair_seen = false;
 	g_images = 0;
 	g_pending_bytes = 0;
 	g_bufreq.clear();
@@ -1164,24 +1173,31 @@ void Request() {
 	std::fflush(stdout);
 }
 
-// KYTY_DBG_FRAME_DUMP_CUT=<flips>: capture by itself that many flips after a scene cut, at most 16 times.
+// KYTY_DBG_FRAME_DUMP_CUT=<flips>: capture by itself that many flips after a scene cut and again 45, 90 and 135
+// flips later, at most 80 times. KYTY_DBG_FRAME_DUMP_CUT_SKIP=<n>: not for the first n cuts (the game's opening film).
 static std::atomic<int> g_cut_wait {0};
+static std::atomic<int> g_cut_more {0};
+static std::atomic<int> g_cut_left {80};
+
+static int CutNumber(const char* name) {
+	const char* v = std::getenv(name);
+	return v != nullptr ? std::atoi(v) : 0;
+}
 
 void OnSceneCut() {
-	static const int flips = [] {
-		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_CUT");
-		return v != nullptr ? std::atoi(v) : 0;
-	}();
-	static std::atomic<int> left {16};
-	if (!Enabled() || flips <= 0 || left.fetch_sub(1) <= 0) return;
+	static const int        flips = CutNumber("KYTY_DBG_FRAME_DUMP_CUT");
+	static std::atomic<int> skip {CutNumber("KYTY_DBG_FRAME_DUMP_CUT_SKIP")};
+	if (!Enabled() || flips <= 0 || skip.fetch_sub(1) > 0) return;
+	g_cut_more.store(3);
 	g_cut_wait.store(flips);
 }
 
 void OnGuestFlip(CommandBuffer& buffer) {
 	g_trace_frame.fetch_add(1, std::memory_order_relaxed);
 	if (!Enabled()) return;
-	if (g_cut_wait.load() > 0 && g_cut_wait.fetch_sub(1) == 1) {
+	if (g_cut_wait.load() > 0 && g_cut_wait.fetch_sub(1) == 1 && g_cut_left.fetch_sub(1) > 0) {
 		g_request.store(true);
+		if (g_cut_more.fetch_sub(1) > 0) g_cut_wait.store(45);
 	}
 	// Scripts request a capture too: a file named framedump.trigger in the working directory
 	// (looked for every 30 flips, removed when found).
@@ -1317,6 +1333,7 @@ void OnDispatch(RenderContext& context, CommandBuffer& buffer, uint64_t cs_hash,
 	std::lock_guard lock(g_mutex);
 	if (!g_capturing) return;
 	const uint32_t seq = g_seq++;
+	if (cs_hash == 0xea94f09b2981eb43ull) g_hair_seen = true;
 	char b[256];
 	std::snprintf(b, sizeof(b), "#%05u dispatch cs=0x%016" PRIx64 " groups=%ux%ux%u%s\n", seq, cs_hash, gx,
 	              gy, gz, indirect ? " INDIRECT" : "");
