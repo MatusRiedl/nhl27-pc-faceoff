@@ -435,7 +435,7 @@ float HalfToFloat(uint16_t h) {
 	const uint32_t s = (h >> 15u) & 1u, e = (h >> 10u) & 31u, m = h & 1023u;
 	float v;
 	if (e == 0) v = std::ldexp(static_cast<float>(m), -24);
-	else if (e == 31) v = m ? 0.0f : 65504.0f;
+	else if (e == 31) v = std::bit_cast<float>(m ? 0x7fc00000u : 0x7f800000u);
 	else v = std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
 	return s ? -v : v;
 }
@@ -443,7 +443,7 @@ float HalfToFloat(uint16_t h) {
 float SmallFloat(uint32_t v, uint32_t mant_bits) {
 	const uint32_t e = v >> mant_bits, m = v & ((1u << mant_bits) - 1u);
 	if (e == 0) return std::ldexp(static_cast<float>(m), -14 - static_cast<int>(mant_bits));
-	if (e == 31) return m ? 0.0f : 65504.0f;
+	if (e == 31) return std::bit_cast<float>(m ? 0x7fc00000u : 0x7f800000u);
 	return std::ldexp(1.0f + static_cast<float>(m) / static_cast<float>(1u << mant_bits),
 	                  static_cast<int>(e) - 15);
 }
@@ -836,8 +836,18 @@ void ProcessOne(Pending& p) {
 	float mn = 3.4e38f, mx = -3.4e38f;
 	const int stat_ch = d.kind == Kind::Depth ? 1 : std::min(d.channels, 3);
 	const size_t n = static_cast<size_t>(d.w) * d.h;
+	// NaN and infinity, by bits (fast math may drop isnan), with the first places.
+	size_t      bad = 0;
+	std::string bad_places;
 	for (size_t i = 0; i < n; i++) {
 		for (int c = 0; c < stat_ch; c++) {
+			if ((std::bit_cast<uint32_t>(d.px[i * 4 + c]) & 0x7f800000u) == 0x7f800000u) {
+				if (bad++ % 97 == 0 && bad_places.size() < 200) {
+					bad_places += " " + std::to_string(i % d.w) + "," + std::to_string(i / d.w);
+				}
+				d.px[i * 4 + c] = 0.0f;
+				continue;
+			}
 			mn = std::min(mn, d.px[i * 4 + c]);
 			mx = std::max(mx, d.px[i * 4 + c]);
 		}
@@ -914,6 +924,10 @@ void ProcessOne(Pending& p) {
 	              p.label.c_str(), Hex(t.addr).c_str(), t.w, t.h, vk::to_string(t.format).c_str(), mn, mx,
 	              files.c_str());
 	g_log += line;
+	if (bad != 0) {
+		g_log += "NAN seq=" + std::to_string(p.seq) + " " + p.label + " count=" + std::to_string(bad) + " at" +
+		         bad_places + "\n";
+	}
 }
 
 void BarrierImage(const CommandRecorder& cmd, const Target& t, vk::ImageLayout from, vk::ImageLayout to,
