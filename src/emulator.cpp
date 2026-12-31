@@ -30,6 +30,7 @@
 #include "libs/libs.h"
 #include "libs/network.h"
 #include "loader/additionalContent.h"
+#include "loader/gameFiles.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/timer.h"
@@ -38,6 +39,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -258,6 +261,32 @@ static void Execute(const std::filesystem::path& elf, const std::filesystem::pat
 	std::quick_exit(0);
 }
 
+// A game folder that lacks one of its main files: say which, instead of a crash or a quiet end some seconds later.
+// It is no crash, so no crash report is sent. KYTY_GAME_FILE_CHECK=0 starts the game anyway.
+static void CheckGameFiles(const std::string& title_id) {
+	const char* setting = std::getenv("KYTY_GAME_FILE_CHECK");
+	if (title_id != "PPSA34063" || (setting != nullptr && setting[0] == '0')) {
+		return;
+	}
+	const auto missing = Loader::MissingGameFiles([](std::string_view path) {
+		return Common::File::IsFileExisting(
+		    Libs::LibKernel::FileSystem::GetRealFilename("/app0/" + std::string(path)));
+	});
+	if (missing.empty()) {
+		return;
+	}
+	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing:\n";
+	for (const auto path: missing) {
+		text += fmt::format("  {}\n", path);
+	}
+	text += "The game cannot start without them. The copy of the game was not finished, or files were left out or "
+	        "removed later.\n"
+	        "Copy the whole game folder again from your own dump, with all its folders, and start again.\n";
+	Common::CrashReport::NoteSetupProblem();
+	Log::WriteFatal(text);
+	Common::DbgExit(321);
+}
+
 void Run(const RunOptions& options) {
 	(void)Common::StartClockMs();
 	if (options.app0_dir.empty()) {
@@ -301,6 +330,8 @@ void Run(const RunOptions& options) {
 	Common::PakOverlay::Init(options.app0_dir);
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0");
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
+
+	CheckGameFiles(title_id);
 
 	MountSandboxDirs();
 

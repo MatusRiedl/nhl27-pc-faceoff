@@ -375,10 +375,13 @@ static void ReportPipelineStats(GraphicContext& graphics, vk::Pipeline pipeline,
 // a player's RX 6950 XT at the end of each Be a Pro match, pixel shaders of 310 to 351 KB. Compiled without
 // optimizations they work. Only for pixel shaders of about that size: with the flag on every pipeline the
 // picture was black, and the game's still larger ones (500 KB and more, the main scene) never crashed there
-// and would only get slower. KYTY_AMD_LARGE_PS_NO_OPT=<bytes>: use it from this size on, without the upper
+// and would only get slower. The lower limit was 290000 and missed one: ten crash reports from an RX 6750 XT
+// end in the 280912-byte variant of a pixel shader whose variants of 284452 and 284776 bytes had compiled (so
+// the size alone does not decide); one from an RX 6900 XT ends in its 280144-byte variant. It is the only pixel shader between 188 KB and 308 KB in all reports.
+// KYTY_AMD_LARGE_PS_NO_OPT=<bytes>: use it from this size on, without the upper
 // limit and on every card (to test the flag); 0 = never.
 static bool CompileWithoutOptimizations(const GraphicContext& graphics, uint32_t ps_bytes) {
-	constexpr uint32_t         DefaultBytes = 290000;
+	constexpr uint32_t         DefaultBytes = 250000;
 	constexpr uint32_t         DefaultLimit = 400000;
 	static const char* const   value        = std::getenv("KYTY_AMD_LARGE_PS_NO_OPT");
 	static const bool          by_hand      = value != nullptr && value[0] != '\0';
@@ -411,6 +414,60 @@ static void DebugPipelineDelay(bool compute) {
 	if (delay != 0 && Common::StartClockMs() >= debug_delay_from) [[unlikely]] {
 		std::this_thread::sleep_for(std::chrono::milliseconds(delay));
 	}
+}
+
+// A driver may refuse a pipeline without a reason: an RX 580 answers ErrorUnknown for one shader pair as soon as play
+// starts (crash reports 246, 247, 269-271). It is asked again without its cache (the data in it may be bad) and then
+// without optimizations (another path through its compiler). Leaving the draws out instead is no way: that shader
+// makes most of the picture, and the game went on with a black screen. So when the driver still refuses, the game
+// ends with a message that names the shader. A lost device and a full memory are not refusals.
+// KYTY_DBG_PIPELINE_REFUSE=<PS hash>[:<tries>] (test only): the first tries (all, without a number) are refused.
+[[gnu::noinline]] static vk::Result CreateRefusedPipeline(GraphicContext& graphics, vk::Result result,
+                                                          vk::GraphicsPipelineCreateInfo info, uint64_t vs_hash,
+                                                          uint64_t ps_hash, uint32_t ps_bytes, uint32_t refuse_tries,
+                                                          vk::Pipeline* pipeline) {
+	static const char* const names[] = {"without the driver cache", "without optimizations"};
+	const auto               refusal = [](vk::Result value) {
+		return value != vk::Result::eSuccess && value != vk::Result::eErrorDeviceLost &&
+		       value != vk::Result::eErrorOutOfHostMemory && value != vk::Result::eErrorOutOfDeviceMemory;
+	};
+	for (uint32_t way = 0; way < std::size(names) && refusal(result); way++) {
+		const auto refused = result;
+		if (way == 1) {
+			info.flags |= vk::PipelineCreateFlagBits::eDisableOptimization;
+		}
+		*pipeline = nullptr;
+		result    = way + 1u < refuse_tries
+		                ? vk::Result::eErrorUnknown
+		                : graphics.device.createGraphicsPipelines(nullptr, 1, &info, nullptr, pipeline);
+		std::printf("NHL27PIPEREFUSED VS 0x%016llx PS 0x%016llx ps_bytes=%u refused=%s, %s: %s\n",
+		            static_cast<unsigned long long>(vs_hash), static_cast<unsigned long long>(ps_hash), ps_bytes,
+		            vk::to_string(refused).c_str(), names[way], vk::to_string(result).c_str());
+		std::fflush(stdout);
+	}
+	if (refusal(result)) {
+		EXIT("The graphics driver refused a shader the game needs (%s), also without its cache and without "
+		     "optimizations.\nVS 0x%016llx PS 0x%016llx, %u bytes.\n"
+		     "Install the newest driver for this graphics card. If the message comes back, the card cannot run the "
+		     "game with this version.\n",
+		     vk::to_string(result).c_str(), static_cast<unsigned long long>(vs_hash),
+		     static_cast<unsigned long long>(ps_hash), ps_bytes);
+	}
+	return result;
+}
+
+// KYTY_DBG_PIPELINE_REFUSE: how many of the tries for this pixel shader are refused (0: none).
+[[gnu::noinline]] static uint32_t DebugRefuseTries(uint64_t ps_hash) {
+	static const char* const value = std::getenv("KYTY_DBG_PIPELINE_REFUSE");
+	if (value == nullptr || value[0] == '\0' || ps_hash == 0) {
+		return 0;
+	}
+	char*          end  = nullptr;
+	const uint64_t hash = std::strtoull(value, &end, 16);
+	if (hash != ps_hash) {
+		return 0;
+	}
+	return *end == ':' ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)), 3u) : 3u;
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
@@ -768,8 +825,15 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	            static_cast<unsigned long long>(stats_vs), static_cast<unsigned long long>(stats_ps), ps_bytes,
 	            no_opt ? 1 : 0, Common::Thread::GetThreadId().c_str());
 	std::fflush(stdout);
-	result = graphics.device.createGraphicsPipelines(stats ? nullptr : driver_cache, 1, &pipeline_info,
-	                                                 nullptr, &pipeline.pipeline);
+	const uint32_t refuse_tries = DebugRefuseTries(stats_ps);
+	result = refuse_tries != 0
+	             ? vk::Result::eErrorUnknown
+	             : graphics.device.createGraphicsPipelines(stats ? nullptr : driver_cache, 1, &pipeline_info,
+	                                                       nullptr, &pipeline.pipeline);
+	if (result != vk::Result::eSuccess) {
+		result = CreateRefusedPipeline(graphics, result, pipeline_info, stats_vs, stats_ps, ps_bytes, refuse_tries,
+		                               &pipeline.pipeline);
+	}
 	if (stats && result == vk::Result::eSuccess) {
 		ReportPipelineStats(graphics, pipeline.pipeline, "gfx", stats_vs, stats_ps);
 	}

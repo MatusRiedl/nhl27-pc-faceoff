@@ -2,6 +2,25 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🚪 **The game no longer closes by itself a few seconds after the start, without any message.** On our PC it
+  happened in 3 of 25 starts of v0.72.
+  The emulator prepared the stack memory of its main thread in a way that left gaps, and Windows ended the game when
+  another thread wrote into one. If something like this happens again, the crash report now names the place.
+- 📂 **A clear message when the game folder is not complete.** If one of the game's main files is missing, the emulator now
+  names it and tells you to copy the game folder again. Before, the game crashed or closed a few seconds after the start.
+  More than 35 crash reports came from this. `KYTY_GAME_FILE_CHECK=0` turns the check off.
+- 🔴 **AMD cards: another crash in the graphics driver should be gone.** One large shader crashed the driver of an
+  RX 6750 XT again and again, and of an RX 6900 XT. It is now built without optimizations, as another one already was.
+  Found through crash reports; we could not test it on those cards.
+- 🟠 **When the graphics driver refuses a shader, the emulator tries again** in two other ways before it gives up, and then
+  it says what happened instead of "Not implemented". An RX 580 refused one shader each time play started. We do not know
+  yet why, so we cannot promise that the game now runs on that card.
+- 🧩 **Two crashes in the middle of a game should be gone:** "unknown op", when a part of the game's graphics commands
+  was empty, and one when the game had no room left for its commands. The emulator now leaves out those commands and goes
+  on. Found through eight crash reports, five of them with v0.72. We do not know yet why it happens, so a short picture error is possible there.
+
 ## v0.72
 
 - 🧱 **New button: "Prepare shaders"** (Play page, in the shader cache card). It builds the game's shaders before you play, so

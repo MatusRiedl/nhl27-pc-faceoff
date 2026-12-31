@@ -1717,6 +1717,12 @@ KYTY_CP_OP_PARSER(CpOpDrawIndexAuto) {
 	return 2;
 }
 
+// Opcode 0 is no command. In the table, and not a test in ProcessPm4, so that hot function keeps its profile.
+KYTY_CP_OP_PARSER(CpOpZeroed) {
+	// ProcessPm4 adds the header word; 0 - 1 + 1: the same place again.
+	return cp.SkipZeroedCommands() - 1u;
+}
+
 KYTY_CP_OP_PARSER(CpOpClearState) {
 	KYTY_PROFILER_FUNCTION();
 

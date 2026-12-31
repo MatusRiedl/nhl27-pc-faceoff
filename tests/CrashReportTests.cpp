@@ -8,12 +8,14 @@
 #include "common/assert.h"
 #include "common/crashReport.h"
 #include "common/hostException.h"
+#include "common/platform/sysDbg.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <windows.h>
@@ -40,6 +42,27 @@ void CheckScrub(const char* text, const char* expected) {
 	}
 }
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// The grown part of a stack has no guard pages left in it: another thread may write there first.
+void TestGrownStack() {
+	constexpr size_t size      = 512 * 1024;
+	size_t           committed = 0;
+	std::thread([&committed] {
+		SysGrowStack(size);
+		char here = 0;
+		auto at   = (reinterpret_cast<uintptr_t>(&here) & ~uintptr_t {4095}) - 4096;
+		for (size_t offset = 0; offset < size; offset += 4096, at -= 4096) {
+			MEMORY_BASIC_INFORMATION info {};
+			if (VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info)) != 0 && info.State == MEM_COMMIT &&
+			    info.Protect == PAGE_READWRITE) {
+				committed += 4096;
+			}
+		}
+	}).join();
+	Check(committed + 2 * 4096 >= size, "a grown stack has guard pages in it"); // the frames differ by a page
+}
+#endif
+
 void TestClassify() {
 	using CR::Kind;
 	Check(CR::Classify(0, false, false, false) == Kind::None, "a normal end");
@@ -53,6 +76,7 @@ void TestClassify() {
 	Check(CR::Classify(1, false, false, true) == Kind::Freeze, "stopped while frozen");
 	Check(CR::Classify(0, false, false, true) == Kind::Freeze, "closed while frozen");
 	Check(CR::Classify(3, false, false, false) == Kind::Exit, "abort()");
+	Check(CR::Classify(0x80000001u, false, false, false) == Kind::Exception, "a guard page hit");
 	Check(CR::Classify(321, true, true, false) == Kind::Exception, "exception that became a fatal error");
 }
 
@@ -146,6 +170,9 @@ int main(int argc, char* argv[]) {
 #endif
 	TestClassify();
 	TestText();
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	TestGrownStack();
+#endif
 	std::printf(g_failed == 0 ? "crash report tests passed\n" : "%d crash report tests failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

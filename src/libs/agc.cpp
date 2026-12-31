@@ -4,6 +4,7 @@
 #include "common/emulatorConfig.h"
 #include "common/file.h"
 #include "common/logging/log.h"
+#include "common/startClock.h"
 #include "common/stringUtils.h"
 #include "common/virtualMemory.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
@@ -31,6 +32,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -249,6 +251,9 @@ static RegisterDefaults* get_internal_register_defaults(uint32_t ver) {
 	return get_register_defaults(g_agc_internal_reg_defaults_by_version[index], &storage[index]);
 }
 
+struct CommandBuffer;
+static uint32_t* drop_command(const CommandBuffer* buf, uint32_t size_dw);
+
 struct CommandBuffer {
 	using Callback = KYTY_SYSV_ABI bool (*)(CommandBuffer*, uint32_t, void*);
 
@@ -313,7 +318,37 @@ struct CommandBuffer {
 		cursor_up += size_dw;
 		return ret_ptr;
 	}
+
+	// For the commands whose callers here never give the game a null pointer: without room the command is written to
+	// spare memory and dropped (drop_command).
+	KYTY_SYSV_ABI uint32_t* AllocateOrDropDW(uint32_t size_dw) {
+		auto* cmd = AllocateDW(size_dw);
+		return cmd != nullptr ? cmd : drop_command(this, size_dw);
+	}
 };
+
+// A player's game ended after 109 minutes because it got no room for a command (crash report 327): its own function that
+// gives a full command buffer more memory had none left, on four threads at once. One picture without some commands is
+// better than no game. The game may still change the command later, so it gets real memory, which is used again much
+// later. The log line says how often and how much, to tell one bad moment from memory that never comes back.
+[[gnu::noinline]] static uint32_t* drop_command(const CommandBuffer* buf, uint32_t size_dw) {
+	constexpr uint32_t           Words = 0x10000;
+	constexpr uint32_t           Step  = 16;
+	static uint32_t              spare[Words] {};
+	static std::atomic<uint32_t> next {0};
+	if (size_dw == 0 || size_dw > Step) {
+		return nullptr;
+	}
+	const auto number = next.fetch_add(1, std::memory_order_relaxed);
+	if (number < 8 || (number + 1) % 1000 == 0) {
+		std::printf("NHL27CMDFULL: n=%u size=%u reserved=%u buffer=0x%llx left=%llu grow=%d t=%.1f\n", number + 1, size_dw,
+		            buf->reserved_dw, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(buf)),
+		            static_cast<unsigned long long>(buf->GetAvailableSizeDW()), buf->callback != nullptr ? 1 : 0,
+		            Common::StartClockMs() / 1000.0);
+		std::fflush(stdout);
+	}
+	return spare + (number * Step) % Words;
+}
 
 struct Label {
 	volatile uint64_t m_value;
@@ -2056,7 +2091,7 @@ uint32_t* KYTY_SYSV_ABI AgcAcbResetQueue(CommandBuffer* buf, uint32_t op) {
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED((op & ~0x1c2u) != 0);
 
-	auto* cmd = buf->AllocateDW(2);
+	auto* cmd = buf->AllocateOrDropDW(2);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2076,7 +2111,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbResetQueue(CommandBuffer* buf, uint32_t op, uint32
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED((op & ~0xfffu) != 0);
 
-	auto* cmd = buf->AllocateDW(2);
+	auto* cmd = buf->AllocateOrDropDW(2);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2097,7 +2132,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbWaitUntilSafeForRendering(CommandBuffer* buf,
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(7);
+	auto* cmd = buf->AllocateOrDropDW(7);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2276,7 +2311,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetCxRegistersIndirect(CommandBuffer*             
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(RegIndirectPacketSizeDw);
+	auto* cmd = buf->AllocateOrDropDW(RegIndirectPacketSizeDw);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2303,7 +2338,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetShRegistersIndirect(CommandBuffer*             
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(RegIndirectPacketSizeDw);
+	auto* cmd = buf->AllocateOrDropDW(RegIndirectPacketSizeDw);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2331,7 +2366,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetUcRegistersIndirect(CommandBuffer*             
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(RegIndirectPacketSizeDw);
+	auto* cmd = buf->AllocateOrDropDW(RegIndirectPacketSizeDw);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2351,7 +2386,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexSize(CommandBuffer* buf, uint8_t index_siz
 	     index_size, cache_policy);
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
-	auto* cmd = buf->AllocateDW(3);
+	auto* cmd = buf->AllocateOrDropDW(3);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2370,7 +2405,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexBuffer(CommandBuffer* buf, uint64_t index_
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED((index_addr & 1u) != 0);
 
-	auto* cmd = buf->AllocateDW(3);
+	auto* cmd = buf->AllocateOrDropDW(3);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2388,7 +2423,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetIndexCount(CommandBuffer* buf, uint32_t index_c
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(2);
+	auto* cmd = buf->AllocateOrDropDW(2);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2503,7 +2538,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndex(CommandBuffer* buf, uint32_t index_count
 	EXIT_NOT_IMPLEMENTED(index_addr == nullptr);
 	EXIT_NOT_IMPLEMENTED((reinterpret_cast<uint64_t>(index_addr) & 1u) != 0);
 
-	auto* cmd = buf->AllocateDW(6);
+	auto* cmd = buf->AllocateOrDropDW(6);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2544,7 +2579,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexMultiInstanced(CommandBuffer* buf, uint32
 	EXIT_NOT_IMPLEMENTED(object_ids == nullptr);
 	EXIT_NOT_IMPLEMENTED((reinterpret_cast<uint64_t>(index_addr) & 1u) != 0);
 
-	auto* cmd = buf->AllocateDW(9);
+	auto* cmd = buf->AllocateOrDropDW(9);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2611,7 +2646,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexAuto(CommandBuffer* buf, uint32_t index_c
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(3);
+	auto* cmd = buf->AllocateOrDropDW(3);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2639,7 +2674,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexOffset(CommandBuffer* buf, uint32_t index
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(5);
+	auto* cmd = buf->AllocateOrDropDW(5);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2668,7 +2703,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetBaseIndirectArgs(CommandBuffer* buf, uint32_t s
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(4);
+	auto* cmd = buf->AllocateOrDropDW(4);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2692,7 +2727,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirect(CommandBuffer* buf, uint32_t dat
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(5);
+	auto* cmd = buf->AllocateOrDropDW(5);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2719,7 +2754,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndirect(CommandBuffer* buf, uint32_t data_off
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(5);
+	auto* cmd = buf->AllocateOrDropDW(5);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2815,7 +2850,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMulti(CommandBuffer*       buf,
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 	EXIT_NOT_IMPLEMENTED((count_indirect & ~1u) != 0);
 
-	auto* cmd = buf->AllocateDW(10);
+	auto* cmd = buf->AllocateOrDropDW(10);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2863,7 +2898,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDispatchIndirect(CommandBuffer* buf, uint32_t data
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(3);
+	auto* cmd = buf->AllocateOrDropDW(3);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -2888,7 +2923,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbEventWrite(CommandBuffer* buf, uint8_t event_type,
 	EXIT_NOT_IMPLEMENTED(event_type > 0x3fu);
 
 	const bool addressed_event = ((event_type & 0xfeu) == 0x38u);
-	auto*      cmd             = buf->AllocateDW(addressed_event ? 4u : 2u);
+	auto*      cmd             = buf->AllocateOrDropDW(addressed_event ? 4u : 2u);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -3222,7 +3257,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbStallCommandBufferParser(CommandBuffer* buf) {
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(2);
+	auto* cmd = buf->AllocateOrDropDW(2);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 
@@ -4059,7 +4094,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_han
 
 	EXIT_NOT_IMPLEMENTED(buf == nullptr);
 
-	auto* cmd = buf->AllocateDW(6);
+	auto* cmd = buf->AllocateOrDropDW(6);
 
 	EXIT_NOT_IMPLEMENTED(cmd == nullptr);
 

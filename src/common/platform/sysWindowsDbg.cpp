@@ -42,4 +42,17 @@ void SysStackUsage(sys_dbg_stack_info_t& s) {
 	s.total_size = s.reserved_size + s.guard_size + s.commited_size;
 }
 
+// Every page has to be touched, from the top down, as the compiler's own stack probes do. Windows keeps a block of
+// three guard pages below a stack; touching only the lowest one moves the block on and leaves the two above marked as
+// guard pages inside the stack. The thread itself can use those later, but when another thread is the first to write
+// there (a result it returns to a waiting caller), Windows ends the process with 0x80000001 and no message.
+[[gnu::noinline]] void SysGrowStack(size_t size) {
+	constexpr size_t page  = 4096;
+	volatile char    here  = 0;
+	auto*            begin = reinterpret_cast<volatile char*>(reinterpret_cast<uintptr_t>(&here) & ~(page - 1));
+	for (size_t offset = page; offset <= size; offset += page) {
+		*(begin - offset) = 0;
+	}
+}
+
 #endif
