@@ -81,7 +81,17 @@ jobs:
           test -n "$xcode_path"
           sudo xcode-select --switch "$xcode_path/Contents/Developer"
       - name: Install build dependencies
-        run: brew install glslang ninja || true
+        # Homebrew has no ready packages for Intel Macs any more and would build Python and more from source.
+        run: |
+          command -v ninja || python3 -m pip install --break-system-packages --user ninja
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          git clone --depth 1 --branch 16.0.0 https://github.com/KhronosGroup/glslang.git "$RUNNER_TEMP/glslang"
+          cd "$RUNNER_TEMP/glslang"
+          python3 update_glslang_sources.py
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLSLANG_TESTS=OFF -DENABLE_OPT=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/glslang-install"
+          cmake --build out --target install
+          echo "$RUNNER_TEMP/glslang-install/bin" >> "$GITHUB_PATH"
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Configure
         run: |
