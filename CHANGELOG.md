@@ -2,9 +2,11 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.72.1
 
-- 🚪 **The game no longer closes by itself a few seconds after the start, without any message.** On our PC it
+All fixes in this version are from BustaCarl - CrossCrease.
+
+- 🚪 **The game no longer closes by itself a few seconds after the start, without any message.** On BustaCarl's PC it
   happened in 3 of 25 starts of v0.72.
   The emulator prepared the stack memory of its main thread in a way that left gaps, and Windows ended the game when
   another thread wrote into one. If something like this happens again, the crash report now names the place.

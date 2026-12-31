@@ -84,8 +84,9 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.72:** a **Prepare shaders** button that builds the shaders before your first game, and no more start without a
-> picture. All changes: [CHANGELOG.md](CHANGELOG.md).
+> 🆕 **New in v0.72.1:** the game should no longer close by itself a few seconds after the start, a clear message when game files are
+> missing, and fewer crashes. New in v0.72: a **Prepare shaders** button that builds the shaders before your first game.
+> All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
 
@@ -183,6 +184,7 @@ for AMD's shader compiler in v0.70.0). In v0.70.2: wololo-wololo (the Franchise 
 Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). In v0.70.3: Bobic1983 (the sparks and crest fix, team names on the leader boards),
 CebbyS (the menu jersey), wololo-wololo (crash reports) and ENT3R-CZ (the Depth Merge measurements).
 In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergich (Linux: DLSS, the memory checks and more).
+In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
