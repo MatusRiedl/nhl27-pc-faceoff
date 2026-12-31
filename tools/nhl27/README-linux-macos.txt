@@ -1,6 +1,8 @@
 NHL 27 FACEOFF for Linux and macOS: EXPERIMENTAL
 
-Nobody on the team could test the game itself on these systems. It can fail to start, show wrong pictures or stop.
+Linux: a player (mayorgergich) played more than two hours on a build of v0.70.3 with their own fixes, on an NVIDIA card with 8 GB.
+This package has the same fixes, but it was not played yet. macOS: nobody has tried the game yet.
+It can fail to start, show wrong pictures or stop.
 The Faceoff window is for Windows only. Here you start the game with a script.
 
 You need
@@ -13,7 +15,10 @@ Start
 2. macOS only: xattr -dr com.apple.quarantine .
 3. ./play-nhl27.sh "/path/to/the/game/folder"
 
-Not in this version: DLSS, FSR 3 and 4, XeSS, frame generation and online play.
+DLSS on Linux (NVIDIA RTX): put libnvidia-ngx-dlss.so.<version> from NVIDIA's public DLSS SDK in a folder "dlss" next to
+kyty_emulator, and write KYTY_DLSS=1 to my.env.
+
+Not in this version: FSR 3 and 4, XeSS, frame generation and online play.
 Settings: write KEY=VALUE lines to a file my.env, for example SCREEN=2560x1440.
 
 Report: please send play_log.txt and play_log_errors.txt, your system and your graphics card.

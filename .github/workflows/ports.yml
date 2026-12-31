@@ -33,7 +33,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Configure
         run: |
-          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF \
+          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF -DKYTY_ENABLE_DLSS=ON \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - name: Build the emulator (all errors)
@@ -46,9 +46,10 @@ jobs:
       - name: Tests
         run: |
           cmake --build _Build/linux --target page_manager_tests memory_tracker_tests virtual_memory_allocation_tests \
-            lru_cache_tests host_input_tests archive_file_tests resource_tracking_tests -- -k 0
+            lru_cache_tests host_input_tests archive_file_tests resource_tracking_tests linux_memory_access_tests -- -k 0
           ctest --test-dir _Build/linux --output-on-failure \
             -R '^(page_manager|memory_tracker|virtual_memory_allocation|lru_cache|host_input|archive_file|resource_tracking)$'
+          $(find _Build/linux -name linux_memory_access_tests -type f | head -1)
       - name: Package
         run: |
           d=NHL27-Faceoff-Linux-experimental
@@ -60,6 +61,9 @@ jobs:
           rm -f "$d/cfgGlobal.json"
           chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
           mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          touch empty/eboot.bin; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi  # an empty file: it must get past the options
+          cat "$d"/play_log*.txt | head -40
+          if grep -E "missing value|unknown option|must be provided" "$d"/play_log*.txt; then exit 1; fi
           rm -f "$d"/game_path.txt "$d"/play_log*.txt
           ls -laR "$d" | head -60
           tar -czf "$d.tar.gz" "$d"
@@ -122,6 +126,9 @@ jobs:
           codesign --force --sign - --timestamp=none "$d/libMoltenVK.dylib"
           codesign --verify --strict "$d/kyty_emulator"
           mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          touch empty/eboot.bin; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi  # an empty file: it must get past the options
+          cat "$d"/play_log*.txt | head -40
+          if grep -E "missing value|unknown option|must be provided" "$d"/play_log*.txt; then exit 1; fi
           rm -f "$d"/game_path.txt "$d"/play_log*.txt
           ls -laR "$d" | head -60
           tar -czf "$d.tar.gz" "$d"

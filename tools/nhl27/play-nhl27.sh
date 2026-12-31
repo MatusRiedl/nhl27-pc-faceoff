@@ -35,7 +35,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ -f "$here/libMoltenVK.dylib" ]; then
 fi
 [ -f play_log.txt ] && mv -f play_log.txt play_log_previous.txt
 echo "Starting NHL 27 from $game. The log goes to play_log.txt."
-"$here/kyty_emulator" --game "$game" --screen-width "${size%x*}" --screen-height "${size#*x}" --redzone > play_log.txt 2> play_log_errors.txt
+"$here/kyty_emulator" --game "$game" --screen-width "${size%x*}" --screen-height "${size#*x}" > play_log.txt 2> play_log_errors.txt
 code=$?
 [ $code -eq 0 ] || echo "The game stopped with code $code. Please add play_log.txt and play_log_errors.txt to your report."
 exit $code

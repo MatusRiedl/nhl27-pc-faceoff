@@ -553,12 +553,34 @@ bool Protect(uint64_t address, uint64_t size, Mode mode) {
 }
 
 #if defined(__APPLE__)
-bool IsReadable(uint64_t /*address*/, uint64_t /*size*/) {
-	return false;
+// macOS: the kernel's list of memory regions.
+static bool range_allows(uint64_t address, uint64_t size, vm_prot_t wanted) {
+	if (address == 0 || size == 0 || UINT64_MAX - address < size) {
+		return false;
+	}
+	const uint64_t end = address + size;
+	for (uint64_t current = address; current < end;) {
+		mach_vm_address_t              begin  = current;
+		mach_vm_size_t                 length = 0;
+		vm_region_basic_info_data_64_t info {};
+		mach_msg_type_number_t         count  = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t                    object = MACH_PORT_NULL;
+		if (mach_vm_region(mach_task_self(), &begin, &length, VM_REGION_BASIC_INFO_64,
+		                   reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS ||
+		    begin > current || (info.protection & wanted) != wanted) {
+			return false;
+		}
+		current = begin + length;
+	}
+	return true;
 }
 
-bool IsWritable(uint64_t /*address*/, uint64_t /*size*/) {
-	return false;
+bool IsReadable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, VM_PROT_READ);
+}
+
+bool IsWritable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, VM_PROT_READ | VM_PROT_WRITE);
 }
 #else
 // Fallback for kernels without MADV_POPULATE_* (before 5.14): the page protections in /proc/self/maps.
