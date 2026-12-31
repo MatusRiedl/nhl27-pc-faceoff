@@ -35,7 +35,7 @@ std::atomic<bool> g_scene_cut {false};
 }
 
 // KYTY_NHL_CUT_HOLD (default 1, 0 = off): the first frame of a new scene has no earlier frames to smooth it, so it is
-// rough: jagged edges, noise and dark specks in hair. It is drawn, but the screen keeps the last picture for this one
+// rough: jagged edges and noise. It is drawn, but the screen keeps the last picture for this one
 // frame (about 10 ms). Not with frame generation, which must see every frame.
 bool Nhl27TakeSceneCut() {
 	static const bool on = [] {

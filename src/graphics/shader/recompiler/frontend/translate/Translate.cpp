@@ -1010,6 +1010,31 @@ void ValidateTranslateOptions(const TranslateOptions& options) {
 
 } // namespace
 
+// NHL 27 paints hair in cut scenes in two steps: 162ba469 before depth of field and motion blur, but
+// only outside a "focus" depth range, and 52c250c0 after the blur, inside that range. The game's range
+// is fixed and covers almost every distance (about 4 m to the far end), also where the camera really
+// blurs, so beards and hair stay sharp on a blurred head: the "black dots on faces". Match play paints
+// all hair before the blur (aa73ebe4). Do the same here: the first step keeps every hair pixel (empty
+// range) and the second one drops them all.
+static bool CorrectHairPaste(uint64_t hash, const Decoder::Instruction& inst, Decoder::Instruction& out) {
+	const bool early = hash == 0x162ba4691a6114abull && inst.pc == 0x100u &&
+	                   inst.opcode == Decoder::Opcode::S_AND_B64;
+	const bool late = hash == 0x52c250c031da2171ull && inst.pc == 0xd8u &&
+	                  inst.opcode == Decoder::Opcode::S_OR_B64;
+	if (!early && !late) {
+		return false;
+	}
+	Decoder::Operand all;
+	all.kind       = Decoder::OperandKind::IntegerInlineConstant;
+	all.signed_val = early ? 0 : -1;
+	all.value      = static_cast<uint32_t>(all.signed_val);
+	out            = inst;
+	out.src0       = all;
+	out.src1       = all;
+	std::printf("NHL27HAIR: %s\n", early ? "all hair is painted before the blur" : "late hair step is off");
+	return true;
+}
+
 IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& cfg,
                              const TranslateOptions& options) {
 	ValidateTranslateOptions(options);
@@ -1439,6 +1464,11 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 				translator.TranslateEmbeddedFetch(instruction, static_cast<uint32_t>(resource),
 				                                  embedded->components,
 				                                  options.input_info.vertex->resources[resource]);
+				continue;
+			}
+			Decoder::Instruction corrected;
+			if (CorrectHairPaste(options.shader_hash, instruction, corrected)) {
+				translator.TranslateInstruction(corrected);
 				continue;
 			}
 			translator.TranslateInstruction(instruction);
