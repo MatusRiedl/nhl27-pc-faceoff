@@ -442,9 +442,16 @@ endif()
 # NHL 27 DLSS bridge (opt-in): links the NGX SDK import library; the release DLL ships
 # next to the exe, where NGX Core (in the driver) looks for it first. Only the rel DLL
 # may be distributed (the dev DLL is prohibited from public releases by the SDK license).
-option(KYTY_ENABLE_DLSS "Build the NHL 27 DLSS D3D12 bridge (needs DLSS_SDK_DIR)" OFF)
+option(KYTY_ENABLE_DLSS "Build the NHL 27 DLSS bridge (Windows: needs DLSS_SDK_DIR)" OFF)
 set(DLSS_SDK_DIR "" CACHE PATH "Path to the NVIDIA DLSS SDK (NVIDIA/DLSS)")
-if(KYTY_ENABLE_DLSS)
+if(KYTY_ENABLE_DLSS AND NOT WIN32)
+	# Linux: the driver's own libnvidia-ngx.so.1, loaded at run time (ngxLinux.h). No SDK and no import library;
+	# the player puts libnvidia-ngx-dlss.so.<version> in the folder "dlss" next to the emulator.
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		message(FATAL_ERROR "KYTY_ENABLE_DLSS supports Windows and Linux only")
+	endif()
+	add_compile_definitions(KYTY_ENABLE_DLSS=1)
+elseif(KYTY_ENABLE_DLSS)
 	if(NOT EXISTS "${DLSS_SDK_DIR}/include/nvsdk_ngx.h" OR NOT EXISTS "${DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib" OR NOT EXISTS "${DLSS_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlss.dll")
 		message(FATAL_ERROR "KYTY_ENABLE_DLSS needs DLSS_SDK_DIR pointing at an NVIDIA DLSS SDK checkout")
 	endif()
