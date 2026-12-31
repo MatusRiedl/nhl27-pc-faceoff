@@ -55,7 +55,7 @@ jobs:
           mkdir -p "$d"
           cmake --install _Build/linux --prefix "$PWD/$d"
           cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
-          cp LICENSE* "$d/" || true
+          cp -r LICENSE* "$d/"
           python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
           rm -f "$d/cfgGlobal.json"
           chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
@@ -100,7 +100,7 @@ jobs:
           mkdir -p "$d"
           cmake --install _Build/macos --prefix "$PWD/$d"
           cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
-          cp LICENSE* "$d/" || true
+          cp -r LICENSE* "$d/"
           python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
           rm -f "$d/cfgGlobal.json"
           chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"

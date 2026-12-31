@@ -29,6 +29,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#if !defined(_WIN32)
+extern char** environ; // POSIX; macOS has no header for it
+#endif
+
 namespace Common::Experiments {
 
 namespace {
@@ -220,8 +224,7 @@ void PrintEnvironment(uint64_t mask) {
 		::FreeEnvironmentStringsA(block);
 	}
 #else
-	extern char** environ;
-	for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+	for (char** entry = ::environ; entry != nullptr && *entry != nullptr; ++entry) {
 		vars.emplace_back(*entry);
 	}
 #endif

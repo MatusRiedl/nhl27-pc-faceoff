@@ -183,6 +183,9 @@ add_subdirectory(nlohmann_json EXCLUDE_FROM_ALL)
 # CrossCreaseNet: the CrossCrease friends panel shared by every CrossCrease game (libs/crosscreaseSocial.cpp).
 set(CROSSCREASE_FRIENDS_PANEL_LIBS imgui SDL3::SDL3-static nlohmann_json::nlohmann_json)
 add_subdirectory(crosscreasenet EXCLUDE_FROM_ALL)
+if(NOT MSVC)
+	target_compile_options(crosscrease_friends_panel PRIVATE -fexceptions)
+endif()
 
 set(SPDLOG_BUILD_ALL OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
