@@ -846,6 +846,7 @@ void AppendNgxExtensions(const char* kind, const VkExtensionProperties* required
 }
 
 
+#if defined(_WIN32)
 // "<module file>+0x<offset>" of an address, or the bare address; the file name only, never its folder.
 std::string FaultPlace(uint64_t address) {
 	char    text[96];
@@ -908,6 +909,7 @@ struct NgxDeviceQuery {
 #endif
 	return true;
 }
+#endif
 
 } // namespace
 #endif
