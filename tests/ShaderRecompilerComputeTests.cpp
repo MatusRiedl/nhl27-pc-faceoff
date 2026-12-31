@@ -53882,7 +53882,11 @@ int main(int argc, char **argv) {
     // The switch is read once, at the first edge that leaves the page watch. KYTY_IMAGE_EDGE_HASH=0
     // from outside shows the fault that the switch repairs: the test then fails at "edge write".
     if (std::getenv("KYTY_IMAGE_EDGE_HASH") == nullptr) {
+#if defined(_WIN32)
       _putenv_s("KYTY_IMAGE_EDGE_HASH", "1");
+#else
+      setenv("KYTY_IMAGE_EDGE_HASH", "1", 1);
+#endif
     }
     VulkanHarness vulkan;
     vulkan.CheckImageEdgeWrites();
@@ -53895,7 +53899,11 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "--large-download-only") == 0) {
     // Read when the buffer cache makes its reusable download buffer.
+#if defined(_WIN32)
     _putenv_s("KYTY_DBG_DOWNLOAD_BUFFER_MB", "1");
+#else
+    setenv("KYTY_DBG_DOWNLOAD_BUFFER_MB", "1", 1);
+#endif
     VulkanHarness vulkan;
     vulkan.CheckLargeImageDownload();
     std::printf("large download: done; tile jobs through card memory: %llu\n",
