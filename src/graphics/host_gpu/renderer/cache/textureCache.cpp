@@ -2363,8 +2363,11 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 		// A color render target can alias a depth buffer's stencil plane (games write stencil via an
 		// R8 color target). Stencil association records have no native image, so never hand one
 		// out as a color target; a separate color image is created for that memory instead.
+		// A candidate can be freed by an earlier ResolveOverlap of the same loop (freeing a depth
+		// image frees its stencil-plane records): skip freed ones instead of EXITing in operator[].
 		const auto skip_candidate = [&](ImageId id) {
-			return desc.type == BindingType::RenderTarget && m_slot_images[id].depth_id;
+			const auto* image = m_slot_images.try_get(id);
+			return image == nullptr || (desc.type == BindingType::RenderTarget && image->depth_id);
 		};
 		// Stencil descriptors name the associated plane; its depth owner supplies the native image
 		// and the canonical guest tiling.
