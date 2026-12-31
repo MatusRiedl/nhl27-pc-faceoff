@@ -733,6 +733,7 @@ add_executable(resource_tracking_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ShaderInfoCollection.cpp"
 	"${KYTY_SOURCE_DIR}/common/experiments.cpp"
 	"${KYTY_SOURCE_DIR}/common/emulatorConfig.cpp"
+	"${KYTY_SOURCE_DIR}/common/profiler.cpp"
 	"${KYTY_SOURCE_DIR}/common/threads.cpp"
 )
 target_link_libraries(resource_tracking_tests fmt::fmt xbyak::xbyak Tracy::TracyClient)
