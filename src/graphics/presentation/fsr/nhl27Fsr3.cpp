@@ -509,6 +509,7 @@ struct Nhl27Fsr3::Impl {
 		std::printf("NHL27FSR3DUMP written frame=%u fsr_recorded=%d\n", guest_frame, recorded_ok ? 1 : 0);
 		std::fflush(stdout);
 	}
+	uint32_t cut_last_frame = 0; // FindSceneCut: the game's frame counter in the frame before
 	static bool Fsr4Enabled() {
 		static const bool enabled = [] {
 			const char* value = std::getenv("KYTY_FSR4");
@@ -1403,6 +1404,16 @@ bool Nhl27Fsr3::Enabled() {
 #else
 	return false;
 #endif
+}
+bool Nhl27Fsr3::IsFirstPass(uint64_t hash) {
+	return hash == kPass[0];
+}
+void Nhl27Fsr3::FindSceneCut(RenderContext& context, CommandBuffer& command, const PreparedBindings& bindings) {
+	const auto constants = m->ReadConstants(context, command, bindings);
+	if (!constants) return;
+	const uint32_t frame = constants->Frame();
+	if (frame == 0 && m->cut_last_frame != 0) g_scene_cut.store(true, std::memory_order_relaxed); // 0: the game's own cut mark
+	m->cut_last_frame = frame;
 }
 void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint64_t hash,
 						  const PreparedBindings& bindings) {

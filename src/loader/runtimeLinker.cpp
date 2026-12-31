@@ -401,27 +401,33 @@ void NhlPatchOutputSize(uint64_t eboot_base) {
 	    NhlWriteCode(flag_address, FlagPatched, sizeof(FlagPatched), "NHL27WIDE")) {
 		::printf("NHL27WIDE: the game draws %ux%u\n", width, height);
 	}
-	// Menus and scoreboard are 16:9 pictures that the game scales until they fill the whole output ("cover"), so on a wider
-	// output their top and bottom are cut off. Without these two jumps the same function makes them fit inside ("contain").
+	// Each menu screen says how its 16:9 picture follows another output size ("grow" and "shrink": 0 = nothing, 1 = new
+	// layout, 2 = scale to fit). The game copies both values from the screen's settings to its renderer here. Two loads
+	// become fixed values. KYTY_NHL_UI_MODE=<grow><shrink> is a test, "game" keeps the game's own values.
 	if (width * 9u == height * 16u) {
 		return;
 	}
-	struct Jump {
-		uint64_t offset;
-		uint8_t  expected[5]; // cmp edx, 1; jne
-	};
-	static constexpr Jump    Jumps[2]  = {{0x9988a0b, {0x83, 0xfa, 0x01, 0x75, 0x3d}}, {0x9988a48, {0x83, 0xfa, 0x01, 0x75, 0xc3}}};
-	static constexpr uint8_t Patched[5] = {0x83, 0xfa, 0x01, 0x66, 0x90};
-	for (const auto& jump: Jumps) {
-		if (!Common::VirtualMemory::IsReadable(eboot_base + jump.offset, sizeof(jump.expected)) ||
-		    std::memcmp(reinterpret_cast<const void*>(eboot_base + jump.offset), jump.expected, sizeof(jump.expected)) != 0) {
-			::printf("NHL27WIDE: menus not fitted: other bytes in the game (other game version?)\n");
-			return;
-		}
+	const char* mode = std::getenv("KYTY_NHL_UI_MODE");
+	if (mode != nullptr && std::strcmp(mode, "game") == 0) {
+		return;
 	}
-	if (NhlWriteCode(eboot_base + Jumps[0].offset, Patched, sizeof(Patched), "NHL27WIDE") &&
-	    NhlWriteCode(eboot_base + Jumps[1].offset, Patched, sizeof(Patched), "NHL27WIDE")) {
-		::printf("NHL27WIDE: menus and scoreboard keep their full 16:9 picture\n");
+	const bool    mode_ok = mode != nullptr && mode[0] >= '0' && mode[0] <= '2' && mode[1] >= '0' && mode[1] <= '2' && mode[2] == 0;
+	const uint8_t grow = mode_ok ? uint8_t(mode[0] - '0') : 2, shrink = mode_ok ? uint8_t(mode[1] - '0') : 2;
+	constexpr uint64_t       ShrinkOffset = 0x999be6a, GrowOffset = 0x999be93;
+	static constexpr uint8_t ShrinkExpected[13] = {0x41, 0x8b, 0x97, 0xb0, 0, 0, 0, 0x89, 0x95, 0xf0, 0xfe, 0xff, 0xff};
+	static constexpr uint8_t GrowExpected[13]   = {0x41, 0x8b, 0x97, 0xbc, 0, 0, 0, 0x89, 0x95, 0xe4, 0xfe, 0xff, 0xff};
+	// mov dword ptr [rbp - x], value; nop
+	const uint8_t shrink_patched[13] = {0xc7, 0x85, 0xf0, 0xfe, 0xff, 0xff, shrink, 0, 0, 0, 0x0f, 0x1f, 0x00};
+	const uint8_t grow_patched[13]   = {0xc7, 0x85, 0xe4, 0xfe, 0xff, 0xff, grow, 0, 0, 0, 0x0f, 0x1f, 0x00};
+	if (!Common::VirtualMemory::IsReadable(eboot_base + ShrinkOffset, 64) ||
+	    std::memcmp(reinterpret_cast<const void*>(eboot_base + ShrinkOffset), ShrinkExpected, sizeof(ShrinkExpected)) != 0 ||
+	    std::memcmp(reinterpret_cast<const void*>(eboot_base + GrowOffset), GrowExpected, sizeof(GrowExpected)) != 0) {
+		::printf("NHL27WIDE: menus not fitted: other bytes in the game (other game version?)\n");
+		return;
+	}
+	if (NhlWriteCode(eboot_base + ShrinkOffset, shrink_patched, sizeof(shrink_patched), "NHL27WIDE") &&
+	    NhlWriteCode(eboot_base + GrowOffset, grow_patched, sizeof(grow_patched), "NHL27WIDE")) {
+		::printf("NHL27WIDE: menu scaling grow=%u shrink=%u\n", grow, shrink);
 	}
 }
 

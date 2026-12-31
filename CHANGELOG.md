@@ -2,8 +2,19 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.71
 
+- 🏎️ **Faster.** On our PC (Ryzen 7 9800X3D, RTX 5080) the same scripted CPU game runs at 102 fps in play, against 94 fps
+  with v0.70.3. The slowest 1 % of frames went from 56 to 67 fps. The scenes between plays (45 to 60 fps) are about as fast
+  as before.
+- 🖥️ **Ultrawide screens.** Settings, Aspect ratio, "Ultrawide": on 21:9 and 32:9 screens the game draws a wider view and you
+  see more of the ice. Nothing is stretched, and menus and scoreboard keep their 16:9 shape in the middle.
+- 🐧 **Linux and macOS packages (experimental).** They hold the emulator and a start script, without the Faceoff app. We
+  have not run the game on Linux or on a Mac yet. Please tell us what happens.
+- 🎬 **The rough first frame after a scene change is no longer shown.** `KYTY_NHL_CUT_HOLD=0` turns this off.
+- 💾 **Graphics cards with little video memory:** important game buffers stay on the card when it is full, and cards up to
+  7 GB use smaller memory blocks.
+- ⏱️ **Fewer stops for new shaders:** more of them are built before they are needed.
 - 🚀 **A crash 3 seconds after pressing Play, on a PC where NVIDIA's DLSS code fails at start, should be gone.** The
   emulator asked DLSS what it needs, and a crash inside that NVIDIA code ended the start every time. The game now starts
   with DLSS off for that session and the log says so. Found through crash reports from one PC; we could not test it on
