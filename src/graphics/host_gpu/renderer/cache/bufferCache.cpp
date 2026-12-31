@@ -2413,33 +2413,6 @@ static bool ReadGroupEnabled() {
 	}
 }
 
-// At a scene change the game copies tens of megabytes over memory that the card wrote before: a round trip to the card
-// for each 64 KiB, up to 900 in one frame, while the execution thread waits (50-70 ms). A store that goes on where the
-// last download ended takes four times as much as that one, up to 1 MiB. KYTY_WRITE_STREAMS=0: always 64 KiB.
-uint64_t BufferCache::WriteStreams::End(uint64_t begin, uint64_t end) {
-	static const bool on = [] {
-		const char* value = std::getenv("KYTY_WRITE_STREAMS");
-		return value == nullptr || value[0] != '0';
-	}();
-	constexpr uint64_t MaxBytes = 1024 * 1024;
-	if (!on) {
-		return end;
-	}
-	for (auto& stream: m_streams) {
-		if (begin < stream.next && stream.next - begin <= stream.bytes) {
-			return std::max(end, stream.next); // the same store again: the writer had not finished
-		}
-		if (stream.next != 0 && begin >= stream.next && begin - stream.next < end - begin) {
-			stream.bytes = std::min(stream.bytes * 4, MaxBytes);
-			stream.next  = std::max(end, begin + stream.bytes);
-			return stream.next;
-		}
-	}
-	m_streams[m_oldest] = {end, end - begin};
-	m_oldest            = (m_oldest + 1) % m_streams.size();
-	return end;
-}
-
 static thread_local uint64_t g_fault_rip = 0;
 static thread_local BufferCache::WriteTag g_write_tag = BufferCache::WriteTag::None;
 
@@ -2774,7 +2747,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			    Common::Experiments::Enabled(Common::Experiments::WideWriteDownloads)) {
 				constexpr uint64_t Window = 16 * TRACKER_PAGE_SIZE;
 				const auto begin = std::max(vaddr & ~(Window - 1), buffer.CpuAddress());
-				const auto end   = std::min(m_write_streams.End(begin, (vaddr + size + Window - 1) & ~(Window - 1)),
+				const auto end   = std::min((vaddr + size + Window - 1) & ~(Window - 1),
 				                            buffer.CpuAddress() + buffer.Size());
 				if (begin <= vaddr && vaddr + size <= end) {
 					download_vaddr = begin;
@@ -3624,7 +3597,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	uint64_t    cpu_epoch       = 0;
 	if (plain_read || texel_candidate) {
 		const auto hash = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
-		memo            = &MemoEntry((*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots], vaddr, size);
+		memo            = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
 		if (texel_candidate) {
 			// Only registrations of images at addresses sharing the filter bit change the answer (the
 			// version of every registration made the memo miss most texel binds).
@@ -3777,14 +3750,6 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	return {&buffer, buffer.Offset(vaddr)};
 }
 
-uint32_t BufferCache::MemoWaysUsed() noexcept {
-	static const uint32_t ways = [] {
-		const char* value = std::getenv("KYTY_OBTAIN_WAYS");
-		return value != nullptr && value[0] == '1' ? 1u : static_cast<uint32_t>(MemoWays);
-	}();
-	return ways;
-}
-
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uint64_t size,
                                                              bool is_written, bool is_texel_buffer,
                                                              BufferId id) {
@@ -3796,7 +3761,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// one slot in sixteen.
 	const auto slot =
 	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSize;
-	auto&      entry = MemoEntry(m_obtain_cache[slot], vaddr, size);
+	auto&      entry = m_obtain_cache[slot];
 	const auto cpu   = m_memory_tracker.CpuModificationGeneration();
 	if (entry.vaddr == vaddr && entry.size == size && entry.registration == m_registration_generation &&
 	    !IsBufferInvalid(entry.id) && m_slot_buffers[entry.id].IsInBounds(vaddr, size) &&

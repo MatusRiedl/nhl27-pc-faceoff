@@ -460,8 +460,8 @@ void TestHostCopyQueue() {
 	Check(targets == sources, "every copy lands");
 }
 
-// Drain() takes batches from the copy thread: a copy still comes after the calls queued before it, and
-// large copies (handed over in pieces) land whole.
+// Drain() makes the last copies itself: a copy still comes after the calls queued before it, and
+// large copies land whole.
 void TestHostCopyQueueShared() {
 	constexpr size_t Rounds = 3000;
 	constexpr size_t Large  = 300 * 1024 + 123;
