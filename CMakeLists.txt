@@ -922,6 +922,9 @@ if(NOT KYTY_CLANG_CL)
 	set_source_files_properties(
 		"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/pipeline/descriptors.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseLive.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseSocial.cpp"
 		PROPERTIES COMPILE_OPTIONS -fexceptions)
 else()
 	target_compile_options(common PRIVATE /EHsc)

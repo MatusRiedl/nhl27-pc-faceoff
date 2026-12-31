@@ -221,10 +221,12 @@ public:
 		if (!CommitRange(backing_offset, size, &fresh)) {
 			return false;
 		}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 		if (fresh && !m_prefault) {
 			// Pages committed just now read as zero; a memset would only make them resident.
 			return true;
 		}
+#endif
 		std::lock_guard lock(m_mutex);
 		std::memset(m_backing_base + backing_offset, 0, size);
 		return true;
