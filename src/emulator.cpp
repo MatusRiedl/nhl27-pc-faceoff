@@ -26,6 +26,8 @@
 #include "libs/agc.h"
 #include "libs/audio.h"
 #include "libs/controller.h"
+#include "libs/crosscreaseOnline.h"
+#include "libs/rosterDescription.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
@@ -332,6 +334,10 @@ void Run(const RunOptions& options) {
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
 
 	CheckGameFiles(title_id);
+	std::string game_version;
+	Loader::SystemContentParamSfoGetString("APP_VER", &game_version);
+	Libs::RosterDescription::draft.Enable(title_id == "PPSA34063" && game_version == "01.003.001" &&
+	                                     Libs::CrossCreaseOnline::Enabled());
 
 	MountSandboxDirs();
 

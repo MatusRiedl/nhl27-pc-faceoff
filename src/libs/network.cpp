@@ -37,6 +37,7 @@
 #include "libs/libs.h"
 #include "libs/network.h"
 #include "libs/crosscreaseOnline.h"
+#include "libs/rosterDescription.h"
 
 // CrossCrease online: trace the network and NP functions the game calls.
 #undef PRINT_NAME
@@ -2028,6 +2029,7 @@ int KYTY_SYSV_ABI SocketClose(int s) {
 	}
 	RemoveSocketFromEpolls(s);
 	CrossCreaseOnline::TraceClosed(s);
+	RosterDescription::draft.Close(s);
 
 	bool close_transport = slot.transport.use_count() == 1;
 #if defined(_WIN32)
@@ -2582,7 +2584,10 @@ int64_t KYTY_SYSV_ABI Sendto(int s, const void* buf, uint64_t len, int flags, co
 	    std::min<uint64_t>(len, std::numeric_limits<SocketIoLength>::max()));
 	int64_t result = 0;
 	if (addr == nullptr) {
-		result = ::send(socket, static_cast<const char*>(buf), host_len, host_flags);
+		result = RosterDescription::draft.Send(s, {static_cast<const char*>(buf), static_cast<size_t>(host_len)},
+		    [&](std::string_view bytes) {
+			    return ::send(socket, bytes.data(), static_cast<SocketIoLength>(bytes.size()), host_flags);
+		    });
 		if (result < 0) {
 			const int failed = SetHostSocketError();
 			CrossCreaseOnline::TraceIo(true, s, nullptr, -1, *Posix::GetErrorAddr(), false);

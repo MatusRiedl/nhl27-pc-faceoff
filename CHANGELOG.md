@@ -2,6 +2,12 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- **CrossCrease Roster Sharing.** Use the full 511 places on the description keyboard.
+  Dashes, quotes and other punctuation no longer clear the draft. The confirmation form
+  shows a shorter preview when needed. Requires the matching CrossCrease server update.
+
 ## v0.72.1
 
 All fixes in this version are from BustaCarl - CrossCrease.

@@ -28,6 +28,37 @@ Online play uses the same build, settings, saves and shader cache as offline pla
   router to your PC.
 - VPN programs can stay on: the emulator uses the network card that Windows uses for the Internet.
 
+## CrossCrease Roster Sharing
+
+On NHL 27 update 01.003.001, go to **More → Roster Sharing → Share Your Files**.
+The description keyboard allows 511 places. The game checks the confirmation text
+against a shorter limit and a narrow set of punctuation. Faceoff shows a plain preview
+there. Reopen the keyboard to review the full draft before uploading.
+
+Publishing or saving an edit sends the full description to the updated CrossCrease server.
+The server's word filter still applies. Some symbols, including emoji, can end the game's
+text conversion early. A question mark takes their place so the following words survive.
+
+### Development log, 2026-12-31
+
+On v0.72.1 the keyboard allowed 511 but the form refused 511 plain characters with
+a 250 warning. An en dash alone in a year range cleared the field. Neither attempt
+sent a publish request. Changing generic creation or keyboard validators in a test
+build did not fix that form. The fix leaves game code and files alone.
+
+`src/libs/rosterDescription.h` keeps the draft after the creator list request.
+The keyboard returns a preview for the form. On publish or edit, only a matching
+ContentShare request on the same connection gets the full text. The menu caches
+the preview after edit, so the editor remembers the original until the list refreshes.
+The first attempt forgot it immediately after sending and reopened only 249 characters.
+
+Checked on Windows with a muted client, a separate local profile and a local
+CrossCrease server. The 511-character upload matched the original description,
+including the final marker, accented letters, smart punctuation and all printable
+ASCII punctuation. The roster matched the saved file's payload. Both immediate
+repeat edits and a fresh list showed the updated ending. Run `ime_dialog_tests`
+for cancel, preview, edit, partial write and unrelated request checks.
+
 ## Friends and challenges
 
 Press **F3** in the game for the friends panel, a slim column on the right. While it is open, the mouse and keyboard go to
