@@ -401,6 +401,28 @@ void NhlPatchOutputSize(uint64_t eboot_base) {
 	    NhlWriteCode(flag_address, FlagPatched, sizeof(FlagPatched), "NHL27WIDE")) {
 		::printf("NHL27WIDE: the game draws %ux%u\n", width, height);
 	}
+	// Menus and scoreboard are 16:9 pictures that the game scales until they fill the whole output ("cover"), so on a wider
+	// output their top and bottom are cut off. Without these two jumps the same function makes them fit inside ("contain").
+	if (width * 9u == height * 16u) {
+		return;
+	}
+	struct Jump {
+		uint64_t offset;
+		uint8_t  expected[5]; // cmp edx, 1; jne
+	};
+	static constexpr Jump    Jumps[2]  = {{0x9988a0b, {0x83, 0xfa, 0x01, 0x75, 0x3d}}, {0x9988a48, {0x83, 0xfa, 0x01, 0x75, 0xc3}}};
+	static constexpr uint8_t Patched[5] = {0x83, 0xfa, 0x01, 0x66, 0x90};
+	for (const auto& jump: Jumps) {
+		if (!Common::VirtualMemory::IsReadable(eboot_base + jump.offset, sizeof(jump.expected)) ||
+		    std::memcmp(reinterpret_cast<const void*>(eboot_base + jump.offset), jump.expected, sizeof(jump.expected)) != 0) {
+			::printf("NHL27WIDE: menus not fitted: other bytes in the game (other game version?)\n");
+			return;
+		}
+	}
+	if (NhlWriteCode(eboot_base + Jumps[0].offset, Patched, sizeof(Patched), "NHL27WIDE") &&
+	    NhlWriteCode(eboot_base + Jumps[1].offset, Patched, sizeof(Patched), "NHL27WIDE")) {
+		::printf("NHL27WIDE: menus and scoreboard keep their full 16:9 picture\n");
+	}
 }
 
 // At every scene change the game copies a per-scene preset into the settings (function eboot+0x7919500,

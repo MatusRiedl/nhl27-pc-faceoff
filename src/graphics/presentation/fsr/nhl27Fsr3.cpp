@@ -28,6 +28,30 @@
 #include <vulkan/vulkan_format_traits.hpp>
 
 namespace Libs::Graphics {
+
+namespace {
+std::atomic<bool> g_scene_cut {false};
+}
+
+// KYTY_NHL_CUT_HOLD (default 1, 0 = off): the first frame of a new scene has no earlier frames to smooth it, so it is
+// rough: jagged edges, noise and dark specks in hair. It is drawn, but the screen keeps the last picture for this one
+// frame (about 10 ms). Not with frame generation, which must see every frame.
+bool Nhl27TakeSceneCut() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_NHL_CUT_HOLD");
+		return value == nullptr || value[0] != '0';
+	}();
+	static bool last = false; // never two frames in a row
+	last             = g_scene_cut.exchange(false, std::memory_order_relaxed) && on && !last;
+	if (!last) {
+		return false;
+	}
+	static uint32_t held = 0;
+	if (++held <= 40 || held % 100 == 0) {
+		std::printf("NHL27CUT: first frame of a new scene not shown (%u)\n", held);
+	}
+	return true;
+}
 namespace {
 constexpr std::array<uint64_t, 4> kPass {
 	0x4618098710b83f8fULL, 0xdb7e537e65c00dd1ULL,
@@ -1517,6 +1541,10 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 		frame.verified = true;
 		frame.reset = reason != Nhl27ResetReason::None && !small_camera_change;
 		if (small_camera_change) ++m->soft_skipped;
+		if (frame.reset && history && (reason == Nhl27ResetReason::CameraCut ||
+		                               (reason == Nhl27ResetReason::FrameDiscontinuity && c.Frame() == 0))) { // 0: the game's own cut mark
+			g_scene_cut.store(true, std::memory_order_relaxed);
+		}
 		if (frame.reset) ++m->reset_reasons[std::min<size_t>(size_t(reason), m->reset_reasons.size() - 1)];
 		const char* reason_name = Nhl27ResetReasonName(reason);
 		if (frame.reset && history && (++m->resets <= 16 || m->resets % 600 == 0)) {

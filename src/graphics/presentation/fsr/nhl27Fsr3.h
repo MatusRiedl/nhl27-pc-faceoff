@@ -35,4 +35,7 @@ private:
 	struct Impl;
 	std::unique_ptr<Impl> m;
 };
+// True once after the first frame of a new scene was recorded (see KYTY_NHL_CUT_HOLD). GPU thread, before the flip.
+bool Nhl27TakeSceneCut();
+
 } // namespace Libs::Graphics
