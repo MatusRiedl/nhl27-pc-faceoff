@@ -167,6 +167,9 @@ public:
 	[[nodiscard]] bool TryReadProtected(const volatile void* address, void* out, uint64_t size);
 	// Command processor thread: waits until every operation emitted so far executed.
 	void WaitForEmitted();
+	// The packet being processed has no header (a zero word). Returns how many words to go on by: 0 when the header
+	// was filled meanwhile, otherwise up to the next packet.
+	uint32_t SkipZeroedCommands();
 	void DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length);
 	template <typename T>
 	[[nodiscard]] T ReadDecisionValue(const volatile void* address) {

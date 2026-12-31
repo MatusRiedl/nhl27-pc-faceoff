@@ -16,6 +16,7 @@
 #include "common/threads.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
+#include "graphics/guest_gpu/command_processor/pm4Resync.h"
 #include "graphics/guest_gpu/hardwareContext.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
@@ -1787,6 +1788,74 @@ void CommandProcessor::WaitForEmitted() {
 	if (m_pipeline != nullptr) {
 		m_pipeline->WaitForExecution();
 	}
+}
+
+// Three players' games ended here with "unknown op", cmd_id 0 (crash reports 274, 296, 336, 338-341; one of them five
+// times in 35 minutes): a part of the command buffer held zeros. As for the register tables (RecoverIndirectShTable): wait for the operations emitted
+// so far and read again; what stays empty is skipped up to the next packet. A skipped command can be missed later (a
+// label nobody writes), but the game had ended at this point before. The log lines are for the cause, which is open:
+// whether guest memory itself is empty, and who wrote there.
+uint32_t CommandProcessor::SkipZeroedCommands() {
+	EXIT_IF(g_current_execution == nullptr || g_current_execution->m_buffer_stack.empty());
+	const auto& cursor  = g_current_execution->m_buffer_stack.back();
+	const auto  total   = static_cast<uint32_t>(cursor.commands.size());
+	const auto  offset  = cursor.offset_dw;
+	const auto* words   = reinterpret_cast<const volatile uint32_t*>(cursor.commands.data());
+	const auto  address = reinterpret_cast<uint64_t>(cursor.commands.data()) + uint64_t {offset} * 4u;
+	const auto  read    = [words](uint32_t at) { return static_cast<uint32_t>(words[at]); };
+
+	static std::atomic<uint64_t> holes {0};
+	constexpr uint32_t           MaxTries = 20;
+	constexpr uint64_t           MaxWaits = 256; // a hole in every frame must not cost 20 ms each time
+	const auto                   number   = holes.fetch_add(1, std::memory_order_relaxed) + 1;
+	const uint32_t               first    = read(offset);
+	uint32_t                     header   = first;
+	uint32_t                     tries    = 0;
+	for (; header == 0 && number <= MaxWaits && tries < MaxTries; tries++) {
+		if (tries != 0) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		WaitForEmitted();
+		header = read(offset);
+	}
+	const bool report = number <= 8 || number % 1000 == 0;
+	if (header != 0) {
+		if (((header >> 8u) & 0xffu) == 0) {
+			EXIT("unknown op\n\t%05" PRIx32 ":\n\tcmd_id = %08" PRIx32 "\n", offset, header);
+		}
+		if (report) {
+			// first != 0: guest memory was right all the time, the bytes the command processor read were not.
+			std::printf("NHL27PM4HOLE: n=%llu at=0x%llx offset=%u/%u filled: first=%08x now=%08x tries=%u\n",
+			            static_cast<unsigned long long>(number), static_cast<unsigned long long>(address), offset, total,
+			            first, header, tries);
+			std::fflush(stdout);
+		}
+		return 0;
+	}
+	const auto next = Pm4::FindNextPacket(read, offset, total,
+	                                      [](uint32_t opcode) { return opcode != 0 && g_cp_op_func[opcode] != nullptr; });
+	if (report) {
+		uint32_t zeros = 0;
+		while (offset + zeros < total && read(offset + zeros) == 0) {
+			zeros++;
+		}
+		char state[256];
+		DescribeGuestRange(address, uint64_t {next - offset} * 4u, state, sizeof(state));
+		std::printf("NHL27PM4HOLE: n=%llu at=0x%llx offset=%u/%u zeros=%u skipped=%u tries=%u depth=%zu %s",
+		            static_cast<unsigned long long>(number), static_cast<unsigned long long>(address), offset, total, zeros,
+		            next - offset, tries, g_current_execution->m_buffer_stack.size(), state);
+		const auto begin = offset > 16u ? offset - 16u : 0u;
+		const auto end   = std::min(total, next + 8u);
+		for (uint32_t i = begin; i < end && i < begin + 96u; i++) {
+			std::printf("%s%s%08x", (i - begin) % 8u == 0 ? "\n  " : " ", i == offset ? ">" : i == next ? "<" : "", read(i));
+		}
+		std::printf("\n");
+		LibKernel::Memory::ReportHostWritesIn("hole", address, address + uint64_t {std::max(zeros, 1u)} * 4u, 8);
+		const auto page = address & ~uint64_t {0xfff};
+		LibKernel::Memory::ReportHostWritesIn("page", page, page + 0x1000u, 16);
+		std::fflush(stdout);
+	}
+	return next - offset;
 }
 
 void CommandProcessor::DescribeGuestRange(uint64_t address, uint64_t size, char* text, size_t length) {

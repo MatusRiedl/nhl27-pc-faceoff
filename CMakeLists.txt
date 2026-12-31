@@ -1061,6 +1061,8 @@ if(BUILD_TESTING)
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --context-state-only)
 	add_test(NAME pm4_damaged_table
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --damaged-table-only)
+	add_test(NAME pm4_zeroed_commands
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --zeroed-commands-only)
 	add_test(NAME gpu_tiler
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --gpu-tiler-only)
 	add_test(NAME image_transfer_layout

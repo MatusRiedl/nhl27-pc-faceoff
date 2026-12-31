@@ -50934,6 +50934,51 @@ void CheckPm4DamagedShaderTable(RenderContext &renderer) {
               "Pm4DamagedShaderTable", static_cast<long long>(ms));
 }
 
+// Two players' games ended at a packet header of 0: a part of the command buffer held zeros.
+void CheckPm4ZeroedCommands(RenderContext &renderer) {
+  GraphicsInitJmpTables();
+  const auto run = [&](std::vector<uint32_t> commands) {
+    CommandProcessor processor(renderer, 0);
+    Pm4Execution execution;
+    const bool complete = processor.Process(execution, commands) == Pm4ProcessResult::Complete;
+    return complete ? processor.GetShCtx().GetPs().ps_regs.data_addr : 1ull;
+  };
+  const uint32_t set = KYTY_PM4(4, Pm4::IT_SET_SH_REG, Pm4::R_ZERO);
+  const auto program = [&](std::vector<uint32_t> &commands, uint32_t value) {
+    commands.insert(commands.end(), {set, Pm4::SPI_SHADER_PGM_LO_PS, value, 0u});
+  };
+  std::vector<uint32_t> commands;
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), 7, 0u);
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "zeros between two packets", run(commands) == 0x500020400ull,
+          "the packet after the zeros was not used");
+  // The header and the next word of a packet are gone, its last two words are not.
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), {0u, 0u, 0x05000304u, 0u});
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "a packet without its header", run(commands) == 0x500020400ull,
+          "the packet after the damaged one was not used");
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), 40, 0u);
+  Require("Pm4ZeroedCommands", "zeros up to the end", run(commands) == 0x500010400ull,
+          "zeros at the end stopped the command stream");
+  const auto start = std::chrono::steady_clock::now();
+  bool complete = true;
+  for (int i = 0; i < 2000; i++) {
+    complete = run(commands) == 0x500010400ull && complete;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  Require("Pm4ZeroedCommands", "a hole in every buffer", complete && ms < 15000,
+          "every hole was waited for");
+  std::printf("[host]    %-32s ok (2000 holes in %lld ms)\n", "Pm4ZeroedCommands",
+              static_cast<long long>(ms));
+}
+
 void CheckPm4IndirectUconfigRegisters(RenderContext &renderer) {
   GraphicsInitJmpTables();
   CommandProcessor processor(renderer, 0);
@@ -53683,6 +53728,11 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::strcmp(argv[1], "--damaged-table-only") == 0) {
     VulkanHarness vulkan;
     CheckPm4DamagedShaderTable(vulkan.RuntimeRenderer());
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--zeroed-commands-only") == 0) {
+    VulkanHarness vulkan;
+    CheckPm4ZeroedCommands(vulkan.RuntimeRenderer());
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--context-state-only") == 0) {
