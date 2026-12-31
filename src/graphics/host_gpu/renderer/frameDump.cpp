@@ -1164,9 +1164,25 @@ void Request() {
 	std::fflush(stdout);
 }
 
+// KYTY_DBG_FRAME_DUMP_CUT=<flips>: capture by itself that many flips after a scene cut, at most 16 times.
+static std::atomic<int> g_cut_wait {0};
+
+void OnSceneCut() {
+	static const int flips = [] {
+		const char* v = std::getenv("KYTY_DBG_FRAME_DUMP_CUT");
+		return v != nullptr ? std::atoi(v) : 0;
+	}();
+	static std::atomic<int> left {16};
+	if (!Enabled() || flips <= 0 || left.fetch_sub(1) <= 0) return;
+	g_cut_wait.store(flips);
+}
+
 void OnGuestFlip(CommandBuffer& buffer) {
 	g_trace_frame.fetch_add(1, std::memory_order_relaxed);
 	if (!Enabled()) return;
+	if (g_cut_wait.load() > 0 && g_cut_wait.fetch_sub(1) == 1) {
+		g_request.store(true);
+	}
 	// Scripts request a capture too: a file named framedump.trigger in the working directory
 	// (looked for every 30 flips, removed when found).
 	static uint32_t flips = 0;

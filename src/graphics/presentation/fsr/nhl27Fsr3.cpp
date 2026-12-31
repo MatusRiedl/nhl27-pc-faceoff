@@ -6,6 +6,7 @@
 #include "graphics/presentation/fsr/frameGen.h"
 #include "graphics/presentation/fsr/xessBridge.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/frameDump.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
@@ -1412,7 +1413,7 @@ void Nhl27Fsr3::FindSceneCut(RenderContext& context, CommandBuffer& command, con
 	const auto constants = m->ReadConstants(context, command, bindings);
 	if (!constants) return;
 	const uint32_t frame = constants->Frame();
-	if (frame == 0 && m->cut_last_frame != 0) g_scene_cut.store(true, std::memory_order_relaxed); // 0: the game's own cut mark
+	if (frame == 0 && m->cut_last_frame != 0) g_scene_cut.store(true, std::memory_order_relaxed), FrameDump::OnSceneCut(); // 0: the game's own cut mark
 	m->cut_last_frame = frame;
 }
 void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint64_t hash,
@@ -1554,7 +1555,7 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 		if (small_camera_change) ++m->soft_skipped;
 		if (frame.reset && history && (reason == Nhl27ResetReason::CameraCut ||
 		                               (reason == Nhl27ResetReason::FrameDiscontinuity && c.Frame() == 0))) { // 0: the game's own cut mark
-			g_scene_cut.store(true, std::memory_order_relaxed);
+			g_scene_cut.store(true, std::memory_order_relaxed), FrameDump::OnSceneCut();
 		}
 		if (frame.reset) ++m->reset_reasons[std::min<size_t>(size_t(reason), m->reset_reasons.size() - 1)];
 		const char* reason_name = Nhl27ResetReasonName(reason);
