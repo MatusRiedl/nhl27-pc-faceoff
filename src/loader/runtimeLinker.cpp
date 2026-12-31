@@ -78,7 +78,7 @@ namespace Loader {
 
 namespace {
 
-// KYTY_NHL_RES_SCALE=<0.25..1.0> (NHL 27 PPSA34063 v01.003.001 experiment): keep Frostbite's
+// KYTY_NHL_RES_SCALE=<0.25..2.0> (NHL 27 PPSA34063 v01.003.001 experiment): keep Frostbite's
 // GameRenderSettings.ResolutionScale and ResolutionScaleMin at the given value, so the game
 // renders below its 4K-display preset. The NHL preset applier rewrites both whenever a preset is
 // (re)selected, so the values are re-applied periodically. Offsets come from static analysis of
@@ -602,8 +602,8 @@ void StartNhlResolutionScale(uint64_t eboot_base) {
 		return;
 	}
 	const float scale = std::strtof(env, nullptr);
-	if (!(scale >= 0.25f && scale <= 1.0f)) {
-		::printf("NHL27RES: ignoring KYTY_NHL_RES_SCALE=%s (expected 0.25..1.0)\n", env);
+	if (!(scale >= 0.25f && scale <= 2.0f)) {
+		::printf("NHL27RES: ignoring KYTY_NHL_RES_SCALE=%s (expected 0.25..2.0)\n", env);
 		return;
 	}
 	// KYTY_NHL_RES_CUT_PATCH (default 1; 0 = as before 2026-11-22, the game puts its scale back at every
