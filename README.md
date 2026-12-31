@@ -83,7 +83,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.71:** more fps, a wider view on ultrawide screens, no more black dots on faces in cut scenes, fewer crashes
+> 🆕 **New in v0.71:** a little more fps, a wider view on ultrawide screens, no more black dots on faces in cut scenes, fewer crashes
 > and long freezes, and experimental packages for Linux and macOS. All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need

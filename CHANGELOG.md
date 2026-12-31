@@ -4,9 +4,8 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## v0.71
 
-- 🏎️ **Faster.** On our PC (Ryzen 7 9800X3D, RTX 5080) the same scripted CPU game runs at 102 fps in play, against 94 fps
-  with v0.70.3. The slowest 1 % of frames went from 56 to 67 fps. The scenes between plays (45 to 60 fps) are about as fast
-  as before.
+- 🏎️ **A little faster.** On our PC (Ryzen 7 9800X3D, RTX 5080) the same scripted CPU game runs at 102 to 103 fps in play,
+  against 94 to 99 fps with v0.70.3 (3 to 8 % more, two comparisons). Short stops at scene changes are not better yet.
 - 🖥️ **Ultrawide screens.** Settings, Aspect ratio, "Ultrawide": on 21:9 and 32:9 screens the game draws a wider view and you
   see more of the ice. Nothing is stretched, and the menus keep their 16:9 shape in the middle.
 - 🐧 **Linux and macOS packages (experimental).** They hold the emulator and a start script, without the Faceoff app
