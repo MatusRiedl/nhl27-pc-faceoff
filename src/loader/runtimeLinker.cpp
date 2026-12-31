@@ -401,34 +401,67 @@ void NhlPatchOutputSize(uint64_t eboot_base) {
 	    NhlWriteCode(flag_address, FlagPatched, sizeof(FlagPatched), "NHL27WIDE")) {
 		::printf("NHL27WIDE: the game draws %ux%u\n", width, height);
 	}
-	// Each menu screen says how its 16:9 picture follows another output size ("grow" and "shrink": 0 = nothing, 1 = new
-	// layout, 2 = scale to fit). The game copies both values from the screen's settings to its renderer here. Two loads
-	// become fixed values. KYTY_NHL_UI_MODE=<grow><shrink> is a test, "game" keeps the game's own values.
-	if (width * 9u == height * 16u) {
+	// Menus and scoreboard are 16:9 pictures that the game scales until they fill the width of their area, so a wider
+	// output cuts off their top and bottom. The game reads each area (x, y, width, height, 16 bits each) in three places;
+	// these now get the centred 16:9 part. KYTY_NHL_UI_FIT=0 (test) keeps the game's areas.
+	const char* fit = std::getenv("KYTY_NHL_UI_FIT");
+	if (width * 9u <= height * 16u || (fit != nullptr && fit[0] == '0')) {
 		return;
 	}
-	const char* mode = std::getenv("KYTY_NHL_UI_MODE");
-	if (mode != nullptr && std::strcmp(mode, "game") == 0) {
+	struct UiPlace {
+		uint64_t offset;
+		uint32_t code; // where the replacement starts in Code
+		uint8_t  size;
+		uint8_t  expected[10];
+	};
+	static constexpr UiPlace Places[] = {
+	    {0x999c1e7, 0x40, 8, {0x48, 0x8b, 0xbc, 0x01, 0xe0, 0, 0, 0}},              // mov rdi, [rcx + rax + 0xe0]
+	    {0x999c274, 0x60, 8, {0x4c, 0x8b, 0x84, 0x0f, 0xe8, 0, 0, 0}},              // mov r8, [rdi + rcx + 0xe8]
+	    {0x999c349, 0x80, 10, {0xc4, 0xa2, 0x79, 0x59, 0x84, 0x20, 0xe8, 0, 0, 0}}, // vpbroadcastq xmm0, [rax + r12 + 0xe8]
+	};
+	// 0x00: rax = the centred 16:9 part of the area in rax (changes rcx, rdx); then the three loads, each with a call to 0x00.
+	static constexpr uint8_t Code[] = {
+	    0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x30, 0x69, 0xd2, 0x1d, 0xc7, 0x01, 0x00, 0xc1, 0xea, 0x10,
+	    0x48, 0x89, 0xc1, 0x48, 0xc1, 0xe9, 0x20, 0x0f, 0xb7, 0xc9, 0x39, 0xd1, 0x76, 0x0e, 0x29, 0xd1,
+	    0xd1, 0xe9, 0x48, 0x01, 0xc8, 0x48, 0xc1, 0xe1, 0x21, 0x48, 0x29, 0xc8, 0xc3, 0xcc, 0xcc, 0xcc,
+	    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+	    0x48, 0x8b, 0xbc, 0x01, 0xe0, 0x00, 0x00, 0x00, 0x50, 0x51, 0x52, 0x48, 0x89, 0xf8, 0xe8, 0xad,
+	    0xff, 0xff, 0xff, 0x48, 0x89, 0xc7, 0x5a, 0x59, 0x58, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+	    0x4c, 0x8b, 0x84, 0x0f, 0xe8, 0x00, 0x00, 0x00, 0x50, 0x51, 0x52, 0x4c, 0x89, 0xc0, 0xe8, 0x8d,
+	    0xff, 0xff, 0xff, 0x49, 0x89, 0xc0, 0x5a, 0x59, 0x58, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+	    0x50, 0x51, 0x52, 0x4a, 0x8b, 0x84, 0x20, 0xe8, 0x00, 0x00, 0x00, 0xe8, 0x70, 0xff, 0xff, 0xff,
+	    0xc4, 0xe1, 0xf9, 0x6e, 0xc0, 0xc4, 0xe2, 0x79, 0x59, 0xc0, 0x5a, 0x59, 0x58, 0xc3,
+	};
+	for (const auto& place: Places) {
+		if (!Common::VirtualMemory::IsReadable(eboot_base + place.offset, place.size) ||
+		    std::memcmp(reinterpret_cast<const void*>(eboot_base + place.offset), place.expected, place.size) != 0) {
+			::printf("NHL27WIDE: menus not fitted: other bytes at eboot+0x%llx (other game version?)\n",
+			         static_cast<unsigned long long>(place.offset));
+			return;
+		}
+	}
+	// Behind the game's modules, in reach of a 32-bit call.
+	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+	    eboot_base + 0x40000000u, 0x4000, Common::VirtualMemory::Mode::ExecuteReadWrite, "nhl_wide_menus");
+	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
+		if (page != 0) {
+			Libs::LibKernel::Memory::FreeGuestMemory(page, 0x4000);
+		}
+		::printf("NHL27WIDE: menus not fitted: no memory near the game's code\n");
 		return;
 	}
-	const bool    mode_ok = mode != nullptr && mode[0] >= '0' && mode[0] <= '2' && mode[1] >= '0' && mode[1] <= '2' && mode[2] == 0;
-	const uint8_t grow = mode_ok ? uint8_t(mode[0] - '0') : 2, shrink = mode_ok ? uint8_t(mode[1] - '0') : 2;
-	constexpr uint64_t       ShrinkOffset = 0x999be6a, GrowOffset = 0x999be93;
-	static constexpr uint8_t ShrinkExpected[13] = {0x41, 0x8b, 0x97, 0xb0, 0, 0, 0, 0x89, 0x95, 0xf0, 0xfe, 0xff, 0xff};
-	static constexpr uint8_t GrowExpected[13]   = {0x41, 0x8b, 0x97, 0xbc, 0, 0, 0, 0x89, 0x95, 0xe4, 0xfe, 0xff, 0xff};
-	// mov dword ptr [rbp - x], value; nop
-	const uint8_t shrink_patched[13] = {0xc7, 0x85, 0xf0, 0xfe, 0xff, 0xff, shrink, 0, 0, 0, 0x0f, 0x1f, 0x00};
-	const uint8_t grow_patched[13]   = {0xc7, 0x85, 0xe4, 0xfe, 0xff, 0xff, grow, 0, 0, 0, 0x0f, 0x1f, 0x00};
-	if (!Common::VirtualMemory::IsReadable(eboot_base + ShrinkOffset, 64) ||
-	    std::memcmp(reinterpret_cast<const void*>(eboot_base + ShrinkOffset), ShrinkExpected, sizeof(ShrinkExpected)) != 0 ||
-	    std::memcmp(reinterpret_cast<const void*>(eboot_base + GrowOffset), GrowExpected, sizeof(GrowExpected)) != 0) {
-		::printf("NHL27WIDE: menus not fitted: other bytes in the game (other game version?)\n");
-		return;
+	std::memcpy(reinterpret_cast<void*>(page), Code, sizeof(Code));
+	Common::VirtualMemory::FlushInstructionCache(page, sizeof(Code));
+	for (const auto& place: Places) {
+		const uint64_t address  = eboot_base + place.offset;
+		const auto     distance = static_cast<int32_t>(page + place.code - (address + 5));
+		uint8_t        call[10] = {0xe8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90};
+		std::memcpy(call + 1, &distance, sizeof(distance));
+		if (!NhlWriteCode(address, call, place.size, "NHL27WIDE")) {
+			return;
+		}
 	}
-	if (NhlWriteCode(eboot_base + ShrinkOffset, shrink_patched, sizeof(shrink_patched), "NHL27WIDE") &&
-	    NhlWriteCode(eboot_base + GrowOffset, grow_patched, sizeof(grow_patched), "NHL27WIDE")) {
-		::printf("NHL27WIDE: menu scaling grow=%u shrink=%u\n", grow, shrink);
-	}
+	::printf("NHL27WIDE: menus and scoreboard use the centred 16:9 part\n");
 }
 
 // At every scene change the game copies a per-scene preset into the settings (function eboot+0x7919500,
