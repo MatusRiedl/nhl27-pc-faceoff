@@ -681,6 +681,12 @@ add_executable(frame_gen_tests EXCLUDE_FROM_ALL
 )
 target_include_directories(frame_gen_tests PRIVATE "${KYTY_SOURCE_DIR}")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_executable(linux_memory_access_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinuxMemoryAccessTests.cpp")
+	target_link_libraries(linux_memory_access_tests common)
+	target_include_directories(linux_memory_access_tests PRIVATE "${KYTY_SOURCE_DIR}")
+endif()
+
 add_executable(dlss5_math_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/Dlss5MathTests.cpp"
 )
