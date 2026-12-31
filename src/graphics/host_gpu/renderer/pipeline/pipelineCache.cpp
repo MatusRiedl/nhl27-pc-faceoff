@@ -1,5 +1,6 @@
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
+#include "graphics/host_gpu/renderer/nhl27Wide.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
 
@@ -3896,6 +3897,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		EXIT_NOT_IMPLEMENTED((last_stage.pa_cl_vs_out_cntl & 0xffffu) != 0 || tess_active ||
 		                     Prospero::IsRectList(user_config.GetPrimType()));
 		last_stage.user_clip_planes = clip_control.user_clip_planes;
+	} else if (Nhl27Wide::IsMenuDraw(context)) [[unlikely]] {
+		// x' = x * scale, y' = y * scale: the conversion below computes (x * scale + offset) / half_extent - 1.
+		auto& clip = last_stage.clip_space;
+		for (uint32_t axis = 0; axis < 2; axis++) {
+			clip.scale[axis]       = Nhl27Wide::GetOutput().scale;
+			clip.offset[axis]      = 1.0f;
+			clip.half_extent[axis] = 1.0f;
+		}
+		clip.enabled = true;
 	}
 	uint32_t          push_data_cursor_stage =
 	    mesh_active ? ShaderRecompiler::IR::PushData::MeshDrawDwordCount : 0;

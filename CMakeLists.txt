@@ -735,7 +735,7 @@ add_executable(resource_tracking_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/common/emulatorConfig.cpp"
 	"${KYTY_SOURCE_DIR}/common/threads.cpp"
 )
-target_link_libraries(resource_tracking_tests fmt::fmt xbyak::xbyak)
+target_link_libraries(resource_tracking_tests fmt::fmt xbyak::xbyak Tracy::TracyClient)
 target_include_directories(resource_tracking_tests PRIVATE ${inc_headers})
 
 add_executable(audio_out2_port_tests EXCLUDE_FROM_ALL
@@ -782,7 +782,7 @@ target_link_libraries(controller_sdl_integration_tests common fmt::fmt SDL3::SDL
 target_include_directories(controller_sdl_integration_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
-target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static crosscrease_friends_panel)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
 
 add_executable(save_data_memory_tests EXCLUDE_FROM_ALL

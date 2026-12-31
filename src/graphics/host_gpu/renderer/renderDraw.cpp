@@ -33,6 +33,7 @@
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/nativeIndirect.h"
+#include "graphics/host_gpu/renderer/nhl27Wide.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
@@ -352,6 +353,7 @@ static void UpdateGraphicsDynamicState(const CommandBuffer& buffer, DynamicState
 	std::array<vk::Viewport, viewport_slots> viewports {};
 	std::array<vk::Rect2D, viewport_slots>   scissors {};
 	const uint32_t viewport_count = indexed_viewports ? viewport_slots : 1;
+	const bool     menu_draw      = Nhl27Wide::IsMenuDraw(ctx);
 	for (uint32_t i = 0; i < viewport_count; i++) {
 		const auto& guest    = vp.viewports[i];
 		auto&       viewport = viewports[i];
@@ -369,8 +371,20 @@ static void UpdateGraphicsDynamicState(const CommandBuffer& buffer, DynamicState
 		    guest.zoffset - (ctx.GetClipControl().dx_clip_space ? 0.0f : guest.zscale);
 		viewport.maxDepth = guest.zscale + guest.zoffset;
 
-		const auto final_scissor =
+		auto final_scissor =
 		    calc_final_scissor(vp, ctx.GetScanModeControl(), framebuffer_extent, i);
+		if (menu_draw) [[unlikely]] {
+			const auto& output = Nhl27Wide::GetOutput();
+			const auto  fit    = [&output](int value, uint32_t size) {
+				const float centre = static_cast<float>(size) * 0.5f;
+				return static_cast<int>(std::lround((static_cast<float>(value) - centre) * output.scale + centre));
+			};
+			// A side at the edge of the picture stays there.
+			if (final_scissor.left > 0) final_scissor.left = fit(final_scissor.left, output.width);
+			if (final_scissor.top > 0) final_scissor.top = fit(final_scissor.top, output.height);
+			if (final_scissor.right < static_cast<int>(output.width)) final_scissor.right = fit(final_scissor.right, output.width);
+			if (final_scissor.bottom < static_cast<int>(output.height)) final_scissor.bottom = fit(final_scissor.bottom, output.height);
+		}
 		auto& scissor  = scissors[i];
 		scissor.offset = {final_scissor.left, final_scissor.top};
 		scissor.extent = {static_cast<uint32_t>(final_scissor.right - final_scissor.left),
