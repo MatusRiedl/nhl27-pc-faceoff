@@ -36,8 +36,11 @@ struct Output {
 }
 
 // Menu draws go straight to the finished picture (8 bits per channel, output size), are blended over it and have no
-// depth test. The masks of the menus are stencil-only draws of the same size.
-[[nodiscard]] inline bool IsMenuDraw(const HW::Context& context) {
+// depth test. The masks of the menus are stencil-only draws of the same size. The game's second menu system (button
+// hints, music banner; premultiplied alpha) already keeps to the 16:9 part, and the marks on the ice belong to the
+// 3D picture: both have source blend factor 1 and stay as they are, like all but one shader with that factor.
+[[nodiscard]] inline bool IsMenuDraw(const HW::Context& context, uint64_t vertex_shader) {
+	constexpr uint64_t PremultipliedMenuImage = 0xc2cd7a8f3e3229ecu;
 	const auto& output = GetOutput();
 	if (output.scale == 1.0f) [[likely]] {
 		return false;
@@ -56,7 +59,8 @@ struct Output {
 	const auto& target = context.GetRenderTarget(0);
 	const auto& blend  = context.GetBlendControl(0);
 	return (mask & ~0xfu) == 0 && target.base.addr != 0 && target.info.format == Prospero::ChannelLayout::k8_8_8_8 &&
-	       blend.enable && blend.color_destblend == 5u;
+	       blend.enable && blend.color_destblend == 5u &&
+	       (blend.color_srcblend == 4u || (blend.color_srcblend == 1u && vertex_shader == PremultipliedMenuImage));
 }
 
 } // namespace Libs::Graphics::Nhl27Wide

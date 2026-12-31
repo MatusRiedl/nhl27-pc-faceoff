@@ -353,7 +353,7 @@ static void UpdateGraphicsDynamicState(const CommandBuffer& buffer, DynamicState
 	std::array<vk::Viewport, viewport_slots> viewports {};
 	std::array<vk::Rect2D, viewport_slots>   scissors {};
 	const uint32_t viewport_count = indexed_viewports ? viewport_slots : 1;
-	const bool     menu_draw      = Nhl27Wide::IsMenuDraw(ctx);
+	const bool     menu_draw      = vs_input_info.clip_space.enabled && !ctx.GetClipControl().clip_disable;
 	for (uint32_t i = 0; i < viewport_count; i++) {
 		const auto& guest    = vp.viewports[i];
 		auto&       viewport = viewports[i];

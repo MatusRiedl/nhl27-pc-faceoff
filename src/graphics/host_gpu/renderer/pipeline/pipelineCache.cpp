@@ -3897,7 +3897,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		EXIT_NOT_IMPLEMENTED((last_stage.pa_cl_vs_out_cntl & 0xffffu) != 0 || tess_active ||
 		                     Prospero::IsRectList(user_config.GetPrimType()));
 		last_stage.user_clip_planes = clip_control.user_clip_planes;
-	} else if (Nhl27Wide::IsMenuDraw(context)) [[unlikely]] {
+	} else if (Nhl27Wide::IsMenuDraw(context, vertex_params[tess_active ? 2u : 0u].hash)) [[unlikely]] {
 		// x' = x * scale, y' = y * scale: the conversion below computes (x * scale + offset) / half_extent - 1.
 		auto& clip = last_stage.clip_space;
 		for (uint32_t axis = 0; axis < 2; axis++) {
