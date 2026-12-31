@@ -8,9 +8,13 @@ Newest first. Download: [the release page](../../releases/latest).
   with v0.70.3. The slowest 1 % of frames went from 56 to 67 fps. The scenes between plays (45 to 60 fps) are about as fast
   as before.
 - 🖥️ **Ultrawide screens.** Settings, Aspect ratio, "Ultrawide": on 21:9 and 32:9 screens the game draws a wider view and you
-  see more of the ice. Nothing is stretched, and menus and scoreboard keep their 16:9 shape in the middle.
-- 🐧 **Linux and macOS packages (experimental).** They hold the emulator and a start script, without the Faceoff app. We
-  have not run the game on Linux or on a Mac yet. Please tell us what happens.
+  see more of the ice. Nothing is stretched, and the menus keep their 16:9 shape in the middle.
+- 🐧 **Linux and macOS packages (experimental).** They hold the emulator and a start script, without the Faceoff app
+  and without online play. On Linux, mayorgergich played more than two hours on their own build of v0.70.3; their fixes are in
+  this version, with **DLSS on Linux** (you add NVIDIA's file yourself, see the readme in the package). We have not played
+  these packages ourselves, and nobody has tried a Mac yet. Please tell us what happens.
+- ⚫ **The small black dots on faces in cut scenes are gone.** The game painted hair and beards sharp on top of faces that were
+  out of focus.
 - 🎬 **The rough first frame after a scene change is no longer shown.** `KYTY_NHL_CUT_HOLD=0` turns this off.
 - 💾 **Graphics cards with little video memory:** important game buffers stay on the card when it is full, and cards up to
   7 GB use smaller memory blocks.
