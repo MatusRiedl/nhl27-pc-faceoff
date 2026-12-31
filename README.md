@@ -181,7 +181,7 @@ wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors
 for AMD's shader compiler in v0.70.0). In v0.70.2: wololo-wololo (the Franchise crash fix), ENT3R-CZ (joined depth steps),
 Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). In v0.70.3: Bobic1983 (the sparks and crest fix, team names on the leader boards),
 CebbyS (the menu jersey), wololo-wololo (crash reports) and ENT3R-CZ (the Depth Merge measurements).
-In v0.71: wololo-wololo (seven crash and freeze fixes) and mayorgergich (Linux: DLSS, the memory checks and more).
+In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergich (Linux: DLSS, the memory checks and more).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
