@@ -2413,6 +2413,33 @@ static bool ReadGroupEnabled() {
 	}
 }
 
+// At a scene change the game copies tens of megabytes over memory that the card wrote before: a round trip to the card
+// for each 64 KiB, up to 900 in one frame, while the execution thread waits (50-70 ms). A store that goes on where the
+// last download ended takes four times as much as that one, up to 1 MiB. KYTY_WRITE_STREAMS=0: always 64 KiB.
+uint64_t BufferCache::WriteStreams::End(uint64_t begin, uint64_t end) {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_WRITE_STREAMS");
+		return value == nullptr || value[0] != '0';
+	}();
+	constexpr uint64_t MaxBytes = 1024 * 1024;
+	if (!on) {
+		return end;
+	}
+	for (auto& stream: m_streams) {
+		if (begin < stream.next && stream.next - begin <= stream.bytes) {
+			return std::max(end, stream.next); // the same store again: the writer had not finished
+		}
+		if (stream.next != 0 && begin >= stream.next && begin - stream.next < end - begin) {
+			stream.bytes = std::min(stream.bytes * 4, MaxBytes);
+			stream.next  = std::max(end, begin + stream.bytes);
+			return stream.next;
+		}
+	}
+	m_streams[m_oldest] = {end, end - begin};
+	m_oldest            = (m_oldest + 1) % m_streams.size();
+	return end;
+}
+
 static thread_local uint64_t g_fault_rip = 0;
 static thread_local BufferCache::WriteTag g_write_tag = BufferCache::WriteTag::None;
 
@@ -2747,7 +2774,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			    Common::Experiments::Enabled(Common::Experiments::WideWriteDownloads)) {
 				constexpr uint64_t Window = 16 * TRACKER_PAGE_SIZE;
 				const auto begin = std::max(vaddr & ~(Window - 1), buffer.CpuAddress());
-				const auto end   = std::min((vaddr + size + Window - 1) & ~(Window - 1),
+				const auto end   = std::min(m_write_streams.End(begin, (vaddr + size + Window - 1) & ~(Window - 1)),
 				                            buffer.CpuAddress() + buffer.Size());
 				if (begin <= vaddr && vaddr + size <= end) {
 					download_vaddr = begin;

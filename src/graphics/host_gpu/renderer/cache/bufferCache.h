@@ -442,6 +442,21 @@ private:
 	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
 	                                        std::shared_ptr<SplitRead>* split = nullptr);
 	[[nodiscard]] bool LazySharedWriteEligible(uint64_t vaddr, uint64_t size);
+	// Copies of the game over card-written memory (GPU thread): how much the next download takes.
+	struct WriteStreams {
+		// The end of the download for a store in the window [begin, end).
+		[[nodiscard]] uint64_t End(uint64_t begin, uint64_t end);
+
+	private:
+		struct Stream {
+			uint64_t next  = 0; // where the last download ended
+			uint64_t bytes = 0;
+		};
+		std::array<Stream, 32> m_streams {};
+		size_t                 m_oldest = 0;
+	};
+	WriteStreams m_write_streams;
+
 	// KYTY_READ_GROUP (GPU thread): pages that the game's threads read or write again and again after the card
 	// wrote them. PickGroupReads puts the ones of this buffer that hold card-written bytes in m_group_reads.
 	void NoteGuestRead(uint64_t page);

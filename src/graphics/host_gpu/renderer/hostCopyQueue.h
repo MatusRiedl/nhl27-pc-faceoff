@@ -29,8 +29,8 @@ namespace Libs::Graphics {
 // submission, through Flush() and WaitFor() on the submitting thread) and before the guest may
 // legally overwrite their sources (any guest-visible effect, through Drain()).
 //
-// A producer in Drain() does not only wait: it takes batches the copy thread has not started
-// (KYTY_COPY_HELP=0 switches that off). Copies are independent of each other, but a copy must come
+// With KYTY_COPY_HELP=1 (default off: no gain in 92,000 frames compared inside five games) a
+// producer in Drain() does not only wait: it takes batches the copy thread has not started. Copies are independent of each other, but a copy must come
 // after the calls queued before it (page protections), so the producer takes none while a call is
 // still to run. Batches then finish out of order: the counters follow the finished prefix.
 // Waiting in Drain() was 16 % of the execution thread in slow frames and 4.5 % in play (v0.72).
@@ -335,7 +335,7 @@ private:
 	uint64_t    m_queued       = 0;
 	const bool  m_help         = [] {
 		const char* value = std::getenv("KYTY_COPY_HELP");
-		return value == nullptr || value[0] != '0';
+		return value != nullptr && value[0] == '1';
 	}();
 	std::thread m_thread;
 };
