@@ -34,7 +34,7 @@ DLSS, XeSS and FSR 2 upscaling · DLSS 5 and frame generation (experimental) · 
    you can write to (not `Program Files`), with at least 2 GB free.
 2. **Start `Faceoff.exe`.** Windows SmartScreen warns because the exe is not signed: choose **More info**, then **Run anyway**.
 3. **Browse** to your NHL 27 folder, the one that holds `eboot.bin`.
-4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter.
+4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter. **Prepare shaders** on the Play page builds most of them first.
    This happens once, and again after a graphics driver update.
 
 Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKSTART.md).
@@ -73,6 +73,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🔄 **It updates itself.** Faceoff looks for a new release, installs it and restarts. Your saves stay.
 - ✅ **It checks before you play:** game files, memory, graphics card and shader cache. **Use recommended settings** helps
   cards with 8 GB or less.
+- 🧱 **Prepare shaders:** one button builds the shaders before you play, for a smoother first game.
 - ▶ **Start the game right away:** open Faceoff, and NHL 27 starts by itself (off by default).
 - 📁 **Game folder tools:** set up from a zip, 7z or rar of your own game folder, or shrink the game files to save disk space.
 - 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
@@ -83,8 +84,8 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.71:** a little more fps, a wider view on ultrawide screens, no more black dots on faces in cut scenes, fewer crashes
-> and long freezes, and experimental packages for Linux and macOS. All changes: [CHANGELOG.md](CHANGELOG.md).
+> 🆕 **New in v0.72:** a **Prepare shaders** button that builds the shaders before your first game, and no more start without a
+> picture. All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
 

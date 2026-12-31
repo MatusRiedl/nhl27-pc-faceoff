@@ -2,6 +2,21 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.72
+
+- 🧱 **New button: "Prepare shaders"** (Play page, in the shader cache card). It builds the game's shaders before you play, so
+  you do not have to play the game to build them. It takes about 1 minute on our PC (Ryzen 7 9800X3D, RTX 5080), and longer on
+  slower ones. In the first 10-minute game of a new player we counted 10 stops of more than 0.05 seconds with the button and 45
+  without it, and the longest stop went from 10 seconds to 0.3 (one game each). Arenas and modes that are not in our list can
+  still build some shaders while you play. On AMD and Intel cards the button prepares only a part, and we could not test it there.
+- 🖼️ **The start no longer hangs without a picture.** The emulator could set up its picture output twice at the start, and then
+  the game waited for ever. In our tests 5 of 27 starts stopped that way; with the fix, 0 of 34.
+- 🧷 **An old fault in the memory copies is fixed.** While the emulator copied memory for the graphics card, a change that the
+  game made in the same moment could get lost.
+- 💾 **Your shaders stay.** When you come from v0.71, nothing is built again.
+- The speed in play is the same as in v0.71, and so are the short stops at scene changes. We tried three more speed changes, and
+  took them out again because they brought nothing in real games.
+
 ## v0.71
 
 - 🏎️ **A little faster.** On our PC (Ryzen 7 9800X3D, RTX 5080) the same scripted CPU game runs at 102 to 103 fps in play,
