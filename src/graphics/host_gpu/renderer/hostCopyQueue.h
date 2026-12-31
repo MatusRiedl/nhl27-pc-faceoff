@@ -59,8 +59,8 @@ public:
 	}
 	// Producer: queues a call of function(argument) on the copy thread, in order with the copies.
 	void Call(void (*function)(void*), void* argument) {
-		m_pending_call                    = true;
 		m_pending.jobs[m_pending.count++] = {argument, nullptr, 0, function};
+		m_calls_end                       = m_queued + m_pending.count;
 		if (m_pending.count == BatchSize) {
 			(void)Flush();
 		}
@@ -70,10 +70,6 @@ public:
 	uint64_t Flush() {
 		if (m_pending.count != 0) {
 			m_queued += m_pending.count;
-			if (m_pending_call) {
-				m_calls_end    = m_queued;
-				m_pending_call = false;
-			}
 			m_batches.Push(std::move(m_pending));
 			m_pending.count = 0;
 		}
@@ -93,10 +89,14 @@ public:
 	// here (the copy thread, mostly idle by then, would have to wake for them), unless they include
 	// a call or one is still to run on the copy thread: the calls protect pages, and a page copied before
 	// its protection loses a write in between. They are independent of the earlier copies: each writes
-	// its own destination.
+	// its own destination. (The loop finds nothing new; without it the hot callers lose their PGO profile.)
 	void Drain() {
 		if (m_pending.count != 0) {
-			if (!m_pending_call && m_completed.Load() >= m_calls_end) {
+			bool calls = m_completed.Load() < m_calls_end;
+			for (size_t i = 0; i < m_pending.count; i++) {
+				calls = calls || m_pending.jobs[i].function != nullptr;
+			}
+			if (!calls) {
 				for (size_t i = 0; i < m_pending.count; i++) {
 					const auto& job = m_pending.jobs[i];
 					std::memcpy(job.destination, job.source, job.size);
@@ -179,9 +179,7 @@ private:
 	// Producer side.
 	alignas(64) Batch m_pending;
 	uint64_t    m_queued = 0;
-	// Producer: the number of queued copies up to the last call handed over, and a call not handed over yet.
-	uint64_t m_calls_end    = 0;
-	bool     m_pending_call = false;
+	uint64_t    m_calls_end = 0; // the number of queued jobs up to the last call
 	std::thread m_thread;
 };
 
