@@ -1,9 +1,12 @@
 // Tests for the list of game files that failed (common/failedFiles.h) for the empty indirect SH entry rule (pm4.h),
-// the damaged register tables (damagedTables.h) and the empty list entry of a crash (nullSlots.h).
+// the damaged register tables (damagedTables.h), the empty list entry of a crash (nullSlots.h), the next packet after a
+// hole in a command buffer (pm4Resync.h) and the files a game folder must have (gameFiles.h).
 
 #include "common/failedFiles.h"
 #include "graphics/guest_gpu/command_processor/damagedTables.h"
+#include "graphics/guest_gpu/command_processor/pm4Resync.h"
 #include "graphics/guest_gpu/pm4.h"
+#include "loader/gameFiles.h"
 #include "loader/nullSlots.h"
 
 #include <algorithm>
@@ -126,6 +129,41 @@ int main() {
 		      "a list that ends early");
 		std::fill(entries.begin(), entries.end(), 1);
 		Check(Loader::FindNullSlots(regs, 8, slots, 4, read) == 0, "a filled entry is not reported");
+	}
+
+	// The next packet after a hole.
+	{
+		namespace Pm4 = Libs::Graphics::Pm4;
+		const auto next = [](const std::vector<uint32_t>& words, uint32_t from) {
+			return Pm4::FindNextPacket([&](uint32_t i) { return words.at(i); }, from, static_cast<uint32_t>(words.size()),
+			                           [](uint32_t opcode) { return opcode == Pm4::IT_NOP || opcode == Pm4::IT_CLEAR_STATE; });
+		};
+		const uint32_t nop3  = KYTY_PM4(3, Pm4::IT_NOP, 0u);
+		const uint32_t clear = KYTY_PM4(2, Pm4::IT_CLEAR_STATE, 0u);
+		Check(next({0, 0, 0, clear, 1, clear, 2}, 0) == 3, "zeros, then packets up to the end");
+		Check(next({clear, 0, 0, 0}, 1) == 4, "zeros up to the end: the rest is lost");
+		Check(next({0, 0, 7, 9, nop3, 5, 6, clear, 1}, 0) == 4, "the rest of a packet without its header");
+		Check(next({0, clear, nop3, 5, 6, clear, 1, clear, 1, clear, 1}, 0) == 2,
+		      "a value that looks like a header is not taken when nothing follows it");
+		Check(next({0, nop3, 5, 6, nop3, 5}, 0) == 6, "a packet that goes past the end is none");
+		Check(next({0, KYTY_PM4(2, 0x77u, 0u), 1, clear, 1}, 0) == 3, "an unknown command is none");
+		Check(next({0, 0x80000000u, clear, 1}, 0) == 1, "filler words are packets of their own");
+		Check(next({0, clear, 1, clear, 1, clear, 1, clear, 1, 0, 0}, 0) == 1, "four packets are enough before another hole");
+	}
+
+	// The files the game cannot start without.
+	{
+		const auto missing = [](std::vector<std::string> absent) {
+			return Loader::MissingGameFiles([&](std::string_view path) {
+				return std::find(absent.begin(), absent.end(), path) == absent.end();
+			});
+		};
+		Check(missing({}).empty(), "a complete folder");
+		Check(missing({"sce_module/libc.prx"}) == std::vector<std::string_view> {"sce_module/libc.prx"}, "no libc.prx");
+		Check(missing({"Data/layout.toc"}).empty(), "the file in Patch is enough");
+		Check(missing({"Patch/layout.toc", "Patch/initfs_Ps5"}).empty(), "no Patch folder");
+		Check(missing({"Data/layout.toc", "Patch/layout.toc", "Data/initfs_Ps5", "Patch/initfs_Ps5"}).size() == 2,
+		      "the main files of Data");
 	}
 
 	std::printf(g_failed == 0 ? "failed_files_tests: all passed\n" : "failed_files_tests: %d failed\n", g_failed);
