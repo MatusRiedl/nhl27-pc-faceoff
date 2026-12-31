@@ -1017,20 +1017,20 @@ void ValidateTranslateOptions(const TranslateOptions& options) {
 // all hair before the blur (aa73ebe4). Do the same here: the first step keeps every hair pixel (empty
 // range) and the second one drops them all.
 static bool CorrectHairPaste(uint64_t hash, const Decoder::Instruction& inst, Decoder::Instruction& out) {
-	const bool early = hash == 0x162ba4691a6114abull && inst.pc == 0x100u &&
-	                   inst.opcode == Decoder::Opcode::S_AND_B64;
-	const bool late = hash == 0x52c250c031da2171ull && inst.pc == 0xd8u &&
-	                  inst.opcode == Decoder::Opcode::S_OR_B64;
+	const bool early = hash == 0x162ba4691a6114abull && inst.pc == 0xfcu &&
+	                   inst.opcode == Decoder::Opcode::V_CMP_GE_F32;
+	const bool late = hash == 0x52c250c031da2171ull && inst.pc == 0xccu &&
+	                  inst.opcode == Decoder::Opcode::V_CMP_GT_F32;
 	if (!early && !late) {
 		return false;
 	}
-	Decoder::Operand all;
-	all.kind       = Decoder::OperandKind::IntegerInlineConstant;
-	all.signed_val = early ? 0 : -1;
-	all.value      = static_cast<uint32_t>(all.signed_val);
-	out            = inst;
-	out.src0       = all;
-	out.src1       = all;
+	// Only the range limit changes (depth is 0..1). A constant result would let the optimizer drop the
+	// images, and the resource list would no longer match the shader.
+	Decoder::Operand limit;
+	limit.kind  = Decoder::OperandKind::FloatInlineConstant;
+	limit.value = std::bit_cast<uint32_t>(early ? -1.0f : 2.0f); // -1 >= depth: never; 2 > depth: always
+	out         = inst;
+	out.src0    = limit;
 	std::printf("NHL27HAIR: %s\n", early ? "all hair is painted before the blur" : "late hair step is off");
 	return true;
 }
