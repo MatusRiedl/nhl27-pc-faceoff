@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <fmt/format.h>
 #include <string>
+#if defined(__linux__)
+#include <execinfo.h>
+#endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <windows.h>
@@ -94,6 +97,17 @@ static std::string BuildHostStack() {
 		}
 		out += "\n";
 	}
+	return out;
+#elif defined(__linux__)
+	// Raw return addresses as 16-digit hex words; tools/_resolve-stack.py maps them through the
+	// run's maps log and the lld map (works on stripped builds).
+	void*      frames[48] {};
+	const int  count = ::backtrace(frames, 48);
+	std::string out  = "--- Host Stack ---\nstack:";
+	for (int i = 1; i < count; i++) {
+		out += fmt::format(" {:016x}", reinterpret_cast<uintptr_t>(frames[i]));
+	}
+	out += "\n";
 	return out;
 #else
 	return {};
