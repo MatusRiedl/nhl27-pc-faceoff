@@ -3597,7 +3597,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	uint64_t    cpu_epoch       = 0;
 	if (plain_read || texel_candidate) {
 		const auto hash = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
-		memo            = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
+		memo            = &MemoEntry((*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots], vaddr, size);
 		if (texel_candidate) {
 			// Only registrations of images at addresses sharing the filter bit change the answer (the
 			// version of every registration made the memo miss most texel binds).
@@ -3750,6 +3750,14 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	return {&buffer, buffer.Offset(vaddr)};
 }
 
+uint32_t BufferCache::MemoWaysUsed() noexcept {
+	static const uint32_t ways = [] {
+		const char* value = std::getenv("KYTY_OBTAIN_WAYS");
+		return value != nullptr && value[0] == '1' ? 1u : static_cast<uint32_t>(MemoWays);
+	}();
+	return ways;
+}
+
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uint64_t size,
                                                              bool is_written, bool is_texel_buffer,
                                                              BufferId id) {
@@ -3761,7 +3769,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// one slot in sixteen.
 	const auto slot =
 	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSize;
-	auto&      entry = m_obtain_cache[slot];
+	auto&      entry = MemoEntry(m_obtain_cache[slot], vaddr, size);
 	const auto cpu   = m_memory_tracker.CpuModificationGeneration();
 	if (entry.vaddr == vaddr && entry.size == size && entry.registration == m_registration_generation &&
 	    !IsBufferInvalid(entry.id) && m_slot_buffers[entry.id].IsInBounds(vaddr, size) &&

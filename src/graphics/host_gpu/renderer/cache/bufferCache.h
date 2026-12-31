@@ -596,9 +596,26 @@ private:
 	static constexpr size_t                                  StreamMemoSlots = 1024;
 	std::unique_ptr<std::array<StreamMemo, StreamMemoSlots>> m_stream_memo =
 	    std::make_unique<std::array<StreamMemo, StreamMemoSlots>>();
-	static constexpr size_t                                  ObtainMemoSlots = 4096;
-	std::unique_ptr<std::array<ObtainMemo, ObtainMemoSlots>> m_obtain_memo =
-	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
+	// Both lookup memories keep up to 4 ranges per slot (idea and measurements: duy64/KytyPS5-nhl, bcd17788 and
+	// d24516e7): with one, ranges that share a slot push each other out and each lookup does the full work.
+	// KYTY_OBTAIN_WAYS=1: one, as before.
+	static constexpr size_t MemoWays = 4;
+	static uint32_t         MemoWaysUsed() noexcept;
+	// The entry of the range in its slot, else the one to replace.
+	template <typename Entry>
+	[[nodiscard]] Entry& MemoEntry(std::array<Entry, MemoWays>& slot, uint64_t vaddr, uint64_t size) {
+		const auto ways = MemoWaysUsed();
+		for (uint32_t way = 0; way < ways; way++) {
+			if (slot[way].vaddr == vaddr && slot[way].size == size) {
+				return slot[way];
+			}
+		}
+		return slot[m_memo_turn++ & (ways - 1)];
+	}
+	uint32_t                                                                       m_memo_turn     = 0;
+	static constexpr size_t                                                        ObtainMemoSlots = 4096;
+	std::unique_ptr<std::array<std::array<ObtainMemo, MemoWays>, ObtainMemoSlots>> m_obtain_memo =
+	    std::make_unique<std::array<std::array<ObtainMemo, MemoWays>, ObtainMemoSlots>>();
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
 	uint64_t m_max_address_read_bytes = 256ull * 1024 * 1024;
@@ -617,7 +634,7 @@ private:
 		uint64_t   offset         = 0;
 	};
 	static constexpr size_t kObtainCacheSize = 2048;
-	std::array<ObtainCacheEntry, kObtainCacheSize> m_obtain_cache {};
+	std::array<std::array<ObtainCacheEntry, MemoWays>, kObtainCacheSize> m_obtain_cache {};
 	// CPU-dirty epoch of each tracking region as SynchronizeBuffersInRanges last visited it.
 	std::unordered_map<uint64_t, uint64_t>     m_synced_region_epochs;
 	std::vector<std::pair<uint64_t, uint64_t>> m_sync_regions;
