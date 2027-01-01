@@ -529,7 +529,8 @@ private:
 		}
 	}
 	// Writes the driver cache data to m_driver_cache_path; the cache must stay alive meanwhile.
-	void WriteDriverCache();
+	// at_end: the game is closing.
+	void WriteDriverCache(bool at_end = false);
 	void CheckpointDriverCache();
 	// new_programs < 0: not printed.
 	void LogFirstUse(const char* kind, std::chrono::steady_clock::time_point begin, uint64_t first_id,

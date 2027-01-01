@@ -160,10 +160,29 @@ int main() {
 		};
 		Check(missing({}).empty(), "a complete folder");
 		Check(missing({"sce_module/libc.prx"}) == std::vector<std::string_view> {"sce_module/libc.prx"}, "no libc.prx");
-		Check(missing({"Data/layout.toc"}).empty(), "the file in Patch is enough");
+		Check(missing({"Data/initfs_Ps5"}).empty(), "the file in Patch is enough");
+		Check(missing({"Data/layout.toc"}) == std::vector<std::string_view> {"Data/layout.toc"},
+		      "layout.toc only in Patch: the game crashes while it loads");
 		Check(missing({"Patch/layout.toc", "Patch/initfs_Ps5"}).empty(), "no Patch folder");
 		Check(missing({"Data/layout.toc", "Patch/layout.toc", "Data/initfs_Ps5", "Patch/initfs_Ps5"}).size() == 2,
 		      "the main files of Data");
+
+		// The same from the log of a game that ran without the check.
+		const std::string start = "return from main = 0\n--- Game files that failed (last 15 of 17, newest last) ---\n";
+		Check(Loader::MissingGameFilesInLog(start + "NHL27FILE stat 0x80020002 x1 /app0/Patch/layout.toc\n"
+		                                            "NHL27FILE apr 0x80020002 x1 /app0/Data/layout.toc\r\n"
+		                                            "NHL27FILE stat 0x80020002 x1 /app0/Patch/initfs_Ps5\n"
+		                                            "NHL27FILE apr 0x80020002 x1 /app0/Data/initfs_Ps5")
+		              .size() == 2,
+		      "a log of an incomplete folder");
+		Check(Loader::MissingGameFilesInLog(start + "NHL27FILE stat 0x80020002 x1 /app0/Patch/layout.toc\n"
+		                                            "NHL27FILE stat 0x80020002 x1 /app0/Patch/initfs_Ps5\n"
+		                                            "NHL27FILE open 0x80020002 x2 /app0/Data/layout.toc.old\n")
+		          .empty(),
+		      "a complete folder without Patch");
+		Check(Loader::MissingGameFilesInLog("opened /app0/Data/layout.toc\nNHL27FILE open 0x8002000d x1 /app0/Data/layout.toc\n")
+		          .empty(),
+		      "only lines of files that are not there count");
 	}
 
 	std::printf(g_failed == 0 ? "failed_files_tests: all passed\n" : "failed_files_tests: %d failed\n", g_failed);

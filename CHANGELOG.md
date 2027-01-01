@@ -5,6 +5,22 @@ Newest first. Download: [the release page](../../releases/latest).
 ## Unreleased
 
 - Windows NHL 27 sessions can show the cover, CrossCrease badge and elapsed time on Discord. Set "KYTY_NHL27_DISCORD=0" to opt out.
+- 📂 **No crash reports any more when the game's files are missing.** The check of v0.72.1 did not run when
+  `sce_sys/param.json` was missing too, as in most unfinished copies, and it took a folder with `layout.toc` only in
+  `Patch` for complete. Now both end with the message that names the missing files. A damaged `param.json` gets a clear
+  message too. And if a game still runs into missing main files, no report is sent: a Windows notification says what is
+  missing. 22 of the last 88 crash reports came from such folders.
+- 🔵 **Intel Arc cards: a crash at every full minute of play should be gone.** Every 60 seconds the emulator saves the
+  driver's shader cache, and Intel's driver crashed while it handed that over (nine reports from an A580 and a B580). On
+  Intel cards it is now saved only when you close the game. We could not test it on an Intel card.
+  `KYTY_PIPELINE_CACHE_SAVE=1` brings the old way back.
+- 🧩 **"unknown shader register" with register 0** no longer ends the game: that command lost its number, and it is left
+  out (one report, at a change of scene). A short picture error is possible there.
+- 🔎 **Crash reports say more.** Some crashes came without any place (`0xc0000409`, ten of the last 88 reports). The report
+  now takes it from the emulator or from the Windows event log.
+- 🧠 **A hint when the game reads damaged data.** The game checks its data while it loads and stops when it is broken. One PC
+  sent 24 such reports, with another broken file almost every time. The notification now says what to do: copy the game again, and if that
+  does not help, test the memory and update the BIOS, above all with a 13th or 14th gen Intel processor.
 
 ## v0.72.1
 

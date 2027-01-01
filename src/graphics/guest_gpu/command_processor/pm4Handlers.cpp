@@ -2681,6 +2681,18 @@ KYTY_CP_OP_PARSER(CpOpSetShaderReg) {
 			}
 			return num_values + 1u;
 		}
+		// The command lost its register number, like the entries of a damaged table (NHL27SHDAMAGE). Its length is good,
+		// so the next command is known. No command the game really sends starts at register 0 (report 420).
+		if (cmd_offset == 0 && num_values != 0 && num_values + 1u <= dw) {
+			static std::atomic<uint32_t> count {0};
+			if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
+				std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) value=%08x "
+				            "left=%u\n",
+				            cmd_id, n, buffer[1], dw);
+				std::fflush(stdout);
+			}
+			return num_values + 1u;
+		}
 		EXIT("unknown shader register\n\t%05" PRIx32 ":\n\tcmd_id = %08" PRIx32
 		     "\n\tcmd_offset = %08" PRIx32 "\n",
 		     num_dw - dw, cmd_id, cmd_offset);
