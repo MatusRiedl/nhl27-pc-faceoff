@@ -61,6 +61,12 @@ version. Friends see where you are: Online Versus, World of CHEL, or an online m
   panel signs you in. Only your Discord user id and name are read.
 - **Your ID** (the person icon at the top of the panel) makes sign-in codes for your other PCs, connects Discord and adds
   a password. Until you do one of these or sign in on a second PC, your ID lives only on this PC.
+- **Invite friends to your World of CHEL party.** In World of CHEL, a badge under the top menu says **F3 Invite friends to your
+  party**, and each friend who can come has an **Invite** button. After Accept, your friend opens World of CHEL and is in your
+  party, also in your Drop-In room.
+- **Looking for a match** tells the other NHL 27 players that you want to play Online Versus now. **Play** answers a post.
+- **Your ID** also has **Do not disturb**: nobody can invite you, you get a red dot, and players who try are told why. You can
+  also take invites or messages from friends only.
 - **NHL 27 players** at the top of the list shows how many players are online and opens the list of every NHL 27 player
   on the network, with **Add** on each.
 - Names, passwords and codes go straight to the network's ID service over HTTPS, never through the game server. Your PC
@@ -70,6 +76,9 @@ version. Friends see where you are: Online Versus, World of CHEL, or an online m
 
 The panel needs an online server with the friends service. On other servers it says that the server has no friends
 list. Requests are signed with your ID file's secret, which never leaves your PC.
+
+For the developer of the Faceoff window: [crosscreasenet-launcher.md](crosscreasenet-launcher.md) says how the launcher joins
+the same friends network.
 
 ## Your ID file
 
