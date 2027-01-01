@@ -51,7 +51,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 <td align="center"><b>Controls:</b> keyboard, mouse buttons and controller</td>
 </tr>
 <tr>
-<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, Music Manager and NHL 27 Manager by mayorgergich"></td>
+<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983 and NHL 27 Manager by mayorgergich"></td>
 <td><img src="docs/shot_rink.png" alt="A sample live game on the moving rink, with the score and the stats"></td>
 </tr>
 <tr>
@@ -79,7 +79,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
 
 **Mods and online**
-- 🧩 **Mods tab:** Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, and Music Manager and NHL 27 Manager by mayorgergich. Faceoff gets them from their creators' own GitHub
+- 🧩 **Mods tab:** Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, and NHL 27 Manager by mayorgergich. Faceoff gets them from their creators' own GitHub
   pages. Puck Peak does not check them.
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
@@ -187,7 +187,7 @@ In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergic
 In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
 In v0.73.0: BustaCarl - CrossCrease (the friends panel, World of CHEL line-up, Discord and crash fixes), mayorgergich (several patch
 files, online play on Linux and macOS, Music Manager and NHL 27 Manager) and Bobic1983 (the hair fix).
-In v0.73.1: BustaCarl - CrossCrease (the keyboard, roster descriptions, chat times) and Bobic1983 (the Franchise stats).
+In v0.73.1: BustaCarl - CrossCrease (the keyboard, roster descriptions, chat times), Bobic1983 (the Franchise stats) and mayorgergich (NHL 27 Manager).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>

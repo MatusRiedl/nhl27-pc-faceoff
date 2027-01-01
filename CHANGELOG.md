@@ -4,7 +4,7 @@ Newest first. Download: [the release page](../../releases/latest).
 
 ## v0.73.1
 
-With work by BustaCarl - CrossCrease and Bobic1983.
+With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
 
 - 📊 **Franchise Mode: two wrong stats are right now.** The player card before a game counted preseason and playoffs too; it now
   shows one part of the season, as in the menu. In the goalie list, a goalie who played for two teams in one season now has the right save percentage and
@@ -17,6 +17,11 @@ With work by BustaCarl - CrossCrease and Bobic1983.
   confirmation screen shows a short preview. It needs the matching update of the online server. By BustaCarl - CrossCrease.
 - 🕒 **Friends panel (F3): every chat message shows when it was sent,** in your time zone. In the match and party chat the time
   shows after the next update of the online server. By BustaCarl - CrossCrease.
+- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged
+  part is left out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is
+  damaged on some PCs is still open. By BustaCarl - CrossCrease.
+- 🧩 **Mods tab: Music Manager is now part of NHL 27 Manager,** by mayorgergich, so its own card is gone. NHL 27 Manager takes over
+  your settings the first time you open its Music mode.
 
 ## v0.73.0
 
