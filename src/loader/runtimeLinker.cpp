@@ -596,6 +596,62 @@ void NhlPatchBoardTeamNames(uint64_t eboot_base) {
 	}
 }
 
+// World of CHEL, line-up before a match (NHL 27 PPSA34063 v01.003.001): computer players stood in a T-pose.
+// A club-style team (every Drop-In team is one) is filled with the stock club players, and the game builds
+// their line-up data with the default intro animation. That default is 82 (skater) or 130 (goalie) only when
+// the mode is "UltimateTeam" (eboot+0x539fa80: sete [rbx+0x40]); in every other mode it is 0, and the step
+// that gives computer players a random intro animation is skipped in the online club flow, so they kept 0.
+// This sets the flag always (mov byte [rbx+0x40], 1), so the defaults apply in every mode. Players with an
+// animation of their own keep it. The bytes are checked first; on a mismatch nothing changes. It runs before
+// any game code. KYTY_NHL_CHEL_INTRO_PATCH=0 turns it off.
+void NhlPatchChelIntroAnimations(uint64_t eboot_base) {
+	if (eboot_base == 0) {
+		return;
+	}
+	if (const char* env = std::getenv("KYTY_NHL_CHEL_INTRO_PATCH"); env != nullptr && std::atoi(env) == 0) {
+		::printf("NHL27CHEL: intro animation default not patched (KYTY_NHL_CHEL_INTRO_PATCH=0)\n");
+		return;
+	}
+	constexpr uint64_t Offset = 0x539fa9f;
+	// The call to the string compare and its test come first, so another game version does not match.
+	static constexpr uint8_t Before[7]   = {0xe8, 0x03, 0x0b, 0x60, 0xfc, 0x85, 0xc0};
+	static constexpr uint8_t Expected[4] = {0x0f, 0x94, 0x43, 0x40};
+	static constexpr uint8_t Patched[4]  = {0xc6, 0x43, 0x40, 0x01};
+	const uint64_t           address     = eboot_base + Offset;
+	const auto               offset_print = static_cast<unsigned long long>(Offset);
+	if (!Common::VirtualMemory::IsReadable(address - sizeof(Before), sizeof(Before) + sizeof(Expected))) {
+		::printf("NHL27CHEL: intro animation default not patched: eboot+0x%llx is not readable\n", offset_print);
+		return;
+	}
+	const auto* current = reinterpret_cast<const uint8_t*>(address);
+	if (std::memcmp(current, Patched, sizeof(Patched)) == 0) {
+		return;
+	}
+	if (std::memcmp(current - sizeof(Before), Before, sizeof(Before)) != 0 ||
+	    std::memcmp(current, Expected, sizeof(Expected)) != 0) {
+		::printf("NHL27CHEL: intro animation default not patched: the bytes at eboot+0x%llx differ (other game "
+		         "version?)\n",
+		         offset_print);
+		return;
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+	DWORD old_protect = 0;
+	if (VirtualProtect(ptr, sizeof(Patched), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+		::printf("NHL27CHEL: intro animation default not patched: VirtualProtect failed (0x%08lx)\n",
+		         static_cast<unsigned long>(GetLastError()));
+		return;
+	}
+	std::memcpy(ptr, Patched, sizeof(Patched));
+	DWORD unused = 0;
+	(void)VirtualProtect(ptr, sizeof(Patched), old_protect, &unused);
+	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Patched));
+	::printf("NHL27CHEL: intro animation default patched at eboot+0x%llx\n", offset_print);
+#else
+	::printf("NHL27CHEL: intro animation default not patched: not supported on this platform\n");
+#endif
+}
+
 void StartNhlResolutionScale(uint64_t eboot_base) {
 	const char* env = std::getenv("KYTY_NHL_RES_SCALE");
 	if (env == nullptr || eboot_base == 0) {
@@ -2620,6 +2676,7 @@ void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patch
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	NhlPatchChelIntroAnimations(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchOutputSize(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
