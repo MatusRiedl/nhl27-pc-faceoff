@@ -18,7 +18,31 @@ The launcher code is not in this repository, so this pull request cannot change 
 
 ## Step 1: join and sign in (needed)
 
-Put `crosscreasenet.py` into the launcher and add a CrossCreaseNet card to the Multiplayer tab.
+### Ask for the online name where nobody can miss it
+
+Many new players do not know that they need an online name. They press **Play**, the game starts offline, and they think the
+servers are down. So do not leave this on the Multiplayer tab only:
+
+1. **On the Play tab**, the first tab a player sees: as long as there is no NHL 27 online ID, show a large box at the top,
+   above the game folder, with the name field in it. For example: **"Choose your online name to play online"**, a name field,
+   the button **Go online**, and smaller **I have an ID file** and **Sign in to CrossCreaseNet**.
+2. **When the player presses Play without an online ID**, ask once more before the game starts: **Choose a name** (the main
+   button) or **Play offline**. Also with "Start the game right away" switched on. Offline play must always stay possible;
+   a "Do not ask again" is fine, but the box on the Play tab stays.
+3. **Always show the state next to the Play button**: "Online as *name*" or, in a warning color, "Offline: no online name".
+   A click on it opens the name field.
+
+One name field is enough for both IDs: make the NHL 27 online ID as today, then call `join(name)` with the same name if `load()`
+is `None`. If only `join` fails, because that CrossCrease name is taken or does not start with a letter, keep the online ID, let the player go
+online, and ask for another CrossCrease name.
+
+**Check the two IDs separately.** Only the NHL 27 online ID (`crosscrease-identity.json`) lets the game go online. A player who
+is signed in to CrossCreaseNet, for example from another game or with a code, can still have no online ID here. Keep showing the
+box then, and suggest `account.name`.
+
+### The CrossCreaseNet card
+
+Put `crosscreasenet.py` into the launcher and add a CrossCreaseNet card to the Multiplayer tab, at the top.
 
 | State | Show | Call |
 |---|---|---|
@@ -106,7 +130,7 @@ Step 1 is enough for a first release. Step 2 can follow.
    a log. **Make a report** must never take `crosscrease-id.json` along.
 4. **Names and messages are text from other players.** Show them with `textContent`, never with `innerHTML`.
 5. **Call it on a worker thread.** A request can take 15 seconds.
-6. **It is optional.** Without a CrossCrease ID, or with the service down, the game starts and plays online as before.
+6. **The CrossCrease ID is optional, the online ID is not.** Without a CrossCrease ID, or with the service down, the game starts and plays online as before.
 7. Call it **CrossCreaseNet** and the ID **CrossCrease ID**, as the F3 panel does.
 
 ## Check it
@@ -116,6 +140,8 @@ Step 1 is enough for a first release. Step 2 can follow.
 3. Make a code in Faceoff and sign in with it on a second PC.
 4. Turn on **Do not disturb** in Faceoff: a friend sees a red dot, and **VS** is refused with the reason.
 5. Pull the network cable: Faceoff still opens, and the player is still signed in afterwards.
+6. A fresh Faceoff folder without an online ID: the Play tab asks for the name without a click, **Play** asks again, and **Play
+   offline** still works. Do it once with and once without a CrossCrease ID on the PC.
 
 For tests without the real service, `CROSSCREASE_ID_FILE` names another ID file, and `CROSSCREASE_ID_URL` another service on the
 same PC (`http://127.0.0.1:8718/v1`). The service is open source: [CrossCrease/crosscrease-id](https://github.com/CrossCrease/crosscrease-id),
