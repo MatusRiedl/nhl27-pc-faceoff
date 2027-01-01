@@ -14,9 +14,9 @@ With work by BustaCarl - CrossCrease and Bobic1983.
   Other fields keep their own limits. By BustaCarl - CrossCrease.
 - 📝 **Roster Sharing (online): descriptions of up to 1,024 characters.** Dashes, quotes and other punctuation no longer clear the
   text. **Full description** beside More Options, or F4, shows the whole text; Left and Right change the file. The game's own
-  confirmation screen shows a short preview. It needs the matching update of the CrossCrease server. By BustaCarl - CrossCrease.
+  confirmation screen shows a short preview. It needs the matching update of the online server. By BustaCarl - CrossCrease.
 - 🕒 **Friends panel (F3): every chat message shows when it was sent,** in your time zone. In the match and party chat the time
-  shows after the next update of the CrossCrease server. By BustaCarl - CrossCrease.
+  shows after the next update of the online server. By BustaCarl - CrossCrease.
 
 ## v0.73.0
 
