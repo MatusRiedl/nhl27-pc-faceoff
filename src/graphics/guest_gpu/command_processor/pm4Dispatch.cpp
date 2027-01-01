@@ -148,6 +148,8 @@ constexpr auto MakeShaderDispatchTable() {
 	g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_ADDR_LO_HS] = HwShSetRegisters;
 	g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_ADDR_HI_HS] = HwShSetRegisters;
 
+	g_hw_sh_func[0] = HwShSkipMissingRegister;
+
 	return g_hw_sh_func;
 }
 
