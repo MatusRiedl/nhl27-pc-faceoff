@@ -21,3 +21,12 @@ After selecting the local discord build in its own faceoff.json and restarting,
 Play launched the verified custom executable. Its log confirmed PPSA34063
 and Discord accepted both images. Stock RC18 and the separate CrossCrease
 adapter were not tested for this change.
+
+## 2027-01-01 — Missing card during RC21 testing
+
+The running emulator matched the full SHA-256 from the installed RC21
+v0.72.1 build manifest and lacked the NHL 27 application ID. Discord Desktop
+had a live IPC endpoint. A temporary publisher scoped to this process and
+its start time received SET_ACTIVITY acknowledgement with both artwork
+fields. This does not persist across launches. Check the actual emulator
+hash first, since the Faceoff launcher version does not identify its build.
