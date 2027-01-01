@@ -31,13 +31,31 @@ Online play uses the same build, settings, saves and shader cache as offline pla
 ## CrossCrease Roster Sharing
 
 On NHL 27 update 01.003.001, go to **More → Roster Sharing → Share Your Files**.
-The description keyboard allows 511 places. The game checks the confirmation text
+The description keyboard allows 1,024 characters. The game checks the confirmation text
 against a shorter limit and a narrow set of punctuation. Faceoff shows a plain preview
 there. Reopen the keyboard to review the full draft before uploading.
 
 Publishing or saving an edit sends the full description to the updated CrossCrease server.
 The server's word filter still applies. Some symbols, including emoji, can end the game's
 text conversion early. A question mark takes their place so the following words survive.
+
+Press **F4** to open or close long descriptions on the latest roster page. Use
+**Left** and **Right** to change files. The reader starts with the first long description
+on the page. After editing, refresh the list to see the new sidebar preview.
+
+### Development log, 2027-01-01
+
+The standard keyboard now uses a native-size system font with FreeType light hinting,
+the friends panel palette and an editor that scrolls to the caret. Ctrl+V enters text
+through the external input queue. On a muted local 01.003.001 client, checked the
+keyboard in roster search and editing, including a zoomed capture at 1280 × 720.
+
+Only the roster editor has a larger host limit. Guest writes still stop at 511.
+A raw 1,024-character list description moved the file options off screen.
+The server now sends a compact description and a separate XTXT field. The reader
+and editor share that page until the next list request or disconnect.
+Checked a 1,024-character upload, a fresh launch, editing the last character,
+and F4 navigation between two files. No live server test.
 
 ### Development log, 2026-12-31
 

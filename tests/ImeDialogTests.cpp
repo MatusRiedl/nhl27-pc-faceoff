@@ -322,16 +322,43 @@ void TestRosterDescription() {
   draft.Send(9, RosterRequest(2, ""), send);
   CHECK(draft.Editing());
 
+  // A list can be split across socket reads. The game gets a compact DESC,
+  // while F4 and the editor get the full Unicode text from XTXT.
+  std::string reply(16, '\0');
+  reply[6] = 8;
+  reply[7] = char(0x85);
+  reply[9] = 2;
+  const std::string rows = "short\tFirst\tMontréal – full\nother\tNext\tSecond";
+  reply += "\xe3\x4e\x34\x01";
+  reply += char(rows.size() + 1);
+  reply += rows;
+  reply += '\0';
+  reply[3] = char(reply.size() - 16);
+  draft.Receive(10, reply);
+  CHECK(!draft.Navigate(0, true));
+  for (char byte : reply) draft.Receive(9, {&byte, 1});
+  CHECK(draft.Open(u"short") == u"Montréal – full");
+  CHECK(draft.Navigate(0, true) && draft.Visible());
+  Libs::RosterDescription::Draft::Entry entry;
+  size_t index, count;
+  CHECK(draft.Navigate(-1, false));
+  CHECK(draft.Current(entry, index, count) && index == 1 && count == 2 && entry.text == u"Second");
+  draft.Send(9, RosterRequest(2, ""), send);
+  CHECK(!draft.Visible() && draft.Open(u"short") == u"short");
+
   std::array<char16_t, 512> text{};
   auto param = MakeParam(text.data());
   param.max_text_length = 511;
   std::u16string full = u"2026–27 — Montréal’s 50% & (+) / #1";
-  full.resize(508, u'x');
+  full.resize(1021, u'x');
   full += u"END";
   CHECK(Ime::ImeDialogInit(&param, nullptr) == 0);
   Ime::HostSnapshot snapshot;
   CHECK(Ime::GetHostSnapshot(&snapshot));
+  CHECK(snapshot.max_text_length == 1024);
   CHECK(Ime::HostInsertText(snapshot.generation, full));
+  Ime::HostInsertText(snapshot.generation, u"extra");
+  CHECK(Ime::GetHostSnapshot(&snapshot) && snapshot.text == full);
   CHECK(Ime::HostAccept(snapshot.generation));
   Ime::Result result{};
   CHECK(Ime::ImeDialogGetResult(&result) == 0);

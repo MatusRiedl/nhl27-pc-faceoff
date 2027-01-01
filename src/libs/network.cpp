@@ -2777,6 +2777,9 @@ int64_t KYTY_SYSV_ABI Recvfrom(int s, void* buf, uint64_t len, int flags, void* 
 	if (result < 0) {
 		return SetHostSocketError();
 	}
+	if (result > 0 && !(host_flags & MSG_PEEK)) {
+		RosterDescription::draft.Receive(s, {static_cast<const char*>(buf), static_cast<size_t>(result)});
+	}
 	if (addr != nullptr && ConvertHostSockaddr(&host_addr, host_addrlen, addr, addrlen) != 0) {
 		return -1;
 	}

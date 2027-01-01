@@ -11,11 +11,62 @@
 
 namespace Libs::RosterDescription {
 
+inline constexpr uint32_t MaxLength = 1024;
+
 // NHL 27's keyboard takes 511 UTF-16 units. Its confirmation screen rejects
 // even an en dash, or more than 250 characters, and then discards the whole draft.
 // Give that screen a plain preview. The editor and ContentShare use the full text.
 class Draft {
 public:
+	struct Entry {
+		std::string preview, name;
+		std::u16string text;
+	};
+
+	// Only watch the current getFiles reply. TCP may split its header or body
+	// at any byte. Match the request number and keep guest bytes unchanged.
+	void Receive(int socket, std::string_view bytes) {
+		if (socket < 0 || socket != m_waiting) return;
+		std::scoped_lock lock(m_mutex);
+		if (socket != m_waiting) return;
+		constexpr size_t limit = 512 * 1024;
+		m_reply.append(bytes.substr(0, limit));
+		while (m_reply.size() >= 16) {
+			const auto* b = reinterpret_cast<const uint8_t*>(m_reply.data());
+			if (b[0] || b[1] >= 8) break;
+			const size_t size = 16u + (b[4] * 256u + b[5]) + (b[1] << 16) + b[2] * 256u + b[3];
+			if (size > limit) break;
+			if (size > m_reply.size()) return;
+			if (b[6] == 8 && b[7] == 0x85 && !b[8] && b[9] == 2 && m_reply.compare(10, 3, m_message) == 0) {
+				ReadPage(std::string_view(m_reply).substr(0, size));
+				break;
+			}
+			m_reply.erase(0, size);
+		}
+		if (m_reply.size() < 16) return;
+		m_waiting = -1;
+		m_reply.clear();
+	}
+
+	bool Visible() const { return m_visible; }
+
+	bool Navigate(int step, bool toggle) {
+		std::scoped_lock lock(m_mutex);
+		if (m_page.empty()) return false;
+		if (toggle) m_visible = !m_visible;
+		if (m_visible) m_index = (m_index + m_page.size() + step) % m_page.size();
+		return true;
+	}
+
+	bool Current(Entry& entry, size_t& index, size_t& count) {
+		std::scoped_lock lock(m_mutex);
+		if (!m_visible || m_page.empty()) return false;
+		index = m_index;
+		count = m_page.size();
+		entry = m_page[index];
+		return true;
+	}
+
 	void Enable(bool enabled) { m_enabled = enabled; }
 
 	bool Editing() const { return m_enabled && m_socket >= 0; }
@@ -26,6 +77,16 @@ public:
 		// After 2181/7 the game keeps the preview in its list until the next
 		// getFiles. Opening Edit again must not overwrite the saved ending.
 		if (auto it = m_edited.find(initial); it != m_edited.end()) return it->second;
+		m_open.clear();
+		if (!m_page.empty()) {
+			const auto key = Common::Utf16ToUtf8(initial);
+			for (const auto& entry : m_page) {
+				if (entry.preview == key) {
+					m_open = key;
+					return entry.text;
+				}
+			}
+		}
 		return initial;
 	}
 
@@ -79,8 +140,12 @@ public:
 	}
 
 	void Close(int socket) {
-		if (m_socket != socket) return;
+		if (m_socket != socket && m_page_socket != socket) return;
 		std::scoped_lock lock(m_mutex);
+		m_waiting = m_page_socket = -1;
+		m_visible = false;
+		m_page.clear();
+		m_reply.clear();
 		m_socket = -1;
 		m_text.clear();
 		m_preview.clear();
@@ -108,6 +173,13 @@ public:
 			// Share Your Files asks for one creator (FOID, list of one struct).
 			const bool creator = frame.substr(pos).find("\x9a\xfa\x64\x04\x03\x01") != std::string_view::npos;
 			std::scoped_lock lock(m_mutex);
+			m_visible = false;
+			m_page.clear();
+			m_open.clear();
+			m_index = 0;
+			m_reply.clear();
+			m_message = frame.substr(10, 3);
+			m_waiting = m_page_socket = socket;
 			m_socket = creator ? socket : -1;
 			m_edited.clear();
 			m_text.clear();
@@ -125,6 +197,9 @@ public:
 		m_pending[2] = static_cast<char>(size >> 8);
 		m_pending[3] = static_cast<char>(size);
 		if (b[9] == 7) {
+			for (auto& entry : m_page) {
+				if (entry.preview == m_open) entry.text = m_text;
+			}
 			if (m_edited.size() >= 100) m_edited.erase(m_edited.begin());
 			m_edited[m_preview] = m_text;
 		}
@@ -132,6 +207,46 @@ public:
 	}
 
 private:
+	// XTXT is the last Heat2 string in the reply. The server strips tabs
+	// and newlines from user fields before joining columns and rows.
+	void ReadPage(std::string_view frame) {
+		auto pos = frame.find("\xe3\x4e\x34\x01");
+		if (pos == frame.npos || frame.back() != '\0') return;
+		pos += 4;
+		size_t length = 0;
+		for (unsigned shift : {0u, 6u, 13u}) {
+			if (pos == frame.size()) return;
+			const uint8_t byte = frame[pos++];
+			length |= size_t(byte & (shift ? 127 : 63)) << shift;
+			if (!(byte & 128)) break;
+		}
+		if (!length || length != frame.size() - pos) return;
+		auto rows = frame.substr(pos, length - 1);
+		std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
+		while (!rows.empty() && m_page.size() < 100) {
+			const auto row = rows.substr(0, rows.find('\n'));
+			const auto a = row.find('\t'), b = row.rfind('\t');
+			if (!a || a == b || row.size() > 4096) return;
+			const auto raw = row.substr(b + 1);
+			std::u16string text;
+			try {
+				text = convert.from_bytes(raw.data(), raw.data() + raw.size());
+			} catch (const std::range_error&) {
+				return;
+			}
+			if (text.size() > MaxLength || convert.converted() != raw.size()) return;
+			m_page.push_back({std::string(row.substr(0, a)), std::string(row.substr(a + 1, b - a - 1)), std::move(text)});
+			if (row.size() == rows.size()) break;
+			rows.remove_prefix(row.size() + 1);
+		}
+	}
+
+	std::atomic<int> m_waiting {-1}, m_page_socket {-1};
+	std::atomic<bool> m_visible {false};
+	std::string m_reply, m_message, m_open;
+	std::vector<Entry> m_page;
+	size_t m_index = 0;
+
 	static std::string Field(const std::string& value) {
 		std::string result("\x92\x5c\xe3\x01"); // DESC, string
 		const size_t length = value.size() + 1;
