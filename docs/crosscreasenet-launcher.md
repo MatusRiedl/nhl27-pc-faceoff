@@ -118,6 +118,7 @@ Actions all go through `account.call(...)`:
 | Answer a request | `call("respond", peer=id, accept=True)` |
 | Remove, block, unblock | `call("remove", peer=id)`, `call("block", peer=id)`, `call("unblock", peer=id)` |
 | Open a chat | `state(peer=id, after=cursor)` every 2 seconds; start with `after=0`, then the `cursor` of the last answer |
+| Show when a message was sent | `time` of each message (Unix seconds), in the local time zone: today only the time, then "Yesterday 21:40", then "28 Dec 21:40", as in the F3 panel |
 | Send (240 characters) | `call("send", peer=id, text=text, nonce=secrets.token_hex(16))`; the same `nonce` when you try again |
 | Look for a match | `call("look", game="nhl27", modes=[], version="01.003.001")`; `modes`: `casual`, `competitive`, empty for any. `call("look_stop")` |
 | Play with someone who is looking | `call("answer", peer=id, mode="casual")` |
