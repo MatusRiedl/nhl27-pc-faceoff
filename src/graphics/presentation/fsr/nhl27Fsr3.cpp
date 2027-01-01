@@ -6,6 +6,7 @@
 #include "graphics/presentation/fsr/frameGen.h"
 #include "graphics/presentation/fsr/xessBridge.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/frameDump.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
@@ -28,6 +29,30 @@
 #include <vulkan/vulkan_format_traits.hpp>
 
 namespace Libs::Graphics {
+
+namespace {
+std::atomic<bool> g_scene_cut {false};
+}
+
+// KYTY_NHL_CUT_HOLD (default 1, 0 = off): the first frame of a new scene has no earlier frames to smooth it, so it is
+// rough: jagged edges and noise. It is drawn, but the screen keeps the last picture for this one
+// frame (about 10 ms). Not with frame generation, which must see every frame.
+bool Nhl27TakeSceneCut() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_NHL_CUT_HOLD");
+		return value == nullptr || value[0] != '0';
+	}();
+	static bool last = false; // never two frames in a row
+	last             = g_scene_cut.exchange(false, std::memory_order_relaxed) && on && !last;
+	if (!last) {
+		return false;
+	}
+	static uint32_t held = 0;
+	if (++held <= 40 || held % 100 == 0) {
+		std::printf("NHL27CUT: first frame of a new scene not shown (%u)\n", held);
+	}
+	return true;
+}
 namespace {
 constexpr std::array<uint64_t, 4> kPass {
 	0x4618098710b83f8fULL, 0xdb7e537e65c00dd1ULL,
@@ -103,7 +128,8 @@ struct Nhl27Fsr3::Impl {
 	// KYTY_UPSCALER_SIZE_HOLD (Nhl27SizeHold): frames left to the game at an odd size instead of a rebuild.
 	Nhl27SizeHold size_hold {SizeHoldLimit()};
 	uint64_t held_frames = 0, hold_events = 0;
-	// KYTY_FSR3_CLEAN_COLOR=1: broken and lone over-bright colour pixels are repaired before FSR
+	// KYTY_FSR3_CLEAN_COLOR: broken (Inf, NaN) colour pixels are repaired before the upscaler, DLSS, XeSS
+	// or FSR, which would keep them in its history (default). 1 = lone over-bright ones too, 0 = off
 	// (gpu_tiler_fsr_color_clean.comp). `clean` receives the repaired copy of `transfer`.
 	vk::Buffer clean = nullptr;
 	VmaAllocation clean_alloc = nullptr;
@@ -356,9 +382,9 @@ struct Nhl27Fsr3::Impl {
 		std::fflush(stdout);
 		if (!finite) { failed.store(true, std::memory_order_release); Reject("nonfinite-shadow-output"); }
 	}
-	// KYTY_FSR3_NHL27_DUMP=N (debug, waits for the GPU): every N FSR frames, up to 4 times, read back
+	// KYTY_FSR3_NHL27_DUMP=N (debug, waits for the GPU): every N FSR frames, up to 60 times, read back
 	// FSR's colour input, motion input and output, print what they hold (NHL27FSR3DUMP lines: broken
-	// values, very bright pixels, isolated bright dots) and write the raw images next to the emulator
+	// values, very bright pixels, isolated bright dots) and write the first 4 raw images next to the emulator
 	// (fsr_dump_<frame>_color.bin = B10G11R11, _motion.bin = RG16F, _output.bin = RGBA16F).
 	static uint64_t DumpEvery() {
 		static const uint64_t every = [] {
@@ -474,7 +500,7 @@ struct Nhl27Fsr3::Impl {
 				DumpStats(t.name, guest_frame, e.width, e.height, luma, nonfinite);
 				char path[96];
 				std::snprintf(path, sizeof(path), "fsr_dump_%u_%s.bin", guest_frame, t.name);
-				if (std::FILE* f = std::fopen(path, "wb"); f != nullptr) {
+				if (std::FILE* f = dumps <= 4 ? std::fopen(path, "wb") : nullptr; f != nullptr) {
 					std::fwrite(t.data, t.bytes_per_pixel, pixels, f);
 					std::fclose(f);
 				}
@@ -484,6 +510,7 @@ struct Nhl27Fsr3::Impl {
 		std::printf("NHL27FSR3DUMP written frame=%u fsr_recorded=%d\n", guest_frame, recorded_ok ? 1 : 0);
 		std::fflush(stdout);
 	}
+	uint32_t cut_last_frame = 0; // FindSceneCut: the game's frame counter in the frame before
 	static bool Fsr4Enabled() {
 		static const bool enabled = [] {
 			const char* value = std::getenv("KYTY_FSR4");
@@ -1135,7 +1162,14 @@ struct Nhl27Fsr3::Impl {
 	static bool CleanColorEnabled() {
 		static const bool enabled = [] {
 			const char* value = std::getenv("KYTY_FSR3_CLEAN_COLOR");
-			return value != nullptr && std::strcmp(value, "1") == 0;
+			return value == nullptr || value[0] != '0';
+		}();
+		return enabled;
+	}
+	static bool CleanBrightEnabled() {
+		static const bool enabled = [] {
+			const char* value = std::getenv("KYTY_FSR3_CLEAN_COLOR");
+			return value != nullptr && value[0] == '1';
 		}();
 		return enabled;
 	}
@@ -1165,7 +1199,7 @@ struct Nhl27Fsr3::Impl {
 			clean_pipeline = nullptr;
 			return false;
 		}
-		std::printf("NHL27FSR3 clean-color on ratio=%g floor=%g cap=%g\n",
+		std::printf("NHL27FSR3 clean-color on bright=%d ratio=%g floor=%g cap=%g\n", CleanBrightEnabled() ? 1 : 0,
 					double(EnvFloat("KYTY_FSR3_CLEAN_RATIO", 8.0f)), double(EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f)),
 					double(EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f)));
 		std::fflush(stdout);
@@ -1181,8 +1215,10 @@ struct Nhl27Fsr3::Impl {
 		};
 		static_assert(sizeof(Params) == 40);
 		static const float ratio = EnvFloat("KYTY_FSR3_CLEAN_RATIO", 8.0f);
-		static const float floor_luma = EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f);
-		static const float cap = EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f);
+		// No usable pixel is brighter than this, so only broken ones are replaced.
+		constexpr float never = 1e30f;
+		static const float floor_luma = CleanBrightEnabled() ? EnvFloat("KYTY_FSR3_CLEAN_FLOOR", 1.0f) : never;
+		static const float cap = CleanBrightEnabled() ? EnvFloat("KYTY_FSR3_CLEAN_CAP", 1024.0f) : never;
 		vk::BufferDeviceAddressInfo source_info {}, clean_info {};
 		source_info.buffer = transfer;
 		clean_info.buffer = clean;
@@ -1370,6 +1406,16 @@ bool Nhl27Fsr3::Enabled() {
 	return false;
 #endif
 }
+bool Nhl27Fsr3::IsFirstPass(uint64_t hash) {
+	return hash == kPass[0];
+}
+void Nhl27Fsr3::FindSceneCut(RenderContext& context, CommandBuffer& command, const PreparedBindings& bindings) {
+	const auto constants = m->ReadConstants(context, command, bindings);
+	if (!constants) return;
+	const uint32_t frame = constants->Frame();
+	if (frame == 0 && m->cut_last_frame != 0) g_scene_cut.store(true, std::memory_order_relaxed), FrameDump::OnSceneCut(); // 0: the game's own cut mark
+	m->cut_last_frame = frame;
+}
 void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint64_t hash,
 						  const PreparedBindings& bindings) {
 	if (!Enabled() || m->failed.load(std::memory_order_acquire)) return;
@@ -1507,6 +1553,10 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 		frame.verified = true;
 		frame.reset = reason != Nhl27ResetReason::None && !small_camera_change;
 		if (small_camera_change) ++m->soft_skipped;
+		if (frame.reset && history && (reason == Nhl27ResetReason::CameraCut ||
+		                               (reason == Nhl27ResetReason::FrameDiscontinuity && c.Frame() == 0))) { // 0: the game's own cut mark
+			g_scene_cut.store(true, std::memory_order_relaxed), FrameDump::OnSceneCut();
+		}
 		if (frame.reset) ++m->reset_reasons[std::min<size_t>(size_t(reason), m->reset_reasons.size() - 1)];
 		const char* reason_name = Nhl27ResetReasonName(reason);
 		if (frame.reset && history && (++m->resets <= 16 || m->resets % 600 == 0)) {
@@ -1617,7 +1667,7 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 		m->last_tick = context.GetCommandScheduler().CurrentTick();
 		if (VerifyEnabled() && (m->serial <= 3 || m->serial % 600 == 0))
 			m->CheckOutput(context, command, guest_frame, history);
-		if (const auto every = Impl::DumpEvery(); every != 0 && m->serial % every == 0 && m->dumps < 4) {
+		if (const auto every = Impl::DumpEvery(); every != 0 && m->serial % every == 0 && m->dumps < 60) {
 			++m->dumps;
 			m->DumpFrame(context, command, guest_frame);
 		}

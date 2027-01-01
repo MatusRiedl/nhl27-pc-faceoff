@@ -29,6 +29,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#if !defined(_WIN32)
+extern char** environ; // POSIX; macOS has no header for it
+#endif
+
 namespace Common::Experiments {
 
 namespace {
@@ -73,14 +77,15 @@ uint64_t EnvironmentMask() {
 	set("KYTY_BDA_LOAD_GROUPS", BdaLoadGroups, false);
 	// On since 2026-10-22: with the stage cores kept for the stages, the resolve thread limited the
 	// heavier scenes; sharing its core with the game, the second resolver took 60 Hz play 57.4 ->
-	// 59.4 fps (paired rounds 413 / 447). Measured on 16 logical CPUs (its default CPU is 14): with
-	// fewer it would take time from the game's threads, so it stays off there unless asked for.
-	// Also needs 8 fast cores (2026-11-19): its CPU is fast core 7, an E-core or a missing core
-	// on smaller or hybrid CPUs (a 6P+8E laptop has 20 logical CPUs).
+	// 59.4 fps (paired rounds 413 / 447). Measured on 16 logical CPUs (its default CPU is 14).
+	// Its CPU is fast core 7. Since v0.80 also on with 6 fast cores and 12 logical CPUs, where it has no core
+	// of its own (no pin): on 6 of 8 cores (off / on / on / off) play 77.2 / 82.3 / 81.2 / 76.5 fps,
+	// 1 % low 56.6 / 59.5 / 60.4 / 57.0.
 	const auto&    topology   = Common::Thread::GetCpuTopology();
 	const unsigned cpus       = topology.valid ? topology.logical : std::thread::hardware_concurrency();
 	const bool     fast_cores = !topology.valid || topology.fast_cores >= 8;
-	set("KYTY_DRAW_RESOLVER", DrawResolver, cpus >= 16 && fast_cores);
+	const bool     six_cores  = !topology.valid || topology.fast_cores >= 6;
+	set("KYTY_DRAW_RESOLVER", DrawResolver, cpus >= 12 && six_cores);
 	set("KYTY_GPU_COLOR_CLEAR", GpuColorClear, true);
 	set("KYTY_POOLED_BDA_BUFFERS", PooledBdaBuffers, false);
 	set("KYTY_ASYNC_GUEST_READS", AsyncGuestReads, true);
@@ -122,7 +127,7 @@ uint64_t EnvironmentMask() {
 	set("KYTY_GUEST_OFF_COPY_CORE", GuestOffCopyCore, false);
 	set("KYTY_GUEST_OFF_CP_CORES", GuestOffCpCores, false);
 	set("KYTY_SPECULATE_STRICT", SpeculateStrict, false);
-	set("KYTY_ASYNC_READBACK", AsyncReadback, false);
+	set("KYTY_ASYNC_READBACK", AsyncReadback, true);
 	set("KYTY_DIRECT_GPU_READS", DirectGpuReads, false);
 	set("KYTY_PROGRAM_LOCK_SPLIT", ProgramLockSplit, false);
 	set("KYTY_UNMAP_BUFFER_WAIT", UnmapBufferWait, false);
@@ -219,8 +224,7 @@ void PrintEnvironment(uint64_t mask) {
 		::FreeEnvironmentStringsA(block);
 	}
 #else
-	extern char** environ;
-	for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+	for (char** entry = ::environ; entry != nullptr && *entry != nullptr; ++entry) {
 		vars.emplace_back(*entry);
 	}
 #endif

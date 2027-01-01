@@ -6,6 +6,111 @@ Newest first. Download: [the release page](../../releases/latest).
 
 - Windows NHL 27 sessions can show the cover, CrossCrease badge and elapsed time on Discord. Set "KYTY_NHL27_DISCORD=0" to opt out.
 
+## v0.72.1
+
+All fixes in this version are from BustaCarl - CrossCrease.
+
+- 🚪 **The game no longer closes by itself a few seconds after the start, without any message.** On BustaCarl's PC it
+  happened in 3 of 25 starts of v0.72.
+  The emulator prepared the stack memory of its main thread in a way that left gaps, and Windows ended the game when
+  another thread wrote into one. If something like this happens again, the crash report now names the place.
+- 📂 **A clear message when the game folder is not complete.** If one of the game's main files is missing, the emulator now
+  names it and tells you to copy the game folder again. Before, the game crashed or closed a few seconds after the start.
+  More than 35 crash reports came from this. `KYTY_GAME_FILE_CHECK=0` turns the check off.
+- 🔴 **AMD cards: another crash in the graphics driver should be gone.** One large shader crashed the driver of an
+  RX 6750 XT again and again, and of an RX 6900 XT. It is now built without optimizations, as another one already was.
+  Found through crash reports; we could not test it on those cards.
+- 🟠 **When the graphics driver refuses a shader, the emulator tries again** in two other ways before it gives up, and then
+  it says what happened instead of "Not implemented". An RX 580 refused one shader each time play started. We do not know
+  yet why, so we cannot promise that the game now runs on that card.
+- 🧩 **Two crashes in the middle of a game should be gone:** "unknown op", when a part of the game's graphics commands
+  was empty, and one when the game had no room left for its commands. The emulator now leaves out those commands and goes
+  on. Found through eight crash reports, five of them with v0.72. We do not know yet why it happens, so a short picture error is possible there.
+
+## v0.72
+
+- 🧱 **New button: "Prepare shaders"** (Play page, in the shader cache card). It builds the game's shaders before you play, so
+  you do not have to play the game to build them. It takes about 1 minute on our PC (Ryzen 7 9800X3D, RTX 5080), and longer on
+  slower ones. In the first 10-minute game of a new player we counted 10 stops of more than 0.05 seconds with the button and 45
+  without it, and the longest stop went from 10 seconds to 0.3 (one game each). Arenas and modes that are not in our list can
+  still build some shaders while you play. On AMD and Intel cards the button prepares only a part, and we could not test it there.
+- 🖼️ **The start no longer hangs without a picture.** The emulator could set up its picture output twice at the start, and then
+  the game waited for ever. In our tests 5 of 27 starts stopped that way; with the fix, 0 of 34.
+- 🧷 **An old fault in the memory copies is fixed.** While the emulator copied memory for the graphics card, a change that the
+  game made in the same moment could get lost.
+- 💾 **Your shaders stay.** When you come from v0.71, nothing is built again.
+- The speed in play is the same as in v0.71, and so are the short stops at scene changes. We tried three more speed changes, and
+  took them out again because they brought nothing in real games.
+
+## v0.71
+
+- 🏎️ **A little faster.** On our PC (Ryzen 7 9800X3D, RTX 5080) the same scripted CPU game runs at 102 to 103 fps in play,
+  against 94 to 99 fps with v0.70.3 (3 to 8 % more, two comparisons). Short stops at scene changes are not better yet.
+- 🖥️ **Ultrawide screens.** Settings, Aspect ratio, "Ultrawide": on 21:9 and 32:9 screens the game draws a wider view and you
+  see more of the ice. Nothing is stretched, and the menus keep their 16:9 shape in the middle.
+- 🐧 **Linux and macOS packages (experimental).** They hold the emulator and a start script, without the Faceoff app
+  and without online play. On Linux, mayorgergich played more than two hours on their own build of v0.70.3; their fixes are in
+  this version, with **DLSS on Linux** (you add NVIDIA's file yourself, see the readme in the package). We have not played
+  these packages ourselves, and nobody has tried a Mac yet. Please tell us what happens.
+- ⚫ **The small black dots on faces in cut scenes are gone.** The game painted hair and beards sharp on top of faces that were
+  out of focus.
+- 🎬 **The rough first frame after a scene change is no longer shown.** `KYTY_NHL_CUT_HOLD=0` turns this off.
+- 💾 **Graphics cards with little video memory:** important game buffers stay on the card when it is full, and cards up to
+  7 GB use smaller memory blocks.
+- ⏱️ **Fewer stops for new shaders:** more of them are built before they are needed.
+- 🚀 **A crash 3 seconds after pressing Play, on a PC where NVIDIA's DLSS code fails at start, should be gone.** The
+  emulator asked DLSS what it needs, and a crash inside that NVIDIA code ended the start every time. The game now starts
+  with DLSS off for that session and the log says so. Found through crash reports from one PC; we could not test it on
+  that PC.
+- 🧩 **Another rare crash in the middle of a game ("unsupported queueEndOfPipeAction packet") should be gone.** The game
+  asked to change a graphics command that was not there (empty memory), and the emulator ended the game. It now refuses
+  that one request, as it already did for similar ones, and writes it to the log. Found through a crash report; we do
+  not know yet why the command was empty, and whether the game runs on cleanly after it.
+- 📁 **A clear message when the emulator cannot create its own folders.** The start ended with "Not implemented". It now
+  says which folder could not be created, the usual reasons (write-protected folder, full disk, security software) and
+  what to do. Found through a crash report.
+- 🧩 **A rare crash in the middle of play ("Not implemented", seen in the Be A Pro Creation Zone) should be gone.** The
+  game asked the graphics chip to wait for one of its registers, which the emulator does not have, and the emulator
+  ended the game. It now skips that wait and writes it to the log. Found through a crash report; we could not make it
+  happen ourselves, so the test used a made-up wait.
+- 🧊 **Fewer long freezes the first time an area loads.** New compute shaders of one kind were all built one after
+  another on the drawing thread, about a second each on some PCs, while the other processor cores did nothing. The picture
+  stood still for 20 seconds and more, and the game's own watchdog then reported a hang. The compile workers now build
+  them side by side. Found through crash reports. Shorter stops while shaders build can still happen.
+- ⏳ **The window no longer says "Not responding" while the game starts.** Preparing the game's code and the shaders
+  takes 15 to 80 seconds on some PCs, longer on a first start. The window did not answer Windows in that time, so Windows
+  offered to close the game, and starts ended that way. The window now stays responsive, its title says what the start
+  is doing and for how long, and closing it during the start ends the game at once. Found through crash reports.
+- 🛑 **A slowdown to a few fps that ended with the game closing should be gone.** When one list of shader settings stayed
+  damaged, the emulator waited for it in every frame and stopped the game after 256 times. It now waits once and skips the
+  damaged entries from then on. What is drawn with them can look wrong. Found through a crash report. We do not know yet
+  what damages the list.
+- 📨 **Crash reports say more** about two crashes whose cause is still open: the damaged list above, and a missing entry in a
+  list of the game's graphics code.
+
+## v0.70.3
+
+- 🛑 **AMD: a crash at the end of a match should be gone.** On RX 5000 and 6000 cards, AMD's shader compiler could crash on
+  some very large shaders, and the game closed. An RX 6950 XT player found the cause and a fix, and we built it in. We have
+  no AMD card, so we did not test it. Please tell us if it works. `KYTY_AMD_LARGE_PS_NO_OPT=0` turns it off.
+- ✨ **Fewer white sparks, and a clean NHL crest** (by Bobic1983). `KYTY_MED3_NAN=0` turns this off.
+- 🏒 **Team names on the leader boards** beside the rink are back for both teams (by Bobic1983).
+  `KYTY_NHL_BOARD_TEAM_NAMES=0` turns this off.
+- 👕 **The jersey in the main menu no longer shakes** (by CebbyS). One small point on the back can still jump.
+  `KYTY_NHL_JERSEY_PADDING=0` turns this off.
+- 📨 **Crash reports, only if you say yes** (by wololo-wololo). Faceoff asks once. If you say yes, a crash is reported to the
+  team that runs the online server, and you do not have to send a log. **Send crash reports** on the Play tab changes your
+  answer at any time. [What a report has in it](docs/crash-reports.md).
+- 🔄 **The update check works on more PCs.** On some PCs it failed although the internet was fine. Faceoff now tries again
+  with Windows' own certificate check. If your Faceoff could not update itself, download this version by hand once.
+- ⚡ **A Depth Merge switch** (Graphics, Advanced, off by default). ENT3R-CZ measured about 10% more fps with it on an
+  RTX 5090. Other PCs can gain less.
+- 🧠 **Video memory taken by another program:** the emulator now keeps less in video memory when Windows gives the game less
+  room, for fewer long drops (reported by trigz514). We did not test this on a card that is short of memory.
+- 🚀 **A rare crash in the first seconds should be gone.** Something else, such as the graphics driver, could take memory that
+  the emulator needs at the start, and the game closed. The emulator now tries again.
+- The first start after this update takes longer, because the shaders are built again once.
+
 ## v0.70.2
 
 - 🔤 **Missing letters in menus: one likely cause is fixed.** The game draws its letters into small sheets that exist

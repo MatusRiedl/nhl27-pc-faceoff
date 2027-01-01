@@ -160,7 +160,7 @@ void FaultManager::ProcessFaultBuffer() {
 			// The guest may have unmapped the range since the GPU accessed it: an unmap does not
 			// wait for this completion.
 			if (m_scheduler.Context().IsMapped(start, end - start)) {
-				(void)m_buffer_cache.FindBuffer(start, end - start);
+				m_buffer_cache.KeepForAddressReads(start, end - start);
 			}
 		});
 	});

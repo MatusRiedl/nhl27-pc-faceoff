@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/crashReport.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/failedFiles.h"
@@ -32,6 +33,7 @@
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
 #include "loader/nhlStreamGuard.h"
+#include "loader/nullSlots.h"
 #include "loader/symbolDatabase.h"
 #include "loader/x64InstructionEmulator.h"
 
@@ -76,7 +78,7 @@ namespace Loader {
 
 namespace {
 
-// KYTY_NHL_RES_SCALE=<0.25..1.0> (NHL 27 PPSA34063 v01.003.001 experiment): keep Frostbite's
+// KYTY_NHL_RES_SCALE=<0.25..2.0> (NHL 27 PPSA34063 v01.003.001 experiment): keep Frostbite's
 // GameRenderSettings.ResolutionScale and ResolutionScaleMin at the given value, so the game
 // renders below its 4K-display preset. The NHL preset applier rewrites both whenever a preset is
 // (re)selected, so the values are re-applied periodically. Offsets come from static analysis of
@@ -329,6 +331,78 @@ void StartNhlResolutionWatch(uint64_t settings, uint64_t eboot_base) {
 }
 #endif
 
+// Writes new bytes over the game's code, on every platform. Runs before any game code, so no thread can run the
+// bytes while they change. Windows puts the old page protection back; elsewhere the page stays writable.
+bool NhlWriteCode(uint64_t address, const void* data, uint64_t size, const char* what) {
+	void* ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	DWORD old_protect = 0;
+	if (VirtualProtect(ptr, size, PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
+		::printf("%s: not patched: VirtualProtect failed (0x%08lx)\n", what, static_cast<unsigned long>(GetLastError()));
+		return false;
+	}
+#else
+	if (!Common::VirtualMemory::Protect(address, size, Common::VirtualMemory::Mode::ExecuteReadWrite)) {
+		::printf("%s: not patched: the page cannot be made writable\n", what);
+		return false;
+	}
+#endif
+	std::memcpy(ptr, data, size);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	DWORD unused = 0;
+	if (VirtualProtect(ptr, size, old_protect, &unused) == 0) {
+		::printf("%s: the old page protection was NOT restored\n", what);
+	}
+#endif
+	Common::VirtualMemory::FlushInstructionCache(address, size);
+	return true;
+}
+
+// KYTY_NHL_OUTPUT_SIZE=<width>x<height> (NHL 27 PPSA34063 v01.003.001): the size of the game's own output picture
+// instead of 3840x2160, for ultrawide monitors (such as 3440x1440 or 5120x1440). The engine has a setting for it
+// (RenderDeviceSettings: ForceSwapchainToFullscreenSize, FullscreenWidth, FullscreenHeight), read once at start-up
+// (eboot+0x93b50ed): with it on, width, height and refresh rate come from the settings. The patch puts the size
+// straight into the registers. A second one keeps the "4K output" flag (Gen4kEnable) on, so that a smaller height
+// does not choose other graphics presets.
+void NhlPatchOutputSize(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_OUTPUT_SIZE");
+	if (env == nullptr || env[0] == 0 || eboot_base == 0) {
+		return;
+	}
+	unsigned width  = 0;
+	unsigned height = 0;
+	if (std::sscanf(env, "%ux%u", &width, &height) != 2 || width < 1280 || width > 7680 || height < 720 || height > 2160 ||
+	    (width & 7u) != 0 || (height & 7u) != 0) {
+		::printf("NHL27WIDE: ignoring KYTY_NHL_OUTPUT_SIZE=%s (expected 1280x720 to 7680x2160, multiples of 8)\n", env);
+		return;
+	}
+	constexpr uint64_t       SizeOffset = 0x93b50ed;
+	constexpr uint64_t       FlagOffset = 0x93b51ca;
+	static constexpr uint8_t SizeExpected[25] = {
+	    0x80, 0xb9, 0xf6, 0x00, 0x00, 0x00, 0x01, 0x75, 0x10, 0x8b, 0x51, 0x6c, 0x8b,
+	    0x81, 0x90, 0x00, 0x00, 0x00, 0x49, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff};
+	static constexpr uint8_t FlagExpected[3] = {0x45, 0x20, 0xc1}; // and r9b, r8b
+	static constexpr uint8_t FlagPatched[3]  = {0x41, 0xb1, 0x01}; // mov r9b, 1
+	// mov edx, width; mov eax, height; mov r15, -1; nop
+	uint8_t size_patched[25] = {0xba, 0, 0, 0, 0, 0xb8, 0, 0, 0, 0, 0x49, 0xc7, 0xc7,
+	                            0xff, 0xff, 0xff, 0xff, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00};
+	std::memcpy(size_patched + 1, &width, 4);
+	std::memcpy(size_patched + 6, &height, 4);
+	const uint64_t size_address = eboot_base + SizeOffset;
+	const uint64_t flag_address = eboot_base + FlagOffset;
+	if (!Common::VirtualMemory::IsReadable(size_address, sizeof(SizeExpected)) ||
+	    !Common::VirtualMemory::IsReadable(flag_address, sizeof(FlagExpected)) ||
+	    std::memcmp(reinterpret_cast<const void*>(size_address), SizeExpected, sizeof(SizeExpected)) != 0 ||
+	    std::memcmp(reinterpret_cast<const void*>(flag_address), FlagExpected, sizeof(FlagExpected)) != 0) {
+		::printf("NHL27WIDE: output size not patched: other bytes in the game (other game version?)\n");
+		return;
+	}
+	if (NhlWriteCode(size_address, size_patched, sizeof(size_patched), "NHL27WIDE") &&
+	    NhlWriteCode(flag_address, FlagPatched, sizeof(FlagPatched), "NHL27WIDE")) {
+		::printf("NHL27WIDE: the game draws %ux%u\n", width, height);
+	}
+}
+
 // At every scene change the game copies a per-scene preset into the settings (function eboot+0x7919500,
 // found with KYTY_NHL_RES_WATCH=1 on 2026-11-22). The copy puts the preset scale (0.91666) and minimum (1)
 // back; the poller then writes the chosen scale again, so the frame size changes twice at each cut and the
@@ -359,23 +433,9 @@ void NhlPatchCutStores(uint64_t eboot_base) {
 		         offset_print);
 		return;
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-	DWORD old_protect = 0;
-	if (VirtualProtect(ptr, sizeof(Nops), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-		::printf("NHL27RES: cut stores not patched: VirtualProtect failed (0x%08lx)\n",
-		         static_cast<unsigned long>(GetLastError()));
-		return;
+	if (NhlWriteCode(address, Nops, sizeof(Nops), "NHL27RES: cut stores")) {
+		::printf("NHL27RES: cut stores patched at eboot+0x%llx (the scale stays at scene changes)\n", offset_print);
 	}
-	std::memcpy(ptr, Nops, sizeof(Nops));
-	DWORD      unused   = 0;
-	const bool restored = VirtualProtect(ptr, sizeof(Nops), old_protect, &unused) != 0;
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Nops));
-	::printf("NHL27RES: cut stores patched at eboot+0x%llx (the scale stays at scene changes)%s\n", offset_print,
-	         restored ? "" : "; the old page protection was NOT restored");
-#else
-	::printf("NHL27RES: cut stores not patched: not supported on this platform\n");
-#endif
 }
 
 // Size-keyed texture lookup fix (default on, KYTY_NHL_POOL_LOOKUP_FALLBACK=0 turns it off; NHL 27 PPSA34063
@@ -415,22 +475,125 @@ void NhlPatchPoolLookup(uint64_t eboot_base) {
 		         static_cast<unsigned long long>(Offset));
 		return;
 	}
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	void* ptr         = reinterpret_cast<void*>(static_cast<uintptr_t>(address));
-	DWORD old_protect = 0;
-	if (VirtualProtect(ptr, sizeof(Expected), PAGE_EXECUTE_READWRITE, &old_protect) == 0) {
-		::printf("NHL27POOL: lookup not patched: VirtualProtect failed (0x%08lx)\n", static_cast<unsigned long>(GetLastError()));
+	uint8_t code[sizeof(Expected)];
+	std::memcpy(code, Expected, sizeof(code));
+	std::memcpy(code, Patched, sizeof(Patched));
+	if (NhlWriteCode(address, code, sizeof(code), "NHL27POOL: lookup")) {
+		::printf("NHL27POOL: size lookup at eboot+0x%llx falls back to the first entry instead of crashing\n",
+		         static_cast<unsigned long long>(Offset));
+	}
+}
+
+// How long a job thread of the game looks for a next job before it sleeps (default on, KYTY_NHL_JOB_SPIN=0 turns
+// it off; NHL 27 PPSA34063 v01.003.001, other versions are left alone because the bytes are checked first). The
+// game sets this time once at start-up (eboot+0x2d55bdf, about 0.1 ms); 99 % of the job searches, 37 % of all
+// running time of its 13 job threads, were this looking. An eighth of the time instead: the threads sleep
+// sooner and leave the cores to threads that have work. Measured inside one game with a tenth (5 s blocks):
+// 6 CPUs 70 -> 81 fps, 8 CPUs 73 -> 78, all CPUs the same fps with 1.4 cores less work.
+// The replaced instructions only handled values above 2^63.
+void NhlPatchJobSpin(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_JOB_SPIN");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
 		return;
 	}
-	std::memcpy(ptr, Patched, sizeof(Patched));
-	DWORD unused = 0;
-	(void)VirtualProtect(ptr, sizeof(Expected), old_protect, &unused);
-	Common::VirtualMemory::FlushInstructionCache(address, sizeof(Expected));
-	::printf("NHL27POOL: size lookup at eboot+0x%llx falls back to the first entry instead of crashing\n",
-	         static_cast<unsigned long long>(Offset));
-#else
-	::printf("NHL27POOL: lookup not patched: not supported on this platform\n");
-#endif
+	constexpr uint64_t Offset = 0x2d55bb8;
+	static constexpr uint8_t Expected[39] = {
+	    0xc5, 0xfa, 0x5c, 0x05, 0x84, 0x45, 0x18, 0x0b, 0x48, 0x89, 0xc1, 0x48, 0xc1, 0xf9, 0x3f, 0xc4,
+	    0xe1, 0xfa, 0x2c, 0xd0, 0xc5, 0xf2, 0x59, 0x05, 0x28, 0x2d, 0x18, 0x0b, 0x48, 0x21, 0xca, 0xb9,
+	    0xff, 0xff, 0xff, 0xff, 0x48, 0x09, 0xc2};
+	// mov rdx, rax; shr rdx, 3; the rest as before or NOPs.
+	static constexpr uint8_t Patched[39] = {
+	    0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x03, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0x0f, 0x1f, 0x84, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0xc5, 0xf2, 0x59, 0x05, 0x28, 0x2d, 0x18, 0x0b, 0x0f, 0x1f, 0x00, 0xb9,
+	    0xff, 0xff, 0xff, 0xff, 0x0f, 0x1f, 0x00};
+	const uint64_t address      = eboot_base + Offset;
+	const auto     offset_print = static_cast<unsigned long long>(Offset);
+	if (!Common::VirtualMemory::IsReadable(address, sizeof(Expected))) {
+		::printf("NHL27JOBS: search time not patched: eboot+0x%llx is not readable\n", offset_print);
+		return;
+	}
+	if (std::memcmp(reinterpret_cast<const void*>(address), Expected, sizeof(Expected)) != 0) {
+		::printf("NHL27JOBS: search time not patched: the bytes at eboot+0x%llx differ (other game version?)\n", offset_print);
+		return;
+	}
+	if (NhlWriteCode(address, Patched, sizeof(Patched), "NHL27JOBS: search time")) {
+		::printf("NHL27JOBS: job threads sleep after an eighth of the search time (eboot+0x%llx)\n", offset_print);
+	}
+}
+
+// Team names on the leaderboard boards beside the rink (default on, KYTY_NHL_BOARD_TEAM_NAMES=0
+// turns it off; NHL 27 PPSA34063 v01.003.001, other versions are left alone because the bytes are
+// checked first): the rows of players of the two teams on the ice have an empty team column. The
+// row (ar_leaderboard_row_item) hides the short name of these teams because their logo should stand
+// there, but nothing fills the logo channel in this version. The name's visibility comes from a
+// "not" node of the row, and only that node has the id 0x0879644f (entity data +0x18). The patch
+// lets the two functions of the node type (input changed, start) answer "visible" for this id and
+// computes every other node as before. Each computes `movzx eax, byte ptr [rax]; xor al, 1` in 5
+// bytes, just enough for a call into a page of our own.
+void NhlPatchBoardTeamNames(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_BOARD_TEAM_NAMES");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	constexpr uint64_t       ChangedOffset = 0x21afafb;
+	constexpr uint64_t       StartOffset   = 0x21afa7d;
+	static constexpr uint8_t Expected[5]   = {0x0f, 0xb6, 0x00, 0x34, 0x01};
+	// The replaced code, then `if (entity->data->id == 0x0879644f) al = 1`. rcx is free at both
+	// places.
+	static constexpr uint8_t ChangedCode[21] = {
+	    0x0f, 0xb6, 0x00, 0x34, 0x01,             // movzx eax, byte ptr [rax]; xor al, 1
+	    0x48, 0x8b, 0x4f, 0x38,                   // mov rcx, [rdi + 0x38]
+	    0x81, 0x79, 0x18, 0x4f, 0x64, 0x79, 0x08, // cmp dword ptr [rcx + 0x18], 0x0879644f
+	    0x75, 0x02, 0xb0, 0x01, 0xc3};            // jne +2; mov al, 1; ret
+	static constexpr uint8_t StartCode[21] = {
+	    0x0f, 0xb6, 0x00, 0x34, 0x01,             // movzx eax, byte ptr [rax]; xor al, 1
+	    0x48, 0x8b, 0x4b, 0x38,                   // mov rcx, [rbx + 0x38]
+	    0x81, 0x79, 0x18, 0x4f, 0x64, 0x79, 0x08, // cmp dword ptr [rcx + 0x18], 0x0879644f
+	    0x75, 0x02, 0xb0, 0x01, 0xc3};            // jne +2; mov al, 1; ret
+	constexpr uint64_t StartCodeOffset = 0x20;
+	for (const auto offset: {ChangedOffset, StartOffset}) {
+		if (!Common::VirtualMemory::IsReadable(eboot_base + offset, sizeof(Expected))) {
+			::printf("NHL27BOARD: team names not patched: eboot+0x%llx is not readable\n",
+			         static_cast<unsigned long long>(offset));
+			return;
+		}
+		if (std::memcmp(reinterpret_cast<const void*>(eboot_base + offset), Expected,
+		                sizeof(Expected)) != 0) {
+			::printf("NHL27BOARD: team names not patched: the bytes at eboot+0x%llx differ (other "
+			         "game version?)\n",
+			         static_cast<unsigned long long>(offset));
+			return;
+		}
+	}
+	// Behind the game's modules, in reach of a 32-bit call.
+	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+	    eboot_base + 0x40000000u, 0x4000, Common::VirtualMemory::Mode::ExecuteReadWrite,
+	    "nhl_board_team_names");
+	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
+		if (page != 0) {
+			Libs::LibKernel::Memory::FreeGuestMemory(page, 0x4000);
+		}
+		::printf("NHL27BOARD: team names not patched: no memory near the game's code\n");
+		return;
+	}
+	std::memcpy(reinterpret_cast<void*>(page), ChangedCode, sizeof(ChangedCode));
+	std::memcpy(reinterpret_cast<void*>(page + StartCodeOffset), StartCode, sizeof(StartCode));
+	Common::VirtualMemory::FlushInstructionCache(page, StartCodeOffset + sizeof(StartCode));
+
+	const auto patch_call = [eboot_base](uint64_t offset, uint64_t target) {
+		const uint64_t address  = eboot_base + offset;
+		const auto     distance = static_cast<int32_t>(target - (address + sizeof(Expected)));
+		uint8_t        call[5]  = {0xe8};
+		std::memcpy(call + 1, &distance, sizeof(distance));
+		return NhlWriteCode(address, call, sizeof(call), "NHL27BOARD");
+	};
+	const bool changed = patch_call(ChangedOffset, page);
+	const bool start   = patch_call(StartOffset, page + StartCodeOffset);
+	if (changed && start) {
+		::printf("NHL27BOARD: the leaderboard boards show the short names of both teams (code at "
+		         "0x%llx)\n",
+		         static_cast<unsigned long long>(page));
+	}
 }
 
 void StartNhlResolutionScale(uint64_t eboot_base) {
@@ -439,8 +602,8 @@ void StartNhlResolutionScale(uint64_t eboot_base) {
 		return;
 	}
 	const float scale = std::strtof(env, nullptr);
-	if (!(scale >= 0.25f && scale <= 1.0f)) {
-		::printf("NHL27RES: ignoring KYTY_NHL_RES_SCALE=%s (expected 0.25..1.0)\n", env);
+	if (!(scale >= 0.25f && scale <= 2.0f)) {
+		::printf("NHL27RES: ignoring KYTY_NHL_RES_SCALE=%s (expected 0.25..2.0)\n", env);
 		return;
 	}
 	// KYTY_NHL_RES_CUT_PATCH (default 1; 0 = as before 2026-11-22, the game puts its scale back at every
@@ -1393,6 +1556,45 @@ static bool IsReadableRange(uint64_t addr, uint64_t size) {
 	return true;
 }
 
+// The entry a null read came from (see NullSlots): the words around it, whether the list goes on after it, and the
+// emulator's writes to the list. Players' games stopped in the game's render module on such an entry.
+static void ReportNullSlots(const std::pair<const char*, uint64_t>* regs, size_t reg_count) {
+	uint64_t values[16] = {};
+	reg_count           = std::min(reg_count, std::size(values));
+	for (size_t i = 0; i < reg_count; i++) {
+		values[i] = regs[i].second;
+	}
+	uint64_t   page = 0; // the last page found readable: one query per page, not per word
+	const auto read = [&page](uint64_t address, uint64_t& value) {
+		if ((address & ~uint64_t {0xfff}) != page) {
+			if (!IsReadableRange(address & ~uint64_t {0xfff}, 0x1000)) {
+				return false;
+			}
+			page = address & ~uint64_t {0xfff};
+		}
+		value = *reinterpret_cast<const uint64_t*>(address);
+		return true;
+	};
+	Loader::NullSlot slots[4];
+	const auto       found = Loader::FindNullSlots(values, reg_count, slots, std::size(slots), read);
+	for (size_t i = 0; i < found; i++) {
+		const auto& slot = slots[i];
+		std::printf("NHL27NULLSLOT: %s+%s 0x%016" PRIx64 " entry=%" PRIu64 " empty_before=%" PRIu64 " empty_after=%" PRIu64
+		            " filled_later=%" PRIu64 "/%" PRIu64,
+		            regs[slot.base].first, regs[slot.index].first, slot.address, values[slot.index] / 8, slot.empty_before,
+		            slot.empty_after, slot.filled_later, slot.looked_at);
+		for (int64_t w = -16; w < 16; w++) {
+			uint64_t   value = 0;
+			const bool ok    = read(slot.address + static_cast<uint64_t>(w * 8), value);
+			std::printf("%s%c%016" PRIx64, w % 4 == 0 ? "\n " : "", w == 0 ? '>' : ' ', ok ? value : ~uint64_t {0});
+		}
+		std::printf("\n");
+		Libs::LibKernel::Memory::ReportHostWritesIn("entry", slot.address, slot.address + 8, 8);
+		Libs::LibKernel::Memory::ReportHostWritesIn("list", values[slot.base], slot.address + (slot.empty_after + 1) * 8, 16);
+	}
+	std::printf("NHL27NULLSLOT: %zu found\n", found);
+}
+
 // KYTY_PERF_GPU_FAULT_STACKS=1 (diagnostic): the faults the GPU (execution) thread takes on GPU-tracked
 // memory, grouped by host call stack. Every 5 s the groups that spent the most time in the fault handler
 // print as NHL27GPUFAULT lines: count, time, the operation being executed, how many bytes of the faulting
@@ -1567,6 +1769,17 @@ static void Record(const Sample& sample, int result, uint64_t ns) {
 
 } // namespace GpuFaultStacks
 
+// Kept out of KytyExceptionHandler: that function runs for every memory fault of the game,
+// and the compiler drops its speed profile when its shape changes.
+[[gnu::noinline]] static void NoteFatalException(const Common::HostException::ExceptionInfo& info) noexcept {
+	using CoreAccess = Common::HostException::AccessViolationType;
+	Common::CrashReport::NoteException(info.native_code, info.exception_address,
+	                                   info.access_violation_type == CoreAccess::Read    ? 0
+	                                   : info.access_violation_type == CoreAccess::Write ? 1
+	                                                                                     : 8,
+	                                   info.access_violation_vaddr, info.native_context, true);
+}
+
 static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exception_info) {
 	const auto* info = &exception_info;
 
@@ -1697,6 +1910,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			return true;
 		}
 	}
+	NoteFatalException(*info);
 	// Report whatever guest context can be read safely before terminating: which guest thread
 	// faulted, the register file, the faulting code bytes and the top of its stack.
 	{
@@ -1736,6 +1950,9 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 					std::printf("\n");
 				}
 				Libs::LibKernel::Memory::ReportHostWrites(name, value, 0x400);
+			}
+			if (info->access_violation_vaddr < 0x1000) {
+				ReportNullSlots(regs, std::size(regs));
 			}
 		}
 		if (IsReadableRange(info->exception_address - 48, 96)) {
@@ -2386,13 +2603,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	// Guest code has no Windows stack probes and may jump over the guard page. Module
 	// initializers execute on the host stack too, so grow it before calling any guest code.
-	size_t expanded_size = 0;
-	while (expanded_size < static_cast<size_t>(768) * 1024) {
-		sys_dbg_stack_info_t stack {};
-		SysStackUsage(stack);
-		*reinterpret_cast<uint32_t*>(stack.guard_addr) = 0;
-		expanded_size += stack.guard_size;
-	}
+	SysGrowStack(static_cast<size_t>(768) * 1024);
 #endif
 
 	// The runtime automatically loads libc; other PRXs are requested by the application.
@@ -2410,7 +2621,10 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		}
 	}
 	StartNhlResolutionScale(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchOutputSize(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchJobSpin(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseSocial::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
@@ -2793,6 +3007,39 @@ static uint64_t CalcBaseSize(const Elf64_Ehdr* ehdr, const Elf64_Phdr* phdr) {
 	                                                : "AMD CPU compatibility";
 }
 
+// Workaround, the root cause is not known: on a PS5 the cloth is calm.
+// NHL 27 v01.003.001: the update clears UseOverriddenPadding for the body in the cloth asset of the menu jersey
+// (player_jersey_adidas_notuck_small_warp), so the body gets 18.5 mm thicker and the cloth shakes. The base game and
+// the 20 other skater jerseys use the override, 0 mm. This uses it for this jersey again, which is found by its data.
+// Other code is left alone. KYTY_NHL_JERSEY_PADDING=0: off.
+[[gnu::noinline]] static void PatchNhlJerseyPadding(uint64_t base, uint64_t size) noexcept {
+	constexpr uint64_t site = 0xaf873c3; // cmp byte [record + 0x1c], 1; jne default_padding
+	constexpr uint64_t stub = 0xbfad900; // zeros behind the game's code
+	constexpr uint8_t  game_code[] = {0x41, 0x80, 0x7d, 0x1c, 0x01, 0x0f, 0x85, 0x5c, 0xfc, 0xff, 0xff};
+	constexpr uint8_t  jump[]      = {0xe9, 0x38, 0x65, 0x02, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+	constexpr uint8_t  check[]     = {
+	    0x41, 0x80, 0x7d, 0x1c, 0x01, 0x74, 0x17, // the flag is set: override
+	    0x41, 0x83, 0xff, 0x01, 0x75, 0x16, // not the first record (the body): default
+	    0x48, 0x83, 0xbd, 0x08, 0xf7, 0xff, 0xff, 0x03, 0x72, 0x0c, // fewer than 3 records: default
+	    0x49, 0x83, 0x7d, 0x50, 0x00, 0x74, 0x05, // the third record has no padding map (goalies): default
+	    0xe9, 0xab, 0x9a, 0xfd, 0xfe, // override
+	    0xe9, 0x02, 0x97, 0xfd, 0xfe, // default
+	};
+	constexpr uint8_t zeros[sizeof(check)] = {};
+
+	const char* value = std::getenv("KYTY_NHL_JERSEY_PADDING");
+	if ((value != nullptr && value[0] == '0') || size < stub + sizeof(check) ||
+	    std::memcmp(reinterpret_cast<const void*>(base + site), game_code, sizeof(game_code)) != 0 ||
+	    std::memcmp(reinterpret_cast<const void*>(base + stub), zeros, sizeof(zeros)) != 0) {
+		return;
+	}
+	std::memcpy(reinterpret_cast<void*>(base + stub), check, sizeof(check));
+	std::memcpy(reinterpret_cast<void*>(base + site), jump, sizeof(jump));
+	Common::VirtualMemory::FlushInstructionCache(base + stub, sizeof(check));
+	Common::VirtualMemory::FlushInstructionCache(base + site, sizeof(jump));
+	std::printf("NHL27JERSEY: padding correction on\n");
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	KYTY_PROFILER_FUNCTION();
@@ -3010,6 +3257,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	}
 
 	if (!is_shared) {
+		PatchNhlJerseyPadding(program->base_vaddr, program->base_size_aligned);
 		SetupTlsHandler(program);
 	}
 	std::printf("NHL27STARTTIME game load parts: read %.0f ms, fs/tls scan %.0f ms, page protection %.0f ms, "

@@ -442,9 +442,16 @@ endif()
 # NHL 27 DLSS bridge (opt-in): links the NGX SDK import library; the release DLL ships
 # next to the exe, where NGX Core (in the driver) looks for it first. Only the rel DLL
 # may be distributed (the dev DLL is prohibited from public releases by the SDK license).
-option(KYTY_ENABLE_DLSS "Build the NHL 27 DLSS D3D12 bridge (needs DLSS_SDK_DIR)" OFF)
+option(KYTY_ENABLE_DLSS "Build the NHL 27 DLSS bridge (Windows: needs DLSS_SDK_DIR)" OFF)
 set(DLSS_SDK_DIR "" CACHE PATH "Path to the NVIDIA DLSS SDK (NVIDIA/DLSS)")
-if(KYTY_ENABLE_DLSS)
+if(KYTY_ENABLE_DLSS AND NOT WIN32)
+	# Linux: the driver's own libnvidia-ngx.so.1, loaded at run time (ngxLinux.h). No SDK and no import library;
+	# the player puts libnvidia-ngx-dlss.so.<version> in the folder "dlss" next to the emulator.
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		message(FATAL_ERROR "KYTY_ENABLE_DLSS supports Windows and Linux only")
+	endif()
+	add_compile_definitions(KYTY_ENABLE_DLSS=1)
+elseif(KYTY_ENABLE_DLSS)
 	if(NOT EXISTS "${DLSS_SDK_DIR}/include/nvsdk_ngx.h" OR NOT EXISTS "${DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib" OR NOT EXISTS "${DLSS_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlss.dll")
 		message(FATAL_ERROR "KYTY_ENABLE_DLSS needs DLSS_SDK_DIR pointing at an NVIDIA DLSS SDK checkout")
 	endif()
@@ -681,6 +688,12 @@ add_executable(frame_gen_tests EXCLUDE_FROM_ALL
 )
 target_include_directories(frame_gen_tests PRIVATE "${KYTY_SOURCE_DIR}")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_executable(linux_memory_access_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinuxMemoryAccessTests.cpp")
+	target_link_libraries(linux_memory_access_tests common)
+	target_include_directories(linux_memory_access_tests PRIVATE "${KYTY_SOURCE_DIR}")
+endif()
+
 add_executable(dlss5_math_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/Dlss5MathTests.cpp"
 )
@@ -733,9 +746,10 @@ add_executable(resource_tracking_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/ShaderInfoCollection.cpp"
 	"${KYTY_SOURCE_DIR}/common/experiments.cpp"
 	"${KYTY_SOURCE_DIR}/common/emulatorConfig.cpp"
+	"${KYTY_SOURCE_DIR}/common/profiler.cpp"
 	"${KYTY_SOURCE_DIR}/common/threads.cpp"
 )
-target_link_libraries(resource_tracking_tests fmt::fmt xbyak::xbyak)
+target_link_libraries(resource_tracking_tests fmt::fmt xbyak::xbyak Tracy::TracyClient)
 target_include_directories(resource_tracking_tests PRIVATE ${inc_headers})
 
 add_executable(audio_out2_port_tests EXCLUDE_FROM_ALL
@@ -782,7 +796,7 @@ target_link_libraries(controller_sdl_integration_tests common fmt::fmt SDL3::SDL
 target_include_directories(controller_sdl_integration_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
-target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
+target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static crosscrease_friends_panel)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
 
 add_executable(save_data_memory_tests EXCLUDE_FROM_ALL
@@ -848,6 +862,12 @@ add_executable(failed_files_tests EXCLUDE_FROM_ALL
 target_link_libraries(failed_files_tests common)
 target_include_directories(failed_files_tests PRIVATE ${inc_headers})
 
+add_executable(crash_report_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/CrashReportTests.cpp"
+)
+target_link_libraries(crash_report_tests common)
+target_include_directories(crash_report_tests PRIVATE ${inc_headers})
+
 add_executable(stream_guard_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/StreamGuardTests.cpp"
 	"${KYTY_SOURCE_DIR}/loader/nhlStreamGuard.cpp"
@@ -864,6 +884,17 @@ target_include_directories(crosscrease_online_tests PRIVATE ${inc_headers})
 if (WIN32)
 	target_link_libraries(crosscrease_online_tests PRIVATE ws2_32)
 endif()
+
+add_executable(wave_halves_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/WaveHalvesTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Block.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Type.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/Value.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/opcodes/ValueOpcodes.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/shader/recompiler/ir/passes/WaveHalves.cpp"
+)
+target_link_libraries(wave_halves_tests common)
+target_include_directories(wave_halves_tests PRIVATE ${inc_headers})
 
 add_executable(image_page_table_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ImagePageTableTests.cpp"
@@ -906,6 +937,9 @@ if(NOT KYTY_CLANG_CL)
 		"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/pipeline/descriptors.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp"
 		"${KYTY_SOURCE_DIR}/libs/crosscreaseDiscord.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseLive.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"
+		"${KYTY_SOURCE_DIR}/libs/crosscreaseSocial.cpp"
 		PROPERTIES COMPILE_OPTIONS -fexceptions)
 else()
 	target_compile_options(common PRIVATE /EHsc)
@@ -976,6 +1010,7 @@ if(BUILD_TESTING)
 	add_test(NAME hitch_cpu COMMAND $<TARGET_FILE:hitch_cpu_tests>)
 	add_test(NAME stream_guard COMMAND $<TARGET_FILE:stream_guard_tests>)
 	add_test(NAME failed_files COMMAND $<TARGET_FILE:failed_files_tests>)
+	add_test(NAME crash_report COMMAND $<TARGET_FILE:crash_report_tests>)
 	add_test(NAME crosscrease_online COMMAND $<TARGET_FILE:crosscrease_online_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
 	add_test(NAME audio_out_timing COMMAND $<TARGET_FILE:audio_out_timing_tests>)
@@ -1026,6 +1061,10 @@ if(BUILD_TESTING)
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --msaa-storage-only)
 	add_test(NAME pm4_context_state
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --context-state-only)
+	add_test(NAME pm4_damaged_table
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --damaged-table-only)
+	add_test(NAME pm4_zeroed_commands
+		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --zeroed-commands-only)
 	add_test(NAME gpu_tiler
 		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --gpu-tiler-only)
 	add_test(NAME image_transfer_layout
@@ -1089,6 +1128,7 @@ if(BUILD_TESTING)
 		event_flag_tests
 		hitch_cpu_tests
 		failed_files_tests
+		crash_report_tests
 		stream_guard_tests
 		crosscrease_online_tests
 		shader_recompiler_compute_tests

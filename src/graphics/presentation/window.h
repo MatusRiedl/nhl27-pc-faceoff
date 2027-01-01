@@ -10,6 +10,8 @@ class Presenter;
 
 [[nodiscard]] Presenter& WindowInit(uint32_t width, uint32_t height);
 void                     WindowRun();
+// Any thread: asks the window to close, as its close button does.
+void                     WindowClose();
 void                     WindowShutdown();
 
 } // namespace Libs::Graphics

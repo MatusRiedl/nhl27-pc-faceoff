@@ -1010,6 +1010,31 @@ void ValidateTranslateOptions(const TranslateOptions& options) {
 
 } // namespace
 
+// NHL 27 paints hair in cut scenes in two steps: 162ba469 before depth of field and motion blur, but
+// only outside a "focus" depth range, and 52c250c0 after the blur, inside that range. The game's range
+// is fixed and covers almost every distance (about 4 m to the far end), also where the camera really
+// blurs, so beards and hair stay sharp on a blurred head: the "black dots on faces". Match play paints
+// all hair before the blur (aa73ebe4). Do the same here: the first step keeps every hair pixel (empty
+// range) and the second one drops them all.
+static bool CorrectHairPaste(uint64_t hash, const Decoder::Instruction& inst, Decoder::Instruction& out) {
+	const bool early = hash == 0x162ba4691a6114abull && inst.pc == 0xfcu &&
+	                   inst.opcode == Decoder::Opcode::V_CMP_GE_F32;
+	const bool late = hash == 0x52c250c031da2171ull && inst.pc == 0xccu &&
+	                  inst.opcode == Decoder::Opcode::V_CMP_GT_F32;
+	if (!early && !late) {
+		return false;
+	}
+	// Only the range limit changes (depth is 0..1). A constant result would let the optimizer drop the
+	// images, and the resource list would no longer match the shader.
+	Decoder::Operand limit;
+	limit.kind  = Decoder::OperandKind::FloatInlineConstant;
+	limit.value = std::bit_cast<uint32_t>(early ? -1.0f : 2.0f); // -1 >= depth: never; 2 > depth: always
+	out         = inst;
+	out.src0    = limit;
+	std::printf("NHL27HAIR: %s\n", early ? "all hair is painted before the blur" : "late hair step is off");
+	return true;
+}
+
 IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& cfg,
                              const TranslateOptions& options) {
 	ValidateTranslateOptions(options);
@@ -1439,6 +1464,11 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 				translator.TranslateEmbeddedFetch(instruction, static_cast<uint32_t>(resource),
 				                                  embedded->components,
 				                                  options.input_info.vertex->resources[resource]);
+				continue;
+			}
+			Decoder::Instruction corrected;
+			if (CorrectHairPaste(options.shader_hash, instruction, corrected)) {
+				translator.TranslateInstruction(corrected);
 				continue;
 			}
 			translator.TranslateInstruction(instruction);

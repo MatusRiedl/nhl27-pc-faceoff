@@ -1,6 +1,7 @@
 #ifndef COMMON_STARTCLOCK_H_
 #define COMMON_STARTCLOCK_H_
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -17,6 +18,12 @@ inline double StartClockMs() {
 inline void StartMark(const char* what) {
 	std::printf("NHL27STARTTIME %s t=%.0f ms\n", what, StartClockMs());
 	std::fflush(stdout);
+}
+
+// What the start is doing before the game's first picture, for the window title (nullptr: nothing to say).
+inline std::atomic<const char*>& StartStage() {
+	static std::atomic<const char*> stage {nullptr};
+	return stage;
 }
 
 // The wait for the shader start-up (the pipeline cache sets it; empty when there is none).

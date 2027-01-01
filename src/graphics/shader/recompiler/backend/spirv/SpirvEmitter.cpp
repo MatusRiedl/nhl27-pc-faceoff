@@ -3,10 +3,13 @@
 #include "common/assert.h"
 #include "graphics/shader/recompiler/backend/spirv/spirvEmitterInternal.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "graphics/shader/recompiler/ir/passes/WaveHalves.h"
+#include "graphics/shader/shader.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <unordered_set>
 
 namespace Libs::Graphics::ShaderRecompiler::Spirv {
 
@@ -187,7 +190,10 @@ void ValidateNativeProgram(const IR::Program& program, bool lds_storage) {
 	expected[static_cast<size_t>(Kind::SharedMemory)] = uses_lds && lds_storage;
 	expected[static_cast<size_t>(Kind::BdaPagetable)] = program.info.uses_dma;
 	expected[static_cast<size_t>(Kind::FaultBuffer)] = program.info.uses_dma;
-	expected[static_cast<size_t>(Kind::FlattenedSrt)] = uses_flattened_srt;
+	const bool uniform_srt = uses_flattened_srt && Emitter::ReadsInputTableAsUniform(program);
+	expected[static_cast<size_t>(Kind::FlattenedSrtUniform)] = uniform_srt;
+	expected[static_cast<size_t>(Kind::FlattenedSrt)] =
+	    uniform_srt ? Emitter::UsesDescriptorMaps(program) : uses_flattened_srt;
 	expected[static_cast<size_t>(Kind::ShaderData)] =
 	    program.bindings.ShaderDataDwords() != 0 && !program.bindings.UsesPushData();
 	uint64_t descriptor_mask = 0;
@@ -313,6 +319,89 @@ void AnalyzeLaneSlotLds(IR::Program& program) {
 	info.function_lds_dwords     = (end + 3u) / 4u;
 }
 
+// From yotei-port (GPL-2.0).
+// Whether a load or atomic can follow a store. A wave sees its own stores, other subgroups need not.
+// shortcut: any two accesses count as the same memory, compare resources if a costly shader needs it.
+bool LoadFollowsStore(const IR::BlockList& blocks) {
+	std::unordered_set<const IR::Block*> stored; // Blocks a store can come before.
+	for (bool changed = true; changed;) {
+		changed = false;
+		for (const auto* block: blocks) {
+			bool open = stored.contains(block);
+			for (const auto& inst: *block) {
+				const auto op      = inst.GetOpcode();
+				const auto buffer  = IR::BufferAccessOf(op);
+				const auto address = IR::AddressOpcodeInfoOf(op).access;
+				const auto image   = IR::ImageOpcodeInfoOf(op).access;
+				const bool atomic =
+				    buffer == IR::BufferAccess::Atomic || image == IR::ImageAccess::Atomic;
+				if (open &&
+				    (atomic || buffer == IR::BufferAccess::Read ||
+				     address == IR::AddressAccess::Read || image == IR::ImageAccess::Read ||
+				     op == IR::ValueOpcode::BvhIntersect)) {
+					return true;
+				}
+				open |= atomic || buffer == IR::BufferAccess::Write ||
+				        address == IR::AddressAccess::Write || image == IR::ImageAccess::Write;
+			}
+			if (!open) continue;
+			for (const auto* next: block->ImmSuccessors()) changed |= stored.insert(next).second;
+		}
+	}
+	return false;
+}
+
+// Whether the halves of each wave can run as subgroups of their own with the same result: no lane may
+// depend on another. LanesIgnoreGrouping judges the branches, as code behind a branch on EXEC can restore
+// EXEC or set scalar values for all lanes, and then a half without a live lane would miss it.
+bool RunsHalvesAlone(const IR::Program& program, const ShaderWorkgroupInputInfo* workgroup) {
+	if (!ShaderSplitWaves() || program.stage != ShaderType::Compute || program.wave_size != 64u ||
+	    workgroup == nullptr || workgroup->host_subgroup_size != 32u ||
+	    program.dispatcher_fallback) {
+		return false;
+	}
+	const uint64_t x     = std::max(workgroup->threads_num[0], 1u);
+	const uint64_t y     = std::max(workgroup->threads_num[1], 1u);
+	const uint64_t z     = std::max(workgroup->threads_num[2], 1u);
+	const uint64_t total = x * y * z;
+	if (total < 64u || total > 1024u || x > 1024u || y > 1024u || z > 64u) {
+		return false;
+	}
+	const auto& info = program.info;
+	if (info.uses_lds || info.uses_gds || info.uses_swizzle || info.subgroup_ballot ||
+	    info.subgroup_shuffle || info.subgroup_arithmetic || info.subgroup_local_invocation_id ||
+	    info.subgroup_barrier || info.compute_derivatives || info.bvh || info.function_lds) {
+		return false;
+	}
+	using Op = IR::ValueOpcode;
+	for (const auto* block: program.blocks) {
+		for (const auto& inst: *block) {
+			switch (inst.GetOpcode()) {
+				case Op::Barrier:
+				case Op::StoreCompletion:
+				case Op::SubgroupUMinU32:
+				case Op::Ballot:
+				case Op::ReadFirstLane:
+				case Op::ReadLane:
+				case Op::WriteLane:
+				case Op::WaveReduceU32:
+				case Op::LaneId:
+				case Op::DppMoveU32:
+				case Op::DppUpdateU32:
+				case Op::SwizzleU32:
+				case Op::Permlane16U32:
+				case Op::PermuteU32:
+				case Op::BpermuteU32:
+				case Op::DataAppend:
+				case Op::DataConsume:
+				case Op::MeshAllocate: return false;
+				default: break;
+			}
+		}
+	}
+	return !LoadFollowsStore(program.blocks) && IR::LanesIgnoreGrouping(program.blocks);
+}
+
 } // namespace
 
 std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo input_info,
@@ -343,7 +432,8 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	}
 	const auto* workgroup = ShaderWorkgroupInput(program.stage, input_info);
 	state.lane_count =
-	    workgroup != nullptr && program.wave_size == 64u && workgroup->host_subgroup_size == 32u
+	    workgroup != nullptr && program.wave_size == 64u && workgroup->host_subgroup_size == 32u &&
+	            !RunsHalvesAlone(program, workgroup)
 	        ? 2u
 	        : 1u;
 	DefineModule(state);

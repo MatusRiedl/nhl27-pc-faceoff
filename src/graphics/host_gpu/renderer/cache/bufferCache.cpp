@@ -33,7 +33,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <bit>
 #include <memory>
+#include <tuple>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -149,12 +151,18 @@ std::atomic<uint64_t> g_mem_retries {0};
 // KYTY_GC_DIRTY_AGE=N (test switch): when memory is critical, a card-written buffer is copied back only
 // after N cleaner ticks without use (about 33 ticks are one frame). Default 80, as before: the scan visits
 // only buffers that are idle for 80 ticks. Out of line: RunGarbageCollector keeps its control flow.
-[[gnu::noinline]] static bool GcDirtyOldEnough(bool evict_dirty, uint64_t now, uint64_t last_used) noexcept {
+// KYTY_GC_DIRTY_MIN_KB=N: a smaller one stays on the card. Copying it back waits for the card (up to 170 ms
+// on a full one) and frees nothing that matters. Default 256; 0 = every size, as before.
+[[gnu::noinline]] static bool GcDirtyOldEnough(bool evict_dirty, uint64_t now, uint64_t last_used, uint64_t size) noexcept {
+	static const uint64_t min_size = [] {
+		const char* value = std::getenv("KYTY_GC_DIRTY_MIN_KB");
+		return (value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {256}) << 10u;
+	}();
 	static const uint64_t age = [] {
 		const char* value = std::getenv("KYTY_GC_DIRTY_AGE");
 		return value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {80};
 	}();
-	return evict_dirty && now - std::min(now, last_used) >= age;
+	return evict_dirty && size >= min_size && now - std::min(now, last_used) >= age;
 }
 
 // One line for each cleaner pass that copied card-written buffers back: how many, how big, how long.
@@ -227,6 +235,7 @@ bool PerfStatsEnabled() {
 enum RdSplitPart : size_t { RdHop, RdLambda, RdFinish, RdCopy, RdFlush, RdBack, RdRetry, RdWait, RdHop2, RdPub, RdParts };
 
 struct RdSplitTrace {
+	uint64_t writer = 0; // Hash of the shader that wrote the page (KYTY_DBG_READ_CENSUS).
 	uint64_t ns[RdParts] {};
 	uint64_t entered     = 0;
 	uint64_t left        = 0;
@@ -310,6 +319,50 @@ void RdSplitCommit(const RdSplitTrace& trace, bool is_write, uint64_t total_ns) 
 	stat.writer_done.fetch_add(trace.writer_done ? 1 : 0, std::memory_order_relaxed);
 	stat.bytes.fetch_add(trace.bytes, std::memory_order_relaxed);
 	stat.total_ns.fetch_add(total_ns, std::memory_order_relaxed);
+}
+
+// NHL27RDFROM (KYTY_DBG_READ_CENSUS=1 with KYTY_PERF_STATS=1): which game code reads card-written memory
+// (fault = its address), what wrote it, and how many reads hit a page that was also read 4 to 60 ms before
+// (again): such pages could be copied ahead of the read. Every 5 s, the ten most expensive.
+bool RdCensusEnabled() {
+	static const bool on = std::getenv("KYTY_DBG_READ_CENSUS") != nullptr;
+	return on;
+}
+
+void RdCensus(uint64_t rip, uint64_t writer, bool is_write, uint64_t vaddr, uint64_t bytes, uint64_t ns) {
+	struct Entry {
+		uint64_t n = 0, again = 0, bytes = 0, ns = 0, last = 0;
+	};
+	static std::mutex                                                   lock;
+	static std::map<std::tuple<uint64_t, uint64_t, bool>, Entry>        entries;
+	static std::unordered_map<uint64_t, uint64_t>                       pages;
+	static uint64_t                                                     printed = 0;
+	const uint64_t                                                      now     = FrameBreakdown::NowNs();
+	std::scoped_lock                                                    guard(lock);
+	auto&                                                               entry = entries[{rip, writer, is_write}];
+	auto&                                                               seen  = pages[vaddr & ~(TRACKER_PAGE_SIZE - 1)];
+	entry.n++;
+	entry.again += now - seen >= 4000000 && now - seen <= 60000000 ? 1 : 0;
+	entry.bytes += bytes;
+	entry.ns += ns;
+	entry.last = vaddr;
+	seen       = now;
+	if (now - printed < 5000000000ull) {
+		return;
+	}
+	printed = now;
+	std::vector<std::pair<std::tuple<uint64_t, uint64_t, bool>, Entry>> top(entries.begin(), entries.end());
+	std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+	for (size_t i = 0; i < top.size() && i < 10; ++i) {
+		const auto& [key, e] = top[i];
+		std::printf("NHL27RDFROM: %s rip=0x%llx writer=%016llx n=%llu again=%llu KiB=%llu ms=%.1f last=0x%llx\n",
+		            std::get<2>(key) ? "write" : "read", static_cast<unsigned long long>(std::get<0>(key)),
+		            static_cast<unsigned long long>(std::get<1>(key)), static_cast<unsigned long long>(e.n),
+		            static_cast<unsigned long long>(e.again), static_cast<unsigned long long>(e.bytes / 1024),
+		            static_cast<double>(e.ns) / 1e6, static_cast<unsigned long long>(e.last));
+	}
+	entries.clear();
+	pages.clear();
 }
 
 void RdSplitPrint(uint64_t flips, uint64_t tick) {
@@ -925,6 +978,9 @@ void BufferCache::ForgetGpuWrite(uint64_t vaddr, uint64_t size) {
 
 void BufferCache::WriteDataBuffer(Buffer& buffer, uint64_t address, const void* source,
                                   uint64_t size) {
+	if (m_split_count != 0) {
+		CompleteSplitReadsBeforeWrite(address, size);
+	}
 	auto* bytes = static_cast<const uint8_t*>(source);
 	// A readback on the second queue waits for the buffer's last writer only: without this, one
 	// that followed a label write (TryWriteLabel) copied the buffer before the label's copy ran
@@ -1063,8 +1119,8 @@ void BufferCache::DeleteBuffer(BufferId id) {
 	if (IsBufferInvalid(id)) {
 		return;
 	}
-	if (m_async_count.load(std::memory_order_acquire) != 0) {
-		WaitAsyncReadbacksOf(id);
+	if (m_split_count != 0) {
+		CompleteSplitReadsOf(id);
 	}
 	PerfCount(PerfEvent::BufferDelete);
 	BigBufferLog("delete", m_slot_buffers[id].CpuAddress(), m_slot_buffers[id].Size(), nullptr);
@@ -1351,8 +1407,136 @@ static std::atomic<uint32_t> g_async_keep_reported {0};
 	return size <= (uint64_t {4} << 20u) && g_async_keep_reported.load(std::memory_order_relaxed) < 64;
 }
 
+// One read of finished data (AsyncReadback). The first of the guest thread and the execution thread that needs the
+// bytes waits for the copy and publishes it. Its staging buffer goes with it back to m_split_free.
+struct BufferCache::SplitRead {
+	std::mutex                   mutex;
+	bool                         done      = false;
+	uint64_t                     wait_tick = 0;
+	uint64_t                     capacity  = 0;
+	BufferId                     buffer_id = NULL_BUFFER_ID;
+	vk::CommandBuffer            command   = nullptr;
+	vk::Fence                    fence     = nullptr;
+	std::unique_ptr<Buffer>      staging;
+	Common::UniqueFunction<void> publish;
+};
+static std::atomic<uint64_t> g_split_reads {0};
+static std::atomic<uint64_t> g_split_gpu_wait_ns {0};
+
+std::shared_ptr<BufferCache::SplitRead> BufferCache::TakeSplitRead(uint64_t bytes) {
+	constexpr uint64_t MinBytes = 64 * 1024;
+	constexpr uint64_t MaxBytes = 1024 * 1024;
+	if (bytes > MaxBytes || m_graphics.readback_queues[1] == nullptr) {
+		return nullptr;
+	}
+	std::shared_ptr<SplitRead> split;
+	// Not one that its guest thread still holds: that thread may yet look at it.
+	const auto unused = std::ranges::find_if(m_split_free, [](const auto& free) { return free.use_count() == 1; });
+	if (unused != m_split_free.end()) {
+		std::atomic_thread_fence(std::memory_order_acquire);
+		split = std::move(*unused);
+		m_split_free.erase(unused);
+	} else {
+		if (m_split_pool == nullptr) {
+			vk::CommandPoolCreateInfo pool_info {};
+			pool_info.flags            = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
+			pool_info.queueFamilyIndex = m_graphics.readback_families[1];
+			if (m_graphics.device.createCommandPool(&pool_info, nullptr, &m_split_pool) != vk::Result::eSuccess) {
+				m_split_pool = nullptr;
+				return nullptr;
+			}
+		}
+		split = std::make_shared<SplitRead>();
+		vk::CommandBufferAllocateInfo alloc {};
+		alloc.commandPool        = m_split_pool;
+		alloc.level              = vk::CommandBufferLevel::ePrimary;
+		alloc.commandBufferCount = 1;
+		vk::FenceCreateInfo fence_info {};
+		if (m_graphics.device.allocateCommandBuffers(&alloc, &split->command) != vk::Result::eSuccess ||
+		    m_graphics.device.createFence(&fence_info, nullptr, &split->fence) != vk::Result::eSuccess) {
+			return nullptr;
+		}
+	}
+	if (split->capacity < bytes) {
+		split->capacity = std::max(MinBytes, std::bit_ceil(bytes));
+		split->staging  = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
+		                                           vk::BufferUsageFlagBits::eTransferDst, split->capacity);
+	}
+	split->done = false;
+	return split;
+}
+
+bool BufferCache::SubmitSplitRead(SplitRead& split, const Buffer& source, std::span<const vk::BufferCopy> copies,
+                                  uint64_t wait_tick) {
+	vk::CommandBufferBeginInfo begin {};
+	begin.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
+	if (split.command.begin(&begin) != vk::Result::eSuccess) {
+		return false;
+	}
+	split.command.copyBuffer(source.Handle(), split.staging->Handle(), static_cast<uint32_t>(copies.size()), copies.data());
+	vk::MemoryBarrier host {};
+	host.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+	host.dstAccessMask = vk::AccessFlagBits::eHostRead;
+	split.command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, 1, &host, 0,
+	                              nullptr, 0, nullptr);
+	if (split.command.end() != vk::Result::eSuccess) {
+		return false;
+	}
+	// The writer has finished (the caller checked); the wait gives the copy its memory dependency.
+	const auto                      semaphore = m_scheduler.GetMasterSemaphore().Handle();
+	const vk::PipelineStageFlags    stage     = vk::PipelineStageFlagBits::eTransfer;
+	vk::TimelineSemaphoreSubmitInfo timeline {};
+	timeline.waitSemaphoreValueCount = 1;
+	timeline.pWaitSemaphoreValues    = &wait_tick;
+	vk::SubmitInfo submit {};
+	submit.pNext              = &timeline;
+	submit.waitSemaphoreCount = 1;
+	submit.pWaitSemaphores    = &semaphore;
+	submit.pWaitDstStageMask  = &stage;
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers    = &split.command;
+	const auto                           asked = Common::HopTrace::NowNs();
+	Common::LockGuard                    lock(m_graphics.queue_mutex);
+	const Common::HopTrace::QueueOpScope queue_op(Common::HopTrace::QueueOp::Readback, asked);
+	return m_graphics.readback_queues[1].submit(1, &submit, split.fence) == vk::Result::eSuccess;
+}
+
+void BufferCache::CompleteSplitRead(SplitRead& split) {
+	const std::scoped_lock lock(split.mutex);
+	if (split.done) {
+		return;
+	}
+	EXIT_NOT_IMPLEMENTED(ReadbackFenceWait(m_graphics, split.fence) != vk::Result::eSuccess);
+	// Older asynchronous downloads of these bytes publish first, as on the synchronous path.
+	m_scheduler.WaitPriorityOperations(split.wait_tick);
+	split.publish();
+	split.publish = {};
+	split.done    = true;
+}
+
+// GPU thread: a write recorded now must not reach the card before a copy of the old bytes has finished.
+void BufferCache::CompleteSplitReadsBeforeWrite(uint64_t vaddr, uint64_t size) {
+	for (const auto& read: m_pending_guest_reads) {
+		if (read.split != nullptr && read.vaddr < vaddr + size && vaddr < read.vaddr + read.size) {
+			const auto start = FrameBreakdown::NowNs();
+			CompleteSplitRead(*read.split);
+			g_split_gpu_wait_ns.fetch_add(FrameBreakdown::NowNs() - start, std::memory_order_relaxed);
+		}
+	}
+}
+
+// GPU thread: a buffer that a copy still reads must not go away.
+void BufferCache::CompleteSplitReadsOf(BufferId id) {
+	for (const auto& read: m_pending_guest_reads) {
+		if (read.split != nullptr && read.split->buffer_id == id) {
+			CompleteSplitRead(*read.split);
+		}
+	}
+}
+
 template <bool async, bool merge>
-bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size) {
+bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+                                       [[maybe_unused]] std::shared_ptr<SplitRead>* split) {
 	static_assert(async || !merge);
 	DropGpuFills(vaddr, size);
 	// The publish writes only what is still mapped by then (unmaps no longer wait for it).
@@ -1360,8 +1544,7 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	std::vector<vk::BufferCopy> copies;
 	uint64_t                    total_size     = 0;
 	const auto                  buffer_address = buffer.CpuAddress();
-	m_memory_tracker.ForEachDownloadRange<false>(
-	    vaddr, size, [&](uint64_t address, uint64_t bytes) noexcept {
+	const auto collect = [&](uint64_t address, uint64_t bytes) noexcept {
 		    m_memory_tracker.ValidateGpuDirtyPages(m_gpu_modified_ranges, address, bytes,
 		                                           "buffer download");
 		    m_gpu_modified_ranges.ForEachInRange(address, bytes, [&](uint64_t start, uint64_t end) {
@@ -1374,7 +1557,16 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		    PublishGpuRangesVersion();
 		    ForgetColorMetadataChecks(address, bytes);
 
-	    });
+	    };
+	m_memory_tracker.ForEachDownloadRange<false>(vaddr, size, collect);
+	if constexpr (async && !merge) {
+		if (split != nullptr && !copies.empty()) {
+			for (const auto page: m_group_reads) {
+				DropGpuFills(page, TRACKER_PAGE_SIZE);
+				m_memory_tracker.ForEachDownloadRange<false>(page, TRACKER_PAGE_SIZE, collect);
+			}
+		}
+	}
 	m_last_download_bytes = 0;
 	if (copies.empty()) {
 		return false;
@@ -1456,16 +1648,29 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferDownloadBytes, total_size);
 
 
-	auto [mapped, offset] = m_download_buffer.Map(total_size, 64);
+	std::shared_ptr<SplitRead> split_read;
+	if constexpr (async && !merge) {
+		if (split != nullptr) {
+			split_read = TakeSplitRead(total_size);
+		}
+	}
+	uint8_t*                mapped = nullptr;
+	uint64_t                offset = 0;
 	std::unique_ptr<Buffer> temporary;
-	if (mapped == nullptr) {
+	if (split_read != nullptr) {
+		mapped = split_read->staging->Mapped().data();
+	} else {
+		std::tie(mapped, offset) = m_download_buffer.Map(total_size, 64);
+	}
+	if (split_read != nullptr) {
+	} else if (mapped == nullptr) {
 		temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
 		                                     vk::BufferUsageFlagBits::eTransferDst, total_size);
 		mapped = temporary->Mapped().data();
 	} else {
 		m_download_buffer.Commit();
 	}
-	const auto& download = temporary ? *temporary : m_download_buffer;
+	const Buffer& download = split_read != nullptr ? *split_read->staging : temporary ? *temporary : m_download_buffer;
 	for (auto& copy: copies) {
 		copy.dstOffset += offset;
 	}
@@ -1486,9 +1691,10 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 		}
 	}
 	auto publish = [this, mapped, offset, total_size, buffer_address, copies = copies, unmap_sequence,
+	                staging = split_read != nullptr ? split_read->staging.get() : nullptr,
 	                owner = std::move(temporary), snapshot = std::move(snapshot)]() mutable {
 		const auto publish_start = async && PerfStatsEnabled() ? FrameBreakdown::NowNs() : 0;
-		(owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
+		(staging != nullptr ? *staging : owner ? *owner : m_download_buffer).Invalidate(offset, total_size);
 		uint64_t at = 0;
 		for (const auto& copy: copies) {
 			const auto* gpu = mapped + (copy.dstOffset - offset);
@@ -1535,6 +1741,18 @@ bool BufferCache::DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t 
 			g_rd_publish_ns.fetch_add(FrameBreakdown::NowNs() - publish_start, std::memory_order_relaxed);
 		}
 	};
+	if constexpr (async && !merge) {
+		if (split_read != nullptr) {
+			split_read->wait_tick = buffer.last_write_tick;
+			split_read->publish   = std::move(publish);
+			// The ordinary way is no longer open here: the bytes left the dirty ranges, and a failed submission
+			// on this queue means a lost card.
+			EXIT_NOT_IMPLEMENTED(!SubmitSplitRead(*split_read, buffer, copies, split_read->wait_tick));
+			g_split_reads.fetch_add(1, std::memory_order_relaxed);
+			*split = std::move(split_read);
+			return true;
+		}
+	}
 	ReadbackWaitNote wait_note;
 	if constexpr (!async) {
 		const uint64_t wait_tick = buffer.last_write_tick;
@@ -1746,6 +1964,13 @@ static uint64_t BdaTableStartSize() {
 	return std::min<uint64_t>(start, BufferCache::BDA_PAGETABLE_SIZE);
 }
 
+static uint64_t DirectUploadBytes() {
+	if (const char* value = std::getenv("KYTY_UPLOAD_DIRECT"); value != nullptr) {
+		return std::min<uint64_t>(std::strtoull(value, nullptr, 10), 1024) * MiB;
+	}
+	return 0;
+}
+
 BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
                          PageManager& page_manager, TextureCache& texture_cache)
     : m_graphics(graphics), m_scheduler(scheduler), m_fault_manager(graphics, scheduler, *this),
@@ -1759,6 +1984,18 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
       m_texture_cache(texture_cache) {
 	std::memset(m_gds_buffer.Mapped().data(), 0, static_cast<size_t>(m_gds_buffer.Size()));
+	// KYTY_UPLOAD_DIRECT=<MB>: the CPU writes uploads of game buffers into the card's own memory (Resizable BAR), so the
+	// card copies them at the speed of its memory and does not wait for the bus (about 16 MB a frame: 0.7 -> 0.26 ms of
+	// card time in play). Off by default: two of eight test
+	// games with it had a 40 % slower draw thread, cause unknown.
+	if (const uint64_t ring = DirectUploadBytes(); ring != 0) {
+		m_direct_staging = std::make_unique<StreamBuffer>(graphics, scheduler, MemoryUsage::Stream, ring);
+		if (!m_direct_staging->IsCoherent()) {
+			m_direct_staging.reset();
+		}
+	}
+	std::printf("NHL27UPLOAD: direct uploads, %llu MB\n",
+	            static_cast<unsigned long long>(m_direct_staging ? m_direct_staging->Size() / MiB : 0));
 	m_gds_buffer.Flush(0, m_gds_buffer.Size());
 	SetVulkanObjectNameF(m_graphics.device, m_bda_pagetable_buffer->Handle(),
 	                     "BDA Page Table Buffer");
@@ -1783,6 +2020,8 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
 	const auto critical  = std::min(budget - 2 * threshold / 10, budget - GiB / 2);
 	m_trigger_gc_memory  = static_cast<uint64_t>(std::max<int64_t>(expected, GiB));
 	m_critical_gc_memory = static_cast<uint64_t>(std::max<int64_t>(critical, 2 * GiB));
+	m_start_trigger      = m_trigger_gc_memory;
+	m_start_critical     = m_critical_gc_memory;
 }
 
 BufferCache::~BufferCache() {
@@ -2068,26 +2307,109 @@ void BufferCache::FinishPendingGuestReads(uint64_t vaddr, uint64_t size) {
 			if (finished) cache->RebuildPendingReadRanges();
 		}
 	} rebuild {this};
+	std::vector<std::pair<uint64_t, uint64_t>> ranges;
 	for (size_t i = 0; i < m_pending_guest_reads.size();) {
 		const auto read = m_pending_guest_reads[i];
 		if (!(read.vaddr < vaddr + size && vaddr < read.vaddr + read.size)) {
 			++i;
 			continue;
 		}
-		m_pending_guest_reads.erase(m_pending_guest_reads.begin() + static_cast<ptrdiff_t>(i));
+		ranges.clear();
 		// The publish wrote the downloaded bytes to guest memory. Pages the GPU wrote again since
 		// keep their protection, like ForgetGpuWrite.
-		m_scheduler.WaitPriorityOperations(read.tick);
-		m_pending_guest_read_count.fetch_sub(1, std::memory_order_release);
+		if (read.split != nullptr) {
+			const auto start = FrameBreakdown::NowNs();
+			CompleteSplitRead(*read.split);
+			g_split_gpu_wait_ns.fetch_add(FrameBreakdown::NowNs() - start, std::memory_order_relaxed);
+			(void)m_graphics.device.resetFences(1, &read.split->fence);
+			(void)read.split->command.reset({});
+			// All ranges of one copy finish together (KYTY_READ_GROUP).
+			std::erase_if(m_pending_guest_reads, [&](const PendingGuestRead& other) {
+				if (other.split != read.split) {
+					return false;
+				}
+				ranges.emplace_back(other.vaddr, other.size);
+				return true;
+			});
+			m_split_free.push_back(read.split);
+			m_split_count--;
+			i = 0;
+		} else {
+			m_pending_guest_reads.erase(m_pending_guest_reads.begin() + static_cast<ptrdiff_t>(i));
+			ranges.emplace_back(read.vaddr, read.size);
+			m_scheduler.WaitPriorityOperations(read.tick);
+		}
+		m_pending_guest_read_count.fetch_sub(ranges.size(), std::memory_order_release);
 		rebuild.finished = true;
-		const auto first = read.vaddr & ~(TRACKER_PAGE_SIZE - 1);
-		const auto last  = (read.vaddr + read.size + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1);
-		for (auto page = first; page < last; page += TRACKER_PAGE_SIZE) {
-			if (!m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) &&
-			    !OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
-				m_memory_tracker.UnmarkRegionAsGpuModified(page, TRACKER_PAGE_SIZE);
+		for (const auto& [begin, bytes]: ranges) {
+			const auto first = begin & ~(TRACKER_PAGE_SIZE - 1);
+			const auto last  = (begin + bytes + TRACKER_PAGE_SIZE - 1) & ~(TRACKER_PAGE_SIZE - 1);
+			for (auto page = first; page < last; page += TRACKER_PAGE_SIZE) {
+				if (!m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) &&
+				    !OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
+					m_memory_tracker.UnmarkRegionAsGpuModified(page, TRACKER_PAGE_SIZE);
+				}
 			}
 		}
+	}
+}
+
+// KYTY_READ_GROUP=1: NHL 27 reads the same 14 or so card-written pages in each frame, and each read was a round
+// trip of its own (0.1 ms on a game thread). The first read of a frame takes along the pages of the same buffer
+// that the game keeps reading. The writer of all bytes of the buffer has finished then (split reads only).
+static bool ReadGroupEnabled() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_READ_GROUP");
+		return value != nullptr && value[0] == '1';
+	}();
+	return on;
+}
+
+[[gnu::noinline]] void BufferCache::NoteGuestRead(uint64_t page) {
+	const auto now = FrameBreakdown::NowNs();
+	if (m_read_history.size() > 4096) {
+		std::erase_if(m_read_history, [now](const auto& entry) { return now - entry.second.last_ns > 1000000000ull; });
+	}
+	auto&      entry = m_read_history[page];
+	const auto gap   = now - entry.last_ns;
+	if (gap >= 2000000) {
+		entry.streak = gap <= 100000000 ? entry.streak + 1 : 0;
+	}
+	entry.last_ns = now;
+	entry.credit  = entry.streak >= 3 ? 60 : 0;
+}
+
+[[gnu::noinline]] void BufferCache::PickGroupReads(const Buffer& buffer, uint64_t skip_begin, uint64_t skip_end) {
+	constexpr size_t MaxPages = 64;
+	m_group_reads.clear();
+	const auto now   = FrameBreakdown::NowNs();
+	const auto begin = buffer.CpuAddress();
+	const auto end   = begin + buffer.Size();
+	for (auto it = m_read_history.lower_bound(begin); it != m_read_history.end() && it->first + TRACKER_PAGE_SIZE <= end;
+	     ++it) {
+		auto& [page, entry] = *it;
+		if (entry.credit == 0 || now - entry.last_ns > 100000000 || (page >= skip_begin && page < skip_end) ||
+		    !m_gpu_modified_ranges.Intersects(page, TRACKER_PAGE_SIZE) ||
+		    OverlapsPendingGuestRead(page, TRACKER_PAGE_SIZE)) {
+			continue;
+		}
+		entry.credit--;
+		entry.last_ns = now;
+		m_group_reads.push_back(page);
+		if (m_group_reads.size() == MaxPages) {
+			break;
+		}
+	}
+	static uint64_t printed = 0;
+	static uint64_t reads   = 0;
+	static uint64_t pages   = 0;
+	reads++;
+	pages += m_group_reads.size();
+	if (now - printed > 5000000000ull) {
+		std::printf("NHL27READGROUP: reads=%llu with %llu more pages, known pages %zu\n",
+		            static_cast<unsigned long long>(reads), static_cast<unsigned long long>(pages), m_read_history.size());
+		printed = now;
+		reads = pages = 0;
 	}
 }
 
@@ -2220,56 +2542,6 @@ void BufferCache::NoteDirtyRead(uint64_t vaddr, uint64_t size) {
 	}
 }
 
-// Experiment AsyncReadback (KYTY_ASYNC_READBACK): see BufferCache::ReadMemory.
-struct BufferCache::AsyncReadback {
-	uint64_t                                    vaddr          = 0;
-	uint64_t                                    size           = 0;
-	bool                                        is_write       = false;
-	bool                                        stale          = false;
-	BufferId                                    buffer_id      = NULL_BUFFER_ID;
-	uint64_t                                    buffer_address = 0;
-	uint64_t                                    wait_tick      = 0;
-	uint64_t                                    total          = 0;
-	vk::CommandBuffer                           command        = nullptr;
-	vk::Fence                                   fence          = nullptr;
-	std::unique_ptr<Buffer>                     staging;
-	std::vector<vk::BufferCopy>                 copies;
-	std::vector<std::pair<uint64_t, uint64_t>>  ranges; // download ranges (address, bytes)
-};
-
-namespace {
-// NHL27ASYNCRB (KYTY_PERF_STATS): async readbacks every 5 s.
-struct AsyncReadbackStats {
-	std::atomic<uint64_t> started {0};
-	std::atomic<uint64_t> stale {0};
-	std::atomic<uint64_t> sync {0};
-	std::atomic<uint64_t> wait_ns {0};
-	std::atomic<int64_t>  last_print_ms {0};
-};
-AsyncReadbackStats g_async_rb_stats;
-
-void AsyncReadbackMaybePrint() {
-	if (!FrameBreakdown::Enabled()) return;
-	auto&      s      = g_async_rb_stats;
-	const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-	                        std::chrono::steady_clock::now().time_since_epoch()).count();
-	const auto last = s.last_print_ms.load(std::memory_order_relaxed);
-	if (last == 0) {
-		s.last_print_ms.store(now_ms, std::memory_order_relaxed);
-		return;
-	}
-	if (now_ms - last < 5000) return;
-	s.last_print_ms.store(now_ms, std::memory_order_relaxed);
-	std::printf("NHL27ASYNCRB: window=%.1fs started=%llu stale=%llu sync=%llu guest_wait_ms=%.1f\n",
-	            static_cast<double>(now_ms - last) / 1000.0,
-	            static_cast<unsigned long long>(s.started.exchange(0, std::memory_order_relaxed)),
-	            static_cast<unsigned long long>(s.stale.exchange(0, std::memory_order_relaxed)),
-	            static_cast<unsigned long long>(s.sync.exchange(0, std::memory_order_relaxed)),
-	            static_cast<double>(s.wait_ns.exchange(0, std::memory_order_relaxed)) / 1e6);
-	std::fflush(stdout);
-}
-} // namespace
-
 void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadCaller caller) {
 	if (!GuestGpu::IsGpuThread() && CommandScheduler::InDeferredOperation()) {
 		EXIT("unsupported buffer readback from an asynchronous GPU completion, "
@@ -2289,6 +2561,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 	// Experiment AsyncGuestReads: a guest thread's read is queued and submitted by the GPU
 	// thread, which then goes on recording; the guest thread waits for the copy itself.
 	uint64_t       async_tick = 0;
+	std::shared_ptr<SplitRead> split_read;
 	const uint64_t fault_rip = on_gpu ? static_cast<uint64_t>(g_write_tag)
 	                                : g_fault_rip != 0 ? g_fault_rip : static_cast<uint64_t>(WriteTag::Count);
 	const bool     split       = PerfStatsEnabled() && !on_gpu;
@@ -2302,10 +2575,13 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		uint64_t       retry_tick = 0;
 		const uint64_t split_sent = split ? FrameBreakdown::NowNs() : 0;
 		m_scheduler.Context().GetGpu().SendUrgentCommandSync([this, vaddr, size, is_write, caller, on_gpu, tid,
-		                                                      fault_rip, origin, &async_tick, attempt, &retry_tick,
+		                                                      fault_rip, origin, &async_tick, &split_read, attempt, &retry_tick,
 		                                                      split, &trace] {
 			const RdSplitLeave split_leave {split ? &trace.left : nullptr};
 			trace.entered = split ? FrameBreakdown::NowNs() : 0;
+			if (!on_gpu && attempt == 0 && ReadGroupEnabled()) {
+				NoteGuestRead(vaddr & ~(TRACKER_PAGE_SIZE - 1));
+			}
 			if (!m_pending_guest_reads.empty()) {
 				RdSplitSpan span(trace, RdFinish, split);
 				FinishPendingGuestReads(vaddr, size);
@@ -2317,6 +2593,16 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			const bool writer_done = buffer.last_write_tick == 0 || m_scheduler.IsFree(buffer.last_write_tick);
 			if (split && attempt == 0) {
 				trace.writer_done = writer_done;
+				if (RdCensusEnabled()) {
+					const auto page = vaddr & ~(TRACKER_PAGE_SIZE - 1);
+					for (size_t n = 0; n < m_writer_log.size(); ++n) {
+						const auto& rec = m_writer_log[(m_writer_head + m_writer_log.size() - 1 - n) % m_writer_log.size()];
+						if (rec.begin < page + TRACKER_PAGE_SIZE && page < rec.end) {
+							trace.writer = rec.hash;
+							break;
+						}
+					}
+				}
 			}
 			// KYTY_READBACK_WINDOW_KIB=<n> (upstream 1d5c8787 uses 512; default 0 = off): a read of
 			// GPU-written bytes widens to the aligned n KiB window of its buffer, on the asynchronous guest
@@ -2331,8 +2617,12 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 			}
 			// Experiment AsyncReadDoneSync: a finished writer needs no place in the main queue; the
 			// sync path below copies on the second queue while the main queue goes on.
+			// Experiment AsyncReadback: the same copy, but this thread goes on and the guest thread waits.
+			const bool done_sync  = writer_done && Common::Experiments::Enabled(Common::Experiments::AsyncReadDoneSync);
+			const bool split_copy = done_sync && buffer.last_write_tick != 0 &&
+			                        Common::Experiments::Enabled(Common::Experiments::AsyncReadback);
 			if (!is_write && !on_gpu && Common::Experiments::Enabled(Common::Experiments::AsyncGuestReads) &&
-			    !(writer_done && Common::Experiments::Enabled(Common::Experiments::AsyncReadDoneSync))) {
+			    (!done_sync || split_copy)) {
 				// The download covers whole tracker pages; so does the pending record. The bytes it
 				// carries are the GPU-written ones of those pages.
 				const auto first = read_vaddr & ~(TRACKER_PAGE_SIZE - 1);
@@ -2342,21 +2632,47 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 				                                     [&](uint64_t begin, uint64_t end) { bytes.emplace_back(begin, end); });
 				// Shared queries stay conservative while downloads move bytes out of the ordinary
 				// dirty ranges. Publish before DownloadBufferMemory removes those ranges.
-				m_pending_guest_read_count.fetch_add(1, std::memory_order_release);
+				m_group_reads.clear();
+				if (split_copy && ReadGroupEnabled() && !bytes.empty()) {
+					PickGroupReads(buffer, first, last);
+				}
+				std::vector<PendingGuestRead> group;
+				for (const auto page: m_group_reads) {
+					PendingGuestRead other {page, TRACKER_PAGE_SIZE, 0, {}, nullptr};
+					m_gpu_modified_ranges.ForEachInRange(
+					    page, TRACKER_PAGE_SIZE, [&](uint64_t begin, uint64_t end) { other.bytes.emplace_back(begin, end); });
+					group.push_back(std::move(other));
+				}
+				m_pending_guest_read_count.fetch_add(1 + group.size(), std::memory_order_release);
 				{
 					std::unique_lock ranges_lock(m_gpu_ranges_mutex);
 					m_pending_read_ranges.Add(first, last - first);
+					for (const auto& other: group) {
+						m_pending_read_ranges.Add(other.vaddr, other.size);
+					}
 					PublishGpuRangesVersion();
 				}
 				const bool async_downloaded = [&] {
 					RdSplitSpan span(trace, RdCopy, split);
-					return DownloadBufferMemory<true>(buffer, read_vaddr, read_size);
+					return DownloadBufferMemory<true>(buffer, read_vaddr, read_size, split_copy ? &split_read : nullptr);
 				}();
 				if (async_downloaded) {
 					trace.downloaded = true;
 					trace.bytes      = m_last_download_bytes;
+					for (auto& other: group) {
+						other.tick  = split_read != nullptr ? split_read->wait_tick : m_scheduler.CurrentTick();
+						other.split = split_read;
+						m_pending_guest_reads.push_back(std::move(other));
+					}
+					if (split_read != nullptr) {
+						split_read->buffer_id = FindBuffer(vaddr, size);
+						m_pending_guest_reads.push_back(
+						    {first, last - first, split_read->wait_tick, std::move(bytes), split_read});
+						m_split_count++;
+						return;
+					}
 					async_tick       = m_scheduler.CurrentTick();
-					m_pending_guest_reads.push_back({first, last - first, async_tick, std::move(bytes)});
+					m_pending_guest_reads.push_back({first, last - first, async_tick, std::move(bytes), nullptr});
 					g_scheduler_flush_sites[2].fetch_add(1, std::memory_order_relaxed);
 					{
 						RdSplitSpan span(trace, RdFlush, split);
@@ -2364,7 +2680,7 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 					}
 					Common::Timeline::Mark("async-guest-read", vaddr);
 				} else {
-					m_pending_guest_read_count.fetch_sub(1, std::memory_order_release);
+					m_pending_guest_read_count.fetch_sub(1 + group.size(), std::memory_order_release);
 					RebuildPendingReadRanges();
 				}
 				return;
@@ -2580,10 +2896,14 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		const uint64_t wait_start = RetryWriterSubmit(retry_tick);
 		RetryWriterWait(retry_tick, vaddr, attempt, wait_start);
 	}
-	if (async_tick != 0) {
+	if (async_tick != 0 || split_read != nullptr) {
 		{
 			RdSplitSpan span(trace, RdWait, split);
-			AsyncReadWait(async_tick);
+			if (split_read != nullptr) {
+				CompleteSplitRead(*split_read);
+			} else {
+				AsyncReadWait(async_tick);
+			}
 		}
 		const uint64_t split_sent = split ? FrameBreakdown::NowNs() : 0;
 		m_scheduler.Context().GetGpu().SendUrgentCommandSync([this, vaddr, size, split, &trace] {
@@ -2598,7 +2918,11 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, ReadC
 		}
 	}
 	if (split) {
-		RdSplitCommit(trace, is_write, FrameBreakdown::NowNs() - split_start);
+		const uint64_t split_ns = FrameBreakdown::NowNs() - split_start;
+		RdSplitCommit(trace, is_write, split_ns);
+		if (RdCensusEnabled()) {
+			RdCensus(fault_rip, trace.writer, is_write, vaddr, trace.bytes, split_ns);
+		}
 	}
 }
 
@@ -2725,39 +3049,12 @@ void BufferCachePrintReadWaits() {
 	const auto async_max = take_ms(s.async_max);
 	std::printf("NHL27RDWAIT: retry_n=%llu retry_ms=%.1f retry_max_ms=%.1f submit_ms=%.1f escapes=%llu "
 	            "escape_after_ms=%.1f escape_after_max_ms=%.1f async_n=%llu async_ms=%.1f async_max_ms=%.1f "
-	            "budget_ms=%llu\n",
+	            "budget_ms=%llu split_n=%llu split_draw_ms=%.1f\n",
 	            retry_n, retry_ms, retry_max, submit_ms, escapes, escape_ms, escape_mx, async_n, async_ms, async_max,
-	            static_cast<unsigned long long>(ReadWaitEscapeNs() / 1000000u));
+	            static_cast<unsigned long long>(ReadWaitEscapeNs() / 1000000u), take(g_split_reads),
+	            take_ms(g_split_gpu_wait_ns));
 	// NHL27EVFLAG rides on this 5 s call (it prints every 30 s), so the per-frame caller stays as it is.
 	Libs::LibKernel::EventFlag::PrintEventFlagStats();
-}
-
-void BufferCache::NoteAsyncReadbackWrite(uint64_t vaddr, uint64_t size) {
-	const auto       end = vaddr + size;
-	std::scoped_lock lock(m_async_mutex);
-	for (auto* readback: m_async_readbacks) {
-		for (const auto& [address, bytes]: readback->ranges) {
-			if (address < end && vaddr < address + bytes) {
-				readback->stale = true;
-				break;
-			}
-		}
-	}
-}
-
-// A buffer an async copy still reads must not be destroyed before the copy finished.
-void BufferCache::WaitAsyncReadbacksOf(BufferId id) {
-	std::vector<vk::Fence> fences;
-	{
-		std::scoped_lock lock(m_async_mutex);
-		for (const auto* readback: m_async_readbacks) {
-			if (readback->buffer_id == id) fences.push_back(readback->fence);
-		}
-	}
-	if (!fences.empty()) {
-		EXIT_NOT_IMPLEMENTED(m_graphics.device.waitForFences(static_cast<uint32_t>(fences.size()), fences.data(),
-		                                                     VK_TRUE, UINT64_MAX) != vk::Result::eSuccess);
-	}
 }
 
 BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
@@ -2775,6 +3072,38 @@ BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
 		}
 	}
 	return CreateBuffer(vaddr, size);
+}
+
+// KYTY_KEEP_ADDRESS_READS=0 (test switch): the collector ages these buffers like all others.
+[[gnu::noinline]] static bool KeepsAddressReads() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_KEEP_ADDRESS_READS");
+		return value == nullptr || value[0] != '0';
+	}();
+	return on;
+}
+
+// A read by address goes through the page table and touches no buffer. Without this the collector
+// removes buffers in constant use, and shaders read zero until the fault handler brings them back.
+// Port of yotei-port 03cd14ed and 2434cfd4; AnyKyty (Jan Slegl) found the same fault.
+void BufferCache::KeepForAddressReads(uint64_t vaddr, uint64_t size) {
+	const auto id = FindBuffer(vaddr, size);
+	if (id == NULL_BUFFER_ID || !KeepsAddressReads()) {
+		return; // The null buffer has no place in the LRU list.
+	}
+	auto& buffer           = m_slot_buffers[id];
+	buffer.read_by_address = true;
+	TouchBuffer(buffer);
+}
+
+void BufferCache::ForgetAddressReads(uint64_t vaddr, uint64_t size) {
+	for (auto it = m_buffers.lower_bound(vaddr); it != m_buffers.end() && it->first < vaddr + size;
+	     ++it) {
+		auto& buffer = m_slot_buffers[it->second];
+		if (buffer.CpuAddress() + buffer.Size() <= vaddr + size) {
+			buffer.read_by_address = false;
+		}
+	}
 }
 
 BufferCache::OverlapResult BufferCache::ResolveOverlaps(uint64_t vaddr, uint64_t size) {
@@ -2836,6 +3165,7 @@ void BufferCache::JoinOverlap(BufferId new_id, BufferId overlap_id, bool accumul
 	if (accumulate_stream_score) {
 		new_buffer.IncreaseStreamScore(overlap.StreamScore() + 1);
 	}
+	new_buffer.read_by_address |= overlap.read_by_address;
 	new_buffer.CopyFrom(m_scheduler.Current(), overlap, 0,
 	                    overlap.CpuAddress() - new_buffer.CpuAddress(), overlap.Size());
 	if (IsRegionGpuModified(overlap.CpuAddress(), overlap.Size())) {
@@ -3077,18 +3407,91 @@ void BufferCache::FlushUploadBatch() {
 	m_upload_batch_bytes = 0;
 }
 
+namespace {
+// KYTY_DBG_UPLOAD_CENSUS=1: every 5 s the uploads of game buffers per 16 MB of guest memory, and how many of their bytes
+// did not change since the last upload of the same page (whole pages, and lines of 64 bytes).
+struct UploadCensus {
+	struct Region {
+		uint64_t bytes = 0, same_pages = 0, same_lines = 0, calls = 0;
+	};
+	static bool Enabled() {
+		static const bool enabled = std::getenv("KYTY_DBG_UPLOAD_CENSUS") != nullptr;
+		return enabled;
+	}
+	static void Note(uint64_t address, uint64_t size) {
+		static std::unordered_map<uint64_t, std::vector<uint8_t>> pages;
+		static std::unordered_map<uint64_t, Region>               regions;
+		static auto                                               last = std::chrono::steady_clock::now();
+		regions[address >> 24u].calls++;
+		for (uint64_t at = address; at < address + size;) {
+			const uint64_t end    = std::min(address + size, (at | 0xfffu) + 1u);
+			const auto*    source = reinterpret_cast<const uint8_t*>(at);
+			auto&          region = regions[at >> 24u];
+			auto&          old    = pages[at >> 12u];
+			const uint64_t offset = at & 0xfffu;
+			region.bytes += end - at;
+			if (old.empty()) {
+				old.assign(4096, 0);
+			} else {
+				uint64_t same = 0;
+				for (uint64_t i = 0; i < end - at; i += 64) {
+					const uint64_t bytes = std::min<uint64_t>(64, end - at - i);
+					same += std::memcmp(old.data() + offset + i, source + i, bytes) == 0 ? bytes : 0;
+				}
+				region.same_lines += same;
+				region.same_pages += same == end - at ? same : 0;
+			}
+			std::memcpy(old.data() + offset, source, end - at);
+			at = end;
+		}
+		const auto now = std::chrono::steady_clock::now();
+		if (now - last < std::chrono::seconds(5)) {
+			return;
+		}
+		last = now;
+		std::vector<std::pair<uint64_t, Region>> rows(regions.begin(), regions.end());
+		std::sort(rows.begin(), rows.end(), [](const auto& x, const auto& y) { return x.second.bytes > y.second.bytes; });
+		Region all;
+		for (const auto& [key, r]: rows) {
+			all.bytes += r.bytes;
+			all.same_pages += r.same_pages;
+			all.same_lines += r.same_lines;
+			all.calls += r.calls;
+		}
+		const auto print = [](const char* name, uint64_t key, const Region& r) {
+			std::printf("NHL27UPLOADS: %s 0x%llx KiB=%llu same_pages=%llu same_lines=%llu calls=%llu\n", name,
+			            static_cast<unsigned long long>(key << 24u), static_cast<unsigned long long>(r.bytes >> 10u),
+			            static_cast<unsigned long long>(r.same_pages >> 10u),
+			            static_cast<unsigned long long>(r.same_lines >> 10u), static_cast<unsigned long long>(r.calls));
+		};
+		print("all", 0, all);
+		for (size_t i = 0; i < rows.size() && i < 12; i++) {
+			print("at", rows[i].first, rows[i].second);
+		}
+		std::fflush(stdout);
+		regions.clear();
+	}
+};
+} // namespace
+
 vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> copies,
                                      uint64_t total_size) {
 	if (copies.empty()) {
 		return nullptr;
 	}
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferUploadBytes, total_size);
+	if (UploadCensus::Enabled()) {
+		for (const auto& copy: copies) {
+			UploadCensus::Note(buffer.CpuAddress() + copy.dstOffset, copy.size);
+		}
+	}
 
-	auto [mapped, base_offset] = m_staging_buffer.Map(total_size, 4);
+	auto& ring = m_direct_staging && total_size <= m_direct_staging->Size() / 8 ? *m_direct_staging : m_staging_buffer;
+	auto [mapped, base_offset] = ring.Map(total_size, 4);
 	if (mapped != nullptr) {
 		// The copies into coherent staging memory go to the host copy thread like the stream
 		// buffer's (StreamGuestData); the submission waits for them.
-		const bool async = m_staging_buffer.IsCoherent();
+		const bool async = ring.IsCoherent();
 		for (auto& copy: copies) {
 			const auto address = buffer.CpuAddress() + copy.dstOffset;
 			if (async) {
@@ -3098,8 +3501,8 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 			}
 			copy.srcOffset += base_offset;
 		}
-		m_staging_buffer.Commit();
-		return m_staging_buffer.Handle();
+		ring.Commit();
+		return ring.Handle();
 	}
 
 	auto temporary = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::Upload, 0,
@@ -3329,8 +3732,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			PublishGpuRangesVersion();
 			PageWriteSeq::RaiseCurrent(vaddr, size);
 		}
-		if (m_async_count.load(std::memory_order_acquire) != 0) {
-			NoteAsyncReadbackWrite(vaddr, size);
+		if (m_split_count != 0) {
+			CompleteSplitReadsBeforeWrite(vaddr, size);
 		}
 		++m_gpu_dirty_generation;
 		if (!m_watched_writes.empty() && !m_submit_requested &&
@@ -3895,7 +4298,7 @@ void BufferCache::RunGarbageCollector() {
 	const auto tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
-		(void)m_graphics.SmallCardGcLimits(m_trigger_gc_memory, m_critical_gc_memory);
+		(void)m_graphics.FollowBudget(m_start_trigger, m_start_critical, m_trigger_gc_memory, m_critical_gc_memory);
 	}
 	PerfSetMemoryUsage(m_total_used_memory, 0, m_trigger_gc_memory);
 	// KYTY_MEM_REPORT=1 (diagnostic): the game buffers on the card and how long they were not used.
@@ -3923,6 +4326,7 @@ void BufferCache::RunGarbageCollector() {
 				return false;
 			});
 		}
+		std::printf("NHL27ADDRKEPT: %llu\n", static_cast<unsigned long long>(m_address_reads_kept));
 		std::printf("NHL27BUFREP: buffers %llu = %llu MB (4 MB and more: %llu = %llu MB), written by the card %llu MB; not used for 256 "
 		            "ticks %llu = %llu MB, 1600 ticks %llu = %llu MB, 8000 ticks %llu = %llu MB; limits %llu / %llu MB, used %llu MB\n",
 		            static_cast<unsigned long long>(count), static_cast<unsigned long long>(bytes >> 20u),
@@ -3958,15 +4362,26 @@ void BufferCache::RunGarbageCollector() {
 	const bool            evict_dirty  = GcEvictsDirty(aggressive);
 	GcPassTimes           gc_times;
 	gc_times.start = std::chrono::steady_clock::now();
+	uint64_t address_read_bytes = 0; // Of the buffers old enough to go.
+	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
+		const auto& buffer  = m_slot_buffers[id];
+		address_read_bytes += buffer.read_by_address ? buffer.Size() : 0;
+		return false;
+	});
 	m_lru_cache.ForEachItemBelow(tick - age, [&](BufferId id) {
 		auto& buffer = m_slot_buffers[id];
 		EXIT_IF(buffer.is_deleted);
+		if (buffer.read_by_address && address_read_bytes <= m_max_address_read_bytes) {
+			m_address_reads_kept++;
+			return false;
+		}
 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
 		                                           buffer.Size(), "garbage collection");
 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
-		if (dirty && !GcDirtyOldEnough(evict_dirty, tick, m_lru_cache.TickOf(buffer.lru_id))) {
+		if (dirty && !GcDirtyOldEnough(evict_dirty, tick, m_lru_cache.TickOf(buffer.lru_id), buffer.Size())) {
 			return false;
 		}
+		address_read_bytes -= buffer.read_by_address ? buffer.Size() : 0;
 		if (dirty) {
 			EXIT_NOT_IMPLEMENTED(!DownloadBufferMemory<true>(buffer, buffer.CpuAddress(), buffer.Size()));
 			dirty_buffers.push_back(id);
@@ -4051,8 +4466,8 @@ void BufferCache::NoteGpuWrites(uint64_t vaddr, uint64_t size) {
 				    PublishGpuRangesVersion();
 				    PageWriteSeq::RaiseCurrent(first, last - first);
 			    }
-			    if (m_async_count.load(std::memory_order_acquire) != 0) {
-				    NoteAsyncReadbackWrite(first, last - first);
+			    if (m_split_count != 0) {
+				    CompleteSplitReadsBeforeWrite(first, last - first);
 			    }
 		    });
 	}

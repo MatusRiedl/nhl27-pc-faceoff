@@ -174,6 +174,7 @@ constexpr auto MakeUconfigDispatchTable() {
 constexpr auto MakeOpcodeDispatchTable() {
 	std::array<cp_op_parser_func_t, 256> g_cp_op_func {};
 
+	g_cp_op_func[0]                                 = CpOpZeroed;
 	g_cp_op_func[Pm4::IT_NOP]                       = CpOpNop;
 	g_cp_op_func[Pm4::IT_SET_BASE]                  = CpOpSetBase;
 	g_cp_op_func[Pm4::IT_CLEAR_STATE]               = CpOpClearState;

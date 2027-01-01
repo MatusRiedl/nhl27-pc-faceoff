@@ -594,7 +594,7 @@ auto EmitBufferAccess(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInf
 				return emit(mem, MemoryResourceAccess{});
 			}
 		}
-		return emit(mem, PrepareMemoryResourceAccess(state, mem));
+		return emit(mem, PrepareMemoryResourceAccess(state, mem, 0u, has_result));
 	};
 	if (mem.kind != IR::ResourceKind::Buffer ||
 	    state.program.info.buffers[mem.resource].indirect_root != mem.resource) {
@@ -618,7 +618,7 @@ auto EmitBufferAccess(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInf
 				    ConstantU32(state, root_slot), slot);
 			}
 			mem.resource = representative;
-			return emit(mem, PrepareMemoryResourceAccess(state, mem, slot));
+			return emit(mem, PrepareMemoryResourceAccess(state, mem, slot, has_result));
 		}
 		return EmitIndexSwitch(state, selected, buffer.indirect_resources.size(),
 		                       has_result ? TypeU32Composite(state, components) : 0u,
@@ -681,11 +681,11 @@ uint32_t LoadWordPrepared(ValueEmitContext& ctx, const IR::Inst& inst, const IR:
 uint32_t LoadWord(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInfo mem) {
 	if (RobustLoad(ctx.state, mem.kind) && !ShaderRobustLoadsKeepExec()) {
 		// Lanes outside EXEC load too; their result is discarded where the register is written.
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		return LoadWordPrepared(ctx, inst, mem, resource);
 	}
 	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		return LoadWordPrepared(ctx, inst, mem, resource);
 	});
 }
@@ -745,11 +745,11 @@ uint32_t LoadSubwordInBounds(ValueEmitContext& ctx, const MemoryResourceAccess& 
 uint32_t LoadSubword(ValueEmitContext& ctx, const IR::Inst& inst, IR::MemoryInfo mem, uint32_t bits,
                      bool sign_extend) {
 	if (RobustLoad(ctx.state, mem.kind) && !ShaderRobustLoadsKeepExec()) {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		return LoadSubwordPrepared(ctx, inst, mem, resource, bits, sign_extend);
 	}
 	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		return LoadSubwordPrepared(ctx, inst, mem, resource, bits, sign_extend);
 	});
 }
@@ -1103,7 +1103,7 @@ uint32_t FormattedLoadSelect(ValueEmitContext& ctx, const IR::MemoryInfo& mem, c
 
 uint32_t FormattedLoad(ValueEmitContext& ctx, const IR::Inst& inst, const IR::MemoryInfo& mem) {
 	if (BranchlessFormattedLoad(ctx.state, mem)) {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		const auto info     = Format::GetFormatInfo(BufferFormat(ctx, mem));
 		if (info.type != Format::ComponentType::Unknown) {
 			const auto plan  = PrepareFormattedMemory(ctx, inst, mem, resource, info);
@@ -1122,7 +1122,7 @@ uint32_t FormattedLoad(ValueEmitContext& ctx, const IR::Inst& inst, const IR::Me
 		}
 	}
 	return EmitValueOrZeroIfCondition(ctx.state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
-		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
+		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem, 0u, true);
 		const auto info = Format::GetFormatInfo(BufferFormat(ctx, mem));
 		if (info.type == Format::ComponentType::Unknown) {
 			return LoadWordPrepared(ctx, inst, RebaseRawComponent(mem, 0u), resource);
@@ -1572,7 +1572,7 @@ uint32_t LoadBuffer(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t compon
 	auto& state = ctx.state;
 	const auto mem = ctx.Memory(inst);
 	if (RobustLoad(state, mem.kind) && !mem.formatted && !ShaderRobustLoadsKeepExec()) {
-		const auto resource = PrepareMemoryResourceAccess(state, mem);
+		const auto resource = PrepareMemoryResourceAccess(state, mem, 0u, true);
 		std::array<uint32_t, 4> values {};
 		for (uint32_t component = 0; component < components; component++) {
 			values[component] =
@@ -1581,7 +1581,7 @@ uint32_t LoadBuffer(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t compon
 		return ConstructU32Composite(state, components, values);
 	}
 	if (mem.formatted && mem.kind != IR::ResourceKind::IndirectBuffer && BranchlessFormattedLoad(state, mem)) {
-		const auto resource = PrepareMemoryResourceAccess(state, mem);
+		const auto resource = PrepareMemoryResourceAccess(state, mem, 0u, true);
 		const auto info     = Format::GetFormatInfo(BufferFormat(ctx, mem));
 		if (info.type != Format::ComponentType::Unknown) {
 			return FormattedLoadSelect(ctx, mem, PrepareFormattedMemory(ctx, inst, mem, resource, info), components);
@@ -2035,6 +2035,15 @@ uint32_t EmitAppendConsume(ValueEmitContext& ctx, const IR::Inst& inst) {
 
 uint32_t EmitReadConst(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto& state = ctx.state;
+	if (state.flattened_srt_uniform_variable != 0) {
+		const auto word    = inst.Arg(1).Resolve().U32();
+		const auto pointer = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpAccessChain,
+		                          TypePointer(state, spv::StorageClassUniform, TypeU32(state)), pointer,
+		                          state.flattened_srt_uniform_variable, ConstantU32(state, 0),
+		                          ConstantU32(state, word / 4u), ConstantU32(state, word % 4u));
+		return EmitNative<spv::OpLoad, IR::Type::U32>(state, pointer);
+	}
 	if (state.flattened_srt_variable == 0) {
 		ctx.Fail(inst, "requires the flattened SRT descriptor");
 	}
@@ -2062,7 +2071,7 @@ void EmitReadConstBuffer(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (!offset.IsImmediate() && mem.offset >= 4u) {
 		index = Binary(state, spv::OpIAdd, TypeU32(state), index, ConstantU32(state, mem.offset >> 2u));
 	}
-	const auto access    = PrepareMemoryResourceAccess(state, mem);
+	const auto access    = PrepareMemoryResourceAccess(state, mem, 0u, true);
 	// Scalar buffer addressing aligns the base and each offset independently.
 	const auto element = Binary(
 	    state, spv::OpIAdd, TypeU32(state), index,

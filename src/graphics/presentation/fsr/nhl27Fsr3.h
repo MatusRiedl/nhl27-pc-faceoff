@@ -29,10 +29,16 @@ public:
 	// Called before a guest dispatch is recorded: true means leave it out.
 	bool ReplacesDispatch(RenderContext& context, CommandBuffer& command, uint64_t hash,
 						  const PreparedBindings& bindings);
+	static bool IsFirstPass(uint64_t hash);
+	// Without one of our upscalers: marks the first frame of a new scene for Nhl27TakeSceneCut.
+	void FindSceneCut(RenderContext& context, CommandBuffer& command, const PreparedBindings& bindings);
 	void OnDispatch(RenderContext& context, CommandBuffer& command, uint64_t hash,
 					const PreparedBindings& bindings);
 private:
 	struct Impl;
 	std::unique_ptr<Impl> m;
 };
+// True once after the first frame of a new scene was recorded (see KYTY_NHL_CUT_HOLD). GPU thread, before the flip.
+bool Nhl27TakeSceneCut();
+
 } // namespace Libs::Graphics

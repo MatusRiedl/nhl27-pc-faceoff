@@ -257,6 +257,8 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 		};
 		m_pressure_gc_memory = margin_limit("KYTY_GC_PRESSURE_MARGIN_MB", m_pressure_gc_memory);
 		m_critical_gc_memory = margin_limit("KYTY_GC_CRITICAL_MARGIN_MB", m_critical_gc_memory);
+		m_start_pressure     = m_pressure_gc_memory;
+		m_start_critical     = m_critical_gc_memory;
 		std::printf("NHL27GCLIMIT: budget %lld MB, trigger %llu MB, pressure %llu MB, critical %llu MB\n",
 		            static_cast<long long>(budget >> 20), static_cast<unsigned long long>(m_trigger_gc_memory >> 20u),
 		            static_cast<unsigned long long>(m_pressure_gc_memory >> 20u),
@@ -2361,8 +2363,11 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 		// A color render target can alias a depth buffer's stencil plane (games write stencil via an
 		// R8 color target). Stencil association records have no native image, so never hand one
 		// out as a color target; a separate color image is created for that memory instead.
+		// A candidate can be freed by an earlier ResolveOverlap of the same loop (freeing a depth
+		// image frees its stencil-plane records): skip freed ones instead of EXITing in operator[].
 		const auto skip_candidate = [&](ImageId id) {
-			return desc.type == BindingType::RenderTarget && m_slot_images[id].depth_id;
+			const auto* image = m_slot_images.try_get(id);
+			return image == nullptr || (desc.type == BindingType::RenderTarget && image->depth_id);
 		};
 		// Stencil descriptors name the associated plane; its depth owner supplies the native image
 		// and the canonical guest tiling.
@@ -3495,7 +3500,7 @@ void TextureCache::RunGarbageCollector() {
 	const uint64_t   tick = m_gc_tick++;
 	if (m_graphics.CanReportMemoryUsage()) {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
-		(void)m_graphics.SmallCardGcLimits(m_pressure_gc_memory, m_critical_gc_memory);
+		(void)m_graphics.FollowBudget(m_start_pressure, m_start_critical, m_pressure_gc_memory, m_critical_gc_memory);
 	}
 	BufferCache::PerfSetMemoryUsage(m_total_used_memory, m_trigger_gc_memory, 0);
 	if (m_total_used_memory < m_trigger_gc_memory) {

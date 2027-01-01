@@ -1562,11 +1562,10 @@ void WindowContext::CreateVulkan() {
 		// fences off or on for every card.
 		const std::string_view info {driver_properties.driverInfo.data()};
 		const char*            forced = std::getenv("KYTY_AMD_FENCES");
+		graphic_ctx.amd_shader_compiler = driver_properties.driverID == vk::DriverId::eAmdProprietary &&
+		                                  info.find("AMD proprietary shader compiler") != std::string_view::npos;
 		graphic_ctx.fence_joins_workgroup =
-		    forced != nullptr && forced[0] != '\0'
-		        ? forced[0] == '1'
-		        : driver_properties.driverID == vk::DriverId::eAmdProprietary &&
-		              info.find("AMD proprietary shader compiler") != std::string_view::npos;
+		    forced != nullptr && forced[0] != '\0' ? forced[0] == '1' : graphic_ctx.amd_shader_compiler;
 		std::printf("GPU driver: %s, %s, fences=%s%s\n", driver_properties.driverName.data(),
 		            driver_properties.driverInfo.data(), graphic_ctx.fence_joins_workgroup ? "amd" : "standard",
 		            forced != nullptr && forced[0] != '\0' ? " (KYTY_AMD_FENCES)" : "");

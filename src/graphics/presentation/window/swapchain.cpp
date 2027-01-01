@@ -337,7 +337,7 @@ public:
 
 	void                 Create();
 	void                 Recreate(bool surface_lost = false);
-	[[nodiscard]] bool   NeedsResize() const;
+	[[nodiscard]] bool   NeedsResize();
 	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler);
 	[[nodiscard]] bool   PrepareSystemOverlay();
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
@@ -768,8 +768,15 @@ void Swapchain::Recreate(bool surface_lost) {
 	Create();
 }
 
-bool Swapchain::NeedsResize() const {
+bool Swapchain::NeedsResize() {
 	Common::LockGuard lock(m_window.mutex);
+	// The window reported its new size late: the swapchain was already made with it. At start this is the normal
+	// case (made at the size of the maximized window, the size event comes later). A useless recreate there locked up
+	// the NVIDIA driver (621.14) in vkDestroySwapchainKHR in about one start of ten: no picture, no end.
+	if (m_handle != nullptr && m_window.graphic_ctx.screen_width == m_extent.width &&
+	    m_window.graphic_ctx.screen_height == m_extent.height) {
+		m_window_extent = m_extent;
+	}
 	return m_window_extent.width != m_window.graphic_ctx.screen_width ||
 	       m_window_extent.height != m_window.graphic_ctx.screen_height;
 }

@@ -34,7 +34,7 @@ DLSS, XeSS and FSR 2 upscaling · DLSS 5 and frame generation (experimental) · 
    you can write to (not `Program Files`), with at least 2 GB free.
 2. **Start `Faceoff.exe`.** Windows SmartScreen warns because the exe is not signed: choose **More info**, then **Run anyway**.
 3. **Browse** to your NHL 27 folder, the one that holds `eboot.bin`.
-4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter.
+4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter. **Prepare shaders** on the Play page builds most of them first.
    This happens once, and again after a graphics driver update.
 
 Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKSTART.md).
@@ -61,7 +61,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 </table>
 
 **Picture and speed**
-- 🖥 **720p to 4K**, in a window or fullscreen. Keep 16:9 or stretch to an ultrawide or 4:3 screen.
+- 🖥 **720p to 4K**, in a window or fullscreen. Ultrawide screens get a wider view. Stretch for 4:3 screens.
 - ⏱ **Frame rate limit:** 60, 120, 144 or Unlimited in play. The real frame rate depends on your PC. Menus and replays can
   run at 60 too.
 - 🔍 **Three upscalers:** NVIDIA DLSS, Intel XeSS and the game's own FSR 2, with quality presets and sharpening.
@@ -73,6 +73,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🔄 **It updates itself.** Faceoff looks for a new release, installs it and restarts. Your saves stay.
 - ✅ **It checks before you play:** game files, memory, graphics card and shader cache. **Use recommended settings** helps
   cards with 8 GB or less.
+- 🧱 **Prepare shaders:** one button builds the shaders before you play, for a smoother first game.
 - ▶ **Start the game right away:** open Faceoff, and NHL 27 starts by itself (off by default).
 - 📁 **Game folder tools:** set up from a zip, 7z or rar of your own game folder, or shrink the game files to save disk space.
 - 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
@@ -83,9 +84,9 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.70.2:** a fix for a likely cause of missing letters in menus, a fix for a Franchise
-> crash, more frames in scenes with a large
-> crowd, the **Simple ice** switch, and the Savegame Editor on the Mods tab. All changes: [CHANGELOG.md](CHANGELOG.md).
+> 🆕 **New in v0.72.1:** the game should no longer close by itself a few seconds after the start, a clear message when game files are
+> missing, and fewer crashes. New in v0.72: a **Prepare shaders** button that builds the shaders before your first game.
+> All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
 
@@ -93,6 +94,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 |---|---|
 | **Game** | Your own dump of NHL 27: **PPSA34063**, tested with 01.003.001 |
 | **Windows** | 10 or 11, 64-bit, with the latest Microsoft Visual C++ Redistributable (x64) |
+| **Linux, macOS** | Experimental: a package with a start script, without the Faceoff app and online play |
 | **Processor** | With AVX2 (Intel Haswell, AMD Zen or newer). Without AVX2 the game does not start |
 | **RAM** | 32 GB recommended, 16 GB at least (tight: close other large apps) |
 | **Graphics card** | A current driver. About 8-9 GB of video memory at 1440p; with 8 GB or less, use 1080p |
@@ -132,7 +134,9 @@ The main ones are short heavy moments in some replays, stutter the first time a 
 
 </details>
 
-Hit a crash? Press **Make a report** in Faceoff's Log window and send the zip on [Discord](https://gg.puckpeak.com).
+Hit a crash? Press **Make a report** in Faceoff's Log window and send the zip on [Discord](https://gg.puckpeak.com). Or turn on
+**Send crash reports** in Faceoff, and crashes are reported for you. It is off until you say yes
+([what a report has in it](docs/crash-reports.md)).
 
 ## 🏒 The Puck Peak family
 
@@ -177,7 +181,11 @@ duy64 (KytyPS5-nhl and its NHL 27 fixes), nmzik, TheCruZ, Artyom Zabroda, superk
 hilals (the sparkle fix and packed game folders in v0.60.1), Luke-F-Harris (the replay crash fix in v0.70.0),
 wololo-wololo (roster uploads in v0.70.0), Jetsku (the lead for small processors in v0.70.0) and Nawid3333 (KytyPS5: the fix
 for AMD's shader compiler in v0.70.0). In v0.70.2: wololo-wololo (the Franchise crash fix), ENT3R-CZ (joined depth steps),
-Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
+Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). In v0.70.3: Bobic1983 (the sparks and crest fix, team names on the leader boards),
+CebbyS (the menu jersey), wololo-wololo (crash reports) and ENT3R-CZ (the Depth Merge measurements).
+In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergich (Linux: DLSS, the memory checks and more).
+In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
+Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
 <summary><b>NVIDIA and Intel SDKs, DLSS 5 and trademarks</b></summary>

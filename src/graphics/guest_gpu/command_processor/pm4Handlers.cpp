@@ -5,6 +5,7 @@
 #include "common/profiler.h"
 #include "common/stringUtils.h"
 #include "graphics/guest_gpu/command_processor/commandProcessor.h"
+#include "graphics/guest_gpu/command_processor/damagedTables.h"
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -1716,6 +1717,12 @@ KYTY_CP_OP_PARSER(CpOpDrawIndexAuto) {
 	return 2;
 }
 
+// Opcode 0 is no command. In the table, and not a test in ProcessPm4, so that hot function keeps its profile.
+KYTY_CP_OP_PARSER(CpOpZeroed) {
+	// ProcessPm4 adds the header word; 0 - 1 + 1: the same place again.
+	return cp.SkipZeroedCommands() - 1u;
+}
+
 KYTY_CP_OP_PARSER(CpOpClearState) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2095,11 +2102,28 @@ static uint32_t UnknownShEntries(const uint32_t* table, uint32_t count) {
 	return bad;
 }
 
+// For the log: every entry of a table that stayed damaged, and the emulator's own writes (command processor, labels, GPU
+// data written back) to the table and to the rest of its page. `op` is comparable to page_write of the NHL27SHTABLE line.
+// No such write: the game itself changed the table, or the write is too old for the log.
+static void ReportDamagedTable(const uint32_t* table, uint32_t count, uint64_t address) {
+	std::printf("NHL27SHDAMAGE: table=0x%llx entries=%u", static_cast<unsigned long long>(address), count);
+	for (uint32_t i = 0; i < count && i < 32; i++) {
+		std::printf("%s%08x:%08x", i % 8 == 0 ? "\n  " : " ", table[i * 2u], table[i * 2u + 1u]);
+	}
+	std::printf("\n");
+	LibKernel::Memory::ReportHostWritesIn("table", address, address + uint64_t {count} * 8u, 8);
+	const auto page = address & ~uint64_t {0xfff};
+	LibKernel::Memory::ReportHostWritesIn("page", page, page + 0x1000u, 16);
+	std::fflush(stdout);
+}
+
 // An entry that names no register: the command processor read the table before it was filled, or after its memory was
 // used again (a player's game and one of our laps stopped here, both right after a scene change). Waits for the
 // operations emitted so far, reads the table again and uses it; a table that stays bad is skipped, with a line for the
-// log. True when the entry is done. Called with the control flow of the old test for two zero words, so the function
-// below keeps its profile.
+// log. A table that stayed bad once is skipped without waiting from then on, and after MaxRecoveries no table is waited
+// for: neither ends the game (a player's game used one bad table in every frame, waited 30 ms each time and stopped at
+// the old limit). Always true: the entry is done. Called with the control flow of the old test for two zero words, so
+// the function below keeps its profile.
 [[gnu::noinline]] static bool RecoverIndirectShTable(CommandProcessor& cp, uint32_t* entry, uint32_t index,
                                                      uint32_t count, uint64_t address, const uint32_t* packet) noexcept {
 	constexpr uint32_t           MaxRecoveries = 256;
@@ -2107,19 +2131,36 @@ static uint32_t UnknownShEntries(const uint32_t* table, uint32_t count) {
 	static std::atomic<uint32_t> recoveries {0};
 	thread_local uint64_t        skipped_table = 0;
 	thread_local uint32_t        skipped_index = 0;
+	thread_local DamagedTables   damaged;
 	if (skipped_table == address && index > skipped_index) {
 		skipped_index = index;
 		return true;
 	}
 	skipped_table     = 0;
-	const auto number = recoveries.fetch_add(1, std::memory_order_relaxed) + 1;
-	if (number > MaxRecoveries) {
-		return Pm4::IsEmptyIndirectShEntry(entry[0], entry[1]);
-	}
 	auto*       table  = entry - static_cast<size_t>(index) * 2u;
 	const bool  direct = reinterpret_cast<uint64_t>(table) == address;
 	const auto* guest  = reinterpret_cast<const volatile uint32_t*>(address);
 	const auto  words  = static_cast<size_t>(count) * 2u;
+	const auto  skip   = [&](uint32_t bad) {
+		skipped_table = address;
+		skipped_index = index;
+		if (!direct && Pm4::DropWholeIndirectTable(bad, count)) {
+			for (size_t i = 0; i < words; i += 2u) {
+				table[i] = 0xffffffffu;
+			}
+		}
+	};
+	if (const auto skips = damaged.Skip(address, count, DamagedTables::Hash(table, words)); skips != 0) {
+		if (skips == 1 || skips == 100 || skips % 10000 == 0) {
+			std::printf("NHL27SHSKIP: table=0x%llx entries=%u skipped=%llu\n", static_cast<unsigned long long>(address), count,
+			            static_cast<unsigned long long>(skips));
+			std::fflush(stdout);
+		}
+		skip(UnknownShEntries(table, count));
+		return true;
+	}
+	const auto number    = recoveries.fetch_add(1, std::memory_order_relaxed) + 1;
+	const auto max_tries = number > MaxRecoveries ? 0u : MaxTries;
 	std::vector<uint32_t> old(table, table + words);
 	std::vector<uint32_t> now(words);
 	const auto            read = [&] {
@@ -2135,14 +2176,14 @@ static uint32_t UnknownShEntries(const uint32_t* table, uint32_t count) {
 	const auto again   = read();
 	auto       bad     = again;
 	uint32_t   tries   = 0;
-	for (; bad != 0 && tries < MaxTries; tries++) {
+	for (; bad != 0 && tries < max_tries; tries++) {
 		if (tries != 0) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 		cp.WaitForEmitted();
 		bad = read();
 	}
-	if (number <= 16 || number % 16 == 0) {
+	if (number <= 16 || (number <= MaxRecoveries ? number % 16 : number % 1024) == 0) {
 		std::printf("NHL27SHTABLE: n=%u entry=%u/%u table=0x%llx direct=%d bad=%u again=%u end=%u tries=%u ms=%.2f %s"
 		            " old=%08x:%08x %08x:%08x %08x:%08x now=%08x:%08x %08x:%08x %08x:%08x packet=%08x %08x %08x %08x\n",
 		            number, index, count, static_cast<unsigned long long>(address), direct ? 1 : 0, old_bad, again, bad, tries,
@@ -2153,13 +2194,12 @@ static uint32_t UnknownShEntries(const uint32_t* table, uint32_t count) {
 		std::fflush(stdout);
 	}
 	if (bad != 0) {
-		skipped_table = address;
-		skipped_index = index;
-		if (!direct && Pm4::DropWholeIndirectTable(bad, count)) {
-			for (size_t i = 0; i < words; i += 2u) {
-				table[i] = 0xffffffffu;
-			}
+		static std::atomic<uint32_t> reports {0};
+		if (reports.fetch_add(1, std::memory_order_relaxed) < 8) {
+			ReportDamagedTable(now.data(), count, address);
 		}
+		damaged.Add(address, count, DamagedTables::Hash(now.data(), words));
+		skip(bad);
 		return true;
 	}
 	if (!direct) {
@@ -2797,7 +2837,34 @@ static uint32_t CpOpWaitRegMemSized(CommandProcessor& cp, uint32_t cmd_id, const
 	auto  mask = CpOpWaitRegMemReadValue<T>(params + 3u + value_dw);
 	auto  poll = params[3u + value_dw * 2u];
 
-	EXIT_NOT_IMPLEMENTED((ctrl & 0x10u) == 0);
+	// Bit 4 clear: the wait is for a GPU register, not for memory. There is no such register here, and
+	// nothing would ever change one, so the wait counts as met and the next packet runs. It used to end the
+	// game (crash report 234: once, after 16 minutes, in the Be A Pro Creation Zone; the library's own
+	// packets always set the bit, so the game wrote that one itself or its memory was changed under the
+	// reader). The line gives the packet for the next report.
+	// KYTY_DBG_WAIT_REG_AT=n (test only): the n-th wait packet is read with the bit clear.
+	static const long debug_at = [] {
+		const char* value = std::getenv("KYTY_DBG_WAIT_REG_AT");
+		return value != nullptr ? std::strtol(value, nullptr, 10) : 0L;
+	}();
+	if (debug_at > 0) [[unlikely]] {
+		static std::atomic<long> packets {0};
+		if (packets.fetch_add(1, std::memory_order_relaxed) + 1 == debug_at) {
+			ctrl &= ~0x10u;
+		}
+	}
+	if ((ctrl & 0x10u) == 0) [[unlikely]] {
+		static std::atomic<uint32_t> seen {0};
+		const auto                   count = seen.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (count <= 8 || (count & (count - 1u)) == 0) {
+			std::printf("NHL27WAITREG: wait for a GPU register skipped (count %u): %u-bit header=0x%08x ctrl=0x%08x "
+			            "reg=0x%08x:0x%08x ref=0x%llx mask=0x%llx poll=%u\n",
+			            count, static_cast<unsigned>(sizeof(T) * 8u), cmd_id, ctrl, params[2], params[1],
+			            static_cast<unsigned long long>(ref), static_cast<unsigned long long>(mask), poll);
+			std::fflush(stdout);
+		}
+		return payload_dw;
+	}
 
 	cp.WaitRegMem(ctrl & 0x7u, addr, ref, mask, poll, CpOpWaitRegMemWaitOp<T>(ctrl));
 

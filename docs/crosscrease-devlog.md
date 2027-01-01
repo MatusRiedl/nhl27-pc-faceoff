@@ -30,3 +30,15 @@ had a live IPC endpoint. A temporary publisher scoped to this process and
 its start time received SET_ACTIVITY acknowledgement with both artwork
 fields. This does not persist across launches. Check the actual emulator
 hash first, since the Faceoff launcher version does not identify its build.
+## 2027-01-01 — Faceoff v0.72.1 integration
+
+Upstream 180e011d now loads the game on either the guest or window thread.
+GameStart carries the package title ID to the guest thread. Both load paths
+start the Discord worker just before RuntimeLinker::Execute. Shader-only
+preparation exits without reaching that call.
+
+Rebuilt the Windows Release emulator and verified the application ID, badge
+URL, details and opt-out variable in the linked executable. Repeated the
+isolated IPC fixture with the same worker source and a test pipe prefix.
+Both connections, elapsed time continuity, ping and shutdown passed.
+The live desktop check above used the earlier build, not this revision.

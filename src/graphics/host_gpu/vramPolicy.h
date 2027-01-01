@@ -14,6 +14,7 @@
 // Images that video memory refuses go to system memory (vma.cpp, CreateImageOrSpill) instead of ending the run.
 
 #include <cstdint>
+#include <vk_mem_alloc.h>
 
 namespace Libs::Graphics::Vram {
 
@@ -22,6 +23,29 @@ namespace Libs::Graphics::Vram {
 // Device creation: VK_EXT_memory_priority's feature is on, so allocations may carry a priority.
 void SetPriorityEnabled(bool enabled) noexcept;
 [[nodiscard]] bool PriorityEnabled() noexcept;
+
+// KYTY_VRAM_KEEP_WORK (default 1; needs KYTY_VRAM_PAGEABLE's extensions): on a full card, the memory that the card
+// works in stays there and Windows moves idle textures out. Render targets and game buffers get the highest priority,
+// and game buffers may go over the budget. 0 = as before: every block has the same priority, and a buffer made over the
+// budget lives in system memory for good (6 GB card: 500 to 950 MB, read over PCIe in every frame).
+[[nodiscard]] bool KeepWork() noexcept;
+
+// A game buffer of this size may still go over the budget: 8 MiB or more always (the ice, 49 to 196 MB, is used in
+// every frame: in system memory it halves the frame rate), a smaller one while the card is at most
+// KYTY_VRAM_KEEP_OVER_MB (default 512) over.
+[[nodiscard]] bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept;
+
+// The priority of the device memory that this thread allocates while it lives (only with KeepWork).
+class PriorityScope {
+public:
+	explicit PriorityScope(bool high) noexcept;
+	~PriorityScope();
+	PriorityScope(const PriorityScope&)            = delete;
+	PriorityScope& operator=(const PriorityScope&) = delete;
+
+private:
+	bool m_previous;
+};
 
 } // namespace Libs::Graphics::Vram
 

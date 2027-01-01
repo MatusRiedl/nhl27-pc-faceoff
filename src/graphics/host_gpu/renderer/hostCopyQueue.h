@@ -60,6 +60,7 @@ public:
 	// Producer: queues a call of function(argument) on the copy thread, in order with the copies.
 	void Call(void (*function)(void*), void* argument) {
 		m_pending.jobs[m_pending.count++] = {argument, nullptr, 0, function};
+		m_calls_end                       = m_queued + m_pending.count;
 		if (m_pending.count == BatchSize) {
 			(void)Flush();
 		}
@@ -86,11 +87,12 @@ public:
 	void WaitFor(uint64_t count) noexcept { m_submitted.WaitFor(count); }
 	// Producer: waits until every queued copy completed. The copies not handed over yet are done
 	// here (the copy thread, mostly idle by then, would have to wake for them), unless they include
-	// a call, which runs in order on the copy thread. They are independent of the earlier copies:
-	// each writes its own destination.
+	// a call or one is still to run on the copy thread: the calls protect pages, and a page copied before
+	// its protection loses a write in between. They are independent of the earlier copies: each writes
+	// its own destination. (The loop finds nothing new; without it the hot callers lose their PGO profile.)
 	void Drain() {
 		if (m_pending.count != 0) {
-			bool calls = false;
+			bool calls = m_completed.Load() < m_calls_end;
 			for (size_t i = 0; i < m_pending.count; i++) {
 				calls = calls || m_pending.jobs[i].function != nullptr;
 			}
@@ -177,6 +179,7 @@ private:
 	// Producer side.
 	alignas(64) Batch m_pending;
 	uint64_t    m_queued = 0;
+	uint64_t    m_calls_end = 0; // the number of queued jobs up to the last call
 	std::thread m_thread;
 };
 

@@ -1,5 +1,7 @@
 #include "common/hostException.h"
 
+#include "common/crashReport.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -155,6 +157,20 @@ static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// The installed filter. ExceptionFilter runs for every memory fault of the game, and a call added inside
+// it makes the compiler drop its speed profile, so the note for the crash report is taken here.
+static LONG WINAPI ReportingExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
+	const LONG result = ExceptionFilter(exception);
+	if (result == EXCEPTION_CONTINUE_SEARCH) [[unlikely]] {
+		const auto* record    = exception->ExceptionRecord;
+		const bool  violation = record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION;
+		CrashReport::NoteException(record->ExceptionCode, reinterpret_cast<uint64_t>(record->ExceptionAddress),
+		                           violation ? static_cast<uint32_t>(record->ExceptionInformation[0]) : 0,
+		                           violation ? record->ExceptionInformation[1] : 0, exception->ContextRecord);
+	}
+	return result;
+}
+
 #elif defined(__APPLE__)
 
 static std::atomic<Handler> g_handler {nullptr};
@@ -308,7 +324,7 @@ bool InstallHandler(Handler handler) {
 	g_handler.store(handler, std::memory_order_release);
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	if (AddVectoredExceptionHandler(0, ExceptionFilter) == nullptr) {
+	if (AddVectoredExceptionHandler(0, ReportingExceptionFilter) == nullptr) {
 		g_handler.store(nullptr, std::memory_order_release);
 		g_install_state.store(0, std::memory_order_release);
 		printf("AddVectoredExceptionHandler() failed\n");

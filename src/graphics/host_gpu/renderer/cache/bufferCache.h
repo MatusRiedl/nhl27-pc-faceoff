@@ -215,6 +215,11 @@ public:
 	void ForgetGpuWrite(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] Buffer&  GetBuffer(BufferId id) { return m_slot_buffers[id]; }
 	[[nodiscard]] BufferId FindBuffer(uint64_t vaddr, uint64_t size);
+	// Finds the buffer of memory that shaders read by address, and keeps it from the collector as
+	// long as all such buffers that nothing else uses stay below a limit.
+	void KeepForAddressReads(uint64_t vaddr, uint64_t size);
+	// The guest unmaps the range: buffers inside it age again.
+	void ForgetAddressReads(uint64_t vaddr, uint64_t size);
 	[[nodiscard]] std::pair<Buffer*, uint64_t> ObtainBuffer(uint64_t vaddr, uint64_t size,
 	                                                        bool     is_written,
 	                                                        bool     is_texel_buffer = false,
@@ -431,9 +436,16 @@ private:
 	[[nodiscard]] bool SynchronizeBufferFromImage(Buffer& buffer, Common::SlotId id);
 	// Synchronous downloads publish before returning; asynchronous callers wait before reuse.
 	// merge (async only): the publish keeps bytes the CPU changed since the download was queued.
+	struct SplitRead;
+	// split (async only): asks for the copy on the second queue; stays null when the ordinary way was taken.
 	template <bool async, bool merge = false>
-	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size);
+	[[nodiscard]] bool DownloadBufferMemory(Buffer& buffer, uint64_t vaddr, uint64_t size,
+	                                        std::shared_ptr<SplitRead>* split = nullptr);
 	[[nodiscard]] bool LazySharedWriteEligible(uint64_t vaddr, uint64_t size);
+	// KYTY_READ_GROUP (GPU thread): pages that the game's threads read or write again and again after the card
+	// wrote them. PickGroupReads puts the ones of this buffer that hold card-written bytes in m_group_reads.
+	void NoteGuestRead(uint64_t page);
+	void PickGroupReads(const Buffer& buffer, uint64_t skip_begin, uint64_t skip_end);
 	// Experiment AsyncGuestReads (GPU thread): waits for the asynchronous guest reads overlapping
 	// the range and releases their pages that hold no newer GPU-written bytes.
 	void FinishPendingGuestReads(uint64_t vaddr, uint64_t size);
@@ -481,6 +493,7 @@ private:
 	MemoryTracker                                     m_memory_tracker;
 	uint64_t                                           m_gpu_write_generation = 0;
 	StreamBuffer                                      m_staging_buffer;
+	std::unique_ptr<StreamBuffer>                     m_direct_staging; // KYTY_UPLOAD_DIRECT
 	std::vector<UploadBatchItem>                      m_upload_batch;
 	std::vector<vk::BufferCopy>                       m_upload_batch_copies;
 	uint64_t                                          m_upload_batch_bytes = 0;
@@ -493,20 +506,17 @@ private:
 	vk::Fence                                         m_readback_fence[3] {};
 	bool ReadbackOnSecondQueue(const Buffer& source, const Buffer& destination,
 	                           std::span<const vk::BufferCopy> copies, uint64_t wait_tick);
-	// Experiment AsyncReadback (KYTY_ASYNC_READBACK, measured slower, not wired since the Oct 18 sync with
-	// nhl27-eadb): the bookkeeping of downloads waited for by the requesting thread.
-	struct AsyncReadback;
-	struct AsyncSlot {
-		vk::CommandBuffer command = nullptr;
-		vk::Fence         fence   = nullptr;
-	};
-	void NoteAsyncReadbackWrite(uint64_t vaddr, uint64_t size);
-	void WaitAsyncReadbacksOf(BufferId id);
-	std::mutex                                        m_async_mutex;
-	std::vector<AsyncReadback*>                       m_async_readbacks;
-	std::atomic<uint32_t>                             m_async_count {0};
-	vk::CommandPool                                   m_async_pool = nullptr;
-	std::vector<AsyncSlot>                            m_async_free;
+	// Experiment AsyncReadback (KYTY_ASYNC_READBACK): a guest read whose writer has finished is copied on
+	// the second queue, and the guest thread waits for that copy and publishes it, not the execution thread.
+	std::shared_ptr<SplitRead> TakeSplitRead(uint64_t bytes);
+	[[nodiscard]] bool         SubmitSplitRead(SplitRead& split, const Buffer& source, std::span<const vk::BufferCopy> copies,
+	                                           uint64_t wait_tick);
+	void                       CompleteSplitRead(SplitRead& split);
+	void                       CompleteSplitReadsBeforeWrite(uint64_t vaddr, uint64_t size);
+	void                       CompleteSplitReadsOf(BufferId id);
+	std::vector<std::shared_ptr<SplitRead>>           m_split_free;
+	size_t                                            m_split_count = 0; // of m_pending_guest_reads (GPU thread)
+	vk::CommandPool                                   m_split_pool  = nullptr;
 	StreamBuffer                                      m_device_buffer;
 	TextureCache&                                     m_texture_cache;
 	struct GpuFill {
@@ -531,8 +541,16 @@ private:
 		uint64_t                                     size;
 		uint64_t                                     tick;
 		std::vector<std::pair<uint64_t, uint64_t>> bytes;
+		std::shared_ptr<SplitRead>                 split; // AsyncReadback: the copy on the second queue
 	};
 	std::vector<PendingGuestRead>                     m_pending_guest_reads;
+	struct GuestReadHistory {
+		uint64_t last_ns = 0;
+		uint32_t streak  = 0; // Faults 2 to 100 ms after the one before.
+		uint32_t credit  = 0; // Copies ahead of the read that are left before the page must fault again.
+	};
+	std::map<uint64_t, GuestReadHistory>              m_read_history; // By page address.
+	std::vector<uint64_t>                             m_group_reads;  // Pages the next split read also takes.
 	std::atomic<size_t>                               m_pending_guest_read_count {0};
 	// One bit per (64 KiB chunk % 256) that a recorded fill touches (a superset). DropGpuFills runs
 	// for every written buffer binding and nearly always misses; the filter skips the fill scan.
@@ -583,6 +601,10 @@ private:
 	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
+	uint64_t m_max_address_read_bytes = 256ull * 1024 * 1024;
+	uint64_t m_address_reads_kept     = 0; // Collector passes over a protected buffer (diagnostic).
+	uint64_t m_start_trigger      = 0; // the limits from start-up (GraphicContext::FollowBudget)
+	uint64_t m_start_critical     = 0;
 	uint64_t m_gc_tick            = 0;
 	uint64_t m_registration_generation = 1;
 

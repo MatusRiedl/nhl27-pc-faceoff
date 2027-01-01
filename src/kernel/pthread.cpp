@@ -1,5 +1,7 @@
 #include "kernel/pthread.h"
 
+#include "common/lockTest.h"
+#include "common/profiler.h"
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/dateTime.h"
@@ -16,6 +18,7 @@
 #include "loader/runtimeLinker.h"
 #include "loader/timer.h"
 
+#include <immintrin.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -370,6 +373,7 @@ struct PthreadMutexPrivate {
 		std::condition_variable cv;
 		Waiter*                 previous = nullptr;
 		Waiter*                 next     = nullptr;
+		uint32_t                losses   = 0;
 	};
 	uint8_t                 reserved[256];
 	std::string             name;
@@ -1303,7 +1307,26 @@ static void NativeMutexRemoveWaiter(PthreadMutexPrivate* mutex,
 	}
 }
 
-static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_us) {
+// A waiter that woke up this often and found the mutex taken again gets it from the next unlock.
+constexpr uint32_t MUTEX_MAX_LOSSES = 3;
+
+// KYTY_MUTEX_SPIN_NS: see lockTest.h. KYTY_DBG_MUTEX_LIVE=1 prints the address for tools/spin_ab.py.
+static int64_t MutexSpinNanos() {
+	static const bool ready = [] {
+		if (const char* value = std::getenv("KYTY_MUTEX_SPIN_NS"); value != nullptr) {
+			Common::LockTest::g_state.mutex_spin_ns.store(std::atoll(value), std::memory_order_relaxed);
+		}
+		if (const char* live = std::getenv("KYTY_DBG_MUTEX_LIVE"); live != nullptr && live[0] == '1') {
+			std::printf("NHL27SPINADDR 0x%llx\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&Common::LockTest::g_state)));
+			std::fflush(stdout);
+		}
+		return true;
+	}();
+	(void)ready;
+	return Common::LockTest::g_state.mutex_spin_ns.load(std::memory_order_relaxed);
+}
+
+__attribute__((hot)) static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_us) {
 	EXIT_IF(mutex == nullptr);
 
 	auto* self = g_pthread_self;
@@ -1311,7 +1334,7 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 
 	std::unique_lock lock(mutex->m);
 
-	if (mutex->owner == self) {
+	if (mutex->owner == self) [[unlikely]] {
 		if (mutex->type == 2) {
 			if (mutex->count == UINT32_MAX) {
 				return EAGAIN;
@@ -1322,13 +1345,35 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 		return EDEADLK;
 	}
 
-	if (mutex->owner == nullptr) {
+	if (mutex->owner == nullptr) [[likely]] {
 		mutex->owner = self;
 		mutex->count = 1;
 		return OK;
 	}
 	if (timeout_us != nullptr && *timeout_us == 0) {
 		return ETIMEDOUT;
+	}
+
+	Common::LockTest::Count(Common::LockTest::MutexBusy);
+	if (const auto spin_ns = MutexSpinNanos(); spin_ns > 1) {
+		lock.unlock();
+		const auto spin_end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(spin_ns);
+		do {
+			for (int i = 0; i < 8; i++) {
+				if (std::atomic_ref<Pthread>(mutex->owner).load(std::memory_order_relaxed) == nullptr) {
+					lock.lock();
+					if (mutex->owner == nullptr) {
+						mutex->owner = self;
+						mutex->count = 1;
+						Common::LockTest::Count(Common::LockTest::MutexSpinWon);
+						return OK;
+					}
+					lock.unlock();
+				}
+				_mm_pause();
+			}
+		} while (std::chrono::steady_clock::now() < spin_end);
+		lock.lock();
 	}
 
 	// Guest mutex waits are not cancellation points, unlike the host condition wait.
@@ -1349,15 +1394,25 @@ static int NativeMutexLock(PthreadMutexPrivate* mutex, KernelUseconds* timeout_u
 	                          : std::chrono::steady_clock::time_point::max();
 	int result = OK;
 	while (mutex->owner != self) {
+		if (mutex->owner == nullptr) {
+			NativeMutexRemoveWaiter(mutex, &waiter);
+			mutex->owner = self;
+			mutex->count = 1;
+			break;
+		}
 		const auto now = std::chrono::steady_clock::now();
 		if (now >= deadline) {
 			NativeMutexRemoveWaiter(mutex, &waiter);
 			result = ETIMEDOUT;
 			break;
 		}
-		waiter.cv.wait_until(lock, std::min(deadline, now +
+		Common::LockTest::Count(Common::LockTest::MutexSleep);
+		const auto status = waiter.cv.wait_until(lock, std::min(deadline, now +
 		    std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
 		if (mutex->owner != self) {
+			waiter.losses++;
+		}
+		if (mutex->owner != self && status == std::cv_status::timeout) {
 			lock.unlock();
 			KernelDispatchPendingSignalForCurrentThread();
 			lock.lock();
@@ -1396,7 +1451,7 @@ static int NativeMutexTrylock(PthreadMutexPrivate* mutex) {
 	return OK;
 }
 
-static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nullptr) {
+__attribute__((hot)) static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nullptr) {
 	EXIT_IF(mutex == nullptr);
 
 	auto* self = g_pthread_self;
@@ -1404,7 +1459,7 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 
 	std::unique_lock lock(mutex->m);
 
-	if (mutex->owner != self) {
+	if (mutex->owner != self) [[unlikely]] {
 		return EPERM;
 	}
 
@@ -1418,11 +1473,18 @@ static int NativeMutexUnlock(PthreadMutexPrivate* mutex, uint32_t* recurse = nul
 		return OK;
 	}
 
-	if (auto* waiter = mutex->first_waiter) {
-		NativeMutexRemoveWaiter(mutex, waiter);
-		// Transfer ownership in FIFO order before waking the selected waiter.
-		mutex->owner = waiter->thread;
-		mutex->count = 1;
+	if (auto* waiter = mutex->first_waiter; waiter != nullptr) [[unlikely]] {
+		if (MutexSpinNanos() == 1 || waiter->losses >= MUTEX_MAX_LOSSES) {
+			// Transfer ownership in FIFO order before waking the selected waiter.
+			NativeMutexRemoveWaiter(mutex, waiter);
+			mutex->owner = waiter->thread;
+			mutex->count = 1;
+			Common::LockTest::Count(Common::LockTest::MutexHandOver);
+		} else {
+			// Free: a running thread may take it before the woken one, so nobody waits for a thread that still sleeps.
+			mutex->owner = nullptr;
+			mutex->count = 0;
+		}
 		waiter->cv.notify_one();
 	} else {
 		mutex->owner = nullptr;
@@ -2946,6 +3008,7 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 			                            ? remaining
 			                            : std::chrono::steady_clock::duration(
 			                                  std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
+			Common::LockTest::Count(Common::LockTest::CondSleep);
 			thread->cond_cv.wait_for(cond_lock, poll);
 
 			if (!ready()) {
@@ -3031,6 +3094,7 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 		                            ? remaining
 		                            : std::chrono::steady_clock::duration(
 		                                  std::chrono::microseconds(SIGNAL_APC_POLL_MICROS)));
+		Common::LockTest::Count(Common::LockTest::CondSleep);
 		thread->cond_cv.wait_for(cond_lock, poll);
 
 		if (!ready()) {
@@ -3097,6 +3161,7 @@ int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
 	auto ready = [thread, thread_sequence] { return thread->cond_sequence != thread_sequence; };
 
 	while (!ready()) {
+		Common::LockTest::Count(Common::LockTest::CondSleep);
 		thread->cond_cv.wait_for(cond_lock, std::chrono::microseconds(SIGNAL_APC_POLL_MICROS));
 		if (!ready()) {
 			cond_lock.unlock();
@@ -3268,6 +3333,9 @@ static void* RunThread(void* arg) {
 	os_thread_id = GetHostThreadId();
 #endif
 	thread->host_thread_id = os_thread_id;
+	if (!thread->name.empty()) {
+		Profiler::SetThreadName(thread->name.c_str());
+	}
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	if (!thread->name.empty()) {
 #if defined(__APPLE__)

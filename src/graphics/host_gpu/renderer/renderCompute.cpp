@@ -1066,6 +1066,7 @@ RenderExecutor::ResolvedDispatch* RenderExecutor::ResolveDispatchAhead(const HW:
 	}
 	ring.next = (ring.next + 1) % ResolvedDispatchRing::Size;
 	dispatch.programs.Reset();
+	dispatch.programs.indirect_dispatch = indirect;
 	dispatch.input_info = {};
 	if (indirect) {
 		// As DispatchIndirect() builds it: the group counts are only known when it executes.
@@ -1691,6 +1692,11 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 		if (!m_nhl27_fsr3)
 			m_nhl27_fsr3 = std::make_shared<Nhl27Fsr3>(m_context.GetGraphics());
 		m_nhl27_fsr3->OnDispatch(m_context, buffer, program.shader_hash, bindings);
+	} else if (Nhl27Fsr3::IsFirstPass(program.shader_hash)) {
+		// The game's own FSR: only look for the first frame of a new scene.
+		if (!m_nhl27_fsr3)
+			m_nhl27_fsr3 = std::make_shared<Nhl27Fsr3>(m_context.GetGraphics());
+		m_nhl27_fsr3->FindSceneCut(m_context, buffer, bindings);
 	}
 	ResetBindings();
 }

@@ -118,3 +118,5 @@ title ID and version, the Windows version and, on Wine or Proton, Wine's version
 
 - Nothing else is sent: no paths, hardware IDs or addresses. It is signed like the live rink reports.
 - It is sent only when online is on, for any game played online. Nothing is sent in offline play.
+
+Crash reports are separate, and are sent only when you turned them on: [crash-reports.md](crash-reports.md).

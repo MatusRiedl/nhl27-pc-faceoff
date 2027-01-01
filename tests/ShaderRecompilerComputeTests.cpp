@@ -30829,6 +30829,76 @@ TestCase VectorMed3F32NanUsesMin3Path(u32 wave) {
   return test;
 }
 
+// MED3 with a NaN source is MIN3 of the sources, so a clamp written as med3(max, NaN, min) gives
+// its lower bound. Without signed zeros and signaling NaNs, so that KYTY_FAST_MINMAX has to match
+// too (with KYTY_MED3_NAN). The last cases are the clamp of NHL 27's reflection resolve
+// (07263b15ef0ca811), one of them with a NaN the shader computes itself (1/0 * 0).
+TestCase VectorMed3F32NanClamp(u32 wave) {
+  using O = ShaderOpcode;
+  constexpr u32 nan = 0x7fc00000u, one = 0x3f800000u, two = 0x40000000u, three = 0x40400000u;
+  constexpr u32 max_half = 0x477fe000u; // 65504.0
+  constexpr u32 cases[][4] = {
+      {nan, two, three, two}, {three, nan, two, two}, {two, three, nan, two},
+      {one, nan, 0u, 0u},     {nan, one, 0u, 0u},     {0u, nan, one, 0u},
+      {0u, one, nan, 0u},     {one, 0u, nan, 0u},     {nan, nan, two, two},
+      {two, nan, nan, two},   {nan, two, nan, two},   {max_half, nan, 0u, 0u},
+      {one, three, two, two}, {0xc0400000u, 0xbf800000u, 0xc0000000u, 0xc0000000u},
+      {0xff800000u, 0x7f800000u, one, one}};
+  constexpr u32 clamps[][2] = {{nan, 0u},
+                               {0x40a00000u, 0x40a00000u},
+                               {0xbf800000u, 0u},
+                               {0x7f800000u, max_half}};
+  TestCase test;
+  test.name = "VectorMed3F32NanClamp";
+  test.has_compute_info = true;
+  test.compute_info.wave_size = wave;
+  test.compute_info.float_mode = 0xf0;
+  test.compute_info.threads_num[0] = test.compute_info.threads_num[1] =
+      test.compute_info.threads_num[2] = 1u;
+  for (const auto &values : cases)
+    test.initial.insert(test.initial.end(), values, values + 3);
+  const auto clamp_base = static_cast<u32>(test.initial.size());
+  for (const auto &values : clamps)
+    test.initial.push_back(values[0]);
+  const auto zero_index = static_cast<u32>(test.initial.size());
+  test.initial.push_back(0u);
+  test.expected = test.initial;
+  auto &code = test.code;
+  const auto load = [&](u32 vgpr, u32 index) {
+    AppendVMovU32(&code, 30, index * 4u);
+    AppendBufferLoadDword(&code, vgpr, 30);
+  };
+  const auto store = [&](u32 expected) {
+    AppendStoreVgpr(&code, 10, static_cast<u32>(test.expected.size()));
+    test.expected.push_back(expected);
+  };
+  const auto clamp_v1 = [&]() {
+    AppendVop3(&code, 0x157, 10, 255u, Vgpr(1), 128u); // v_med3_f32 v10, 65504.0, v1, 0
+    code.push_back(max_half);
+  };
+  for (u32 index = 0; index < std::size(cases); ++index) {
+    for (u32 operand = 0; operand < 3; ++operand)
+      load(operand, index * 3u + operand);
+    AppendVop3(&code, 0x157, 10, Vgpr(0), Vgpr(1), Vgpr(2));
+    store(cases[index][3]);
+  }
+  for (u32 index = 0; index < std::size(clamps); ++index) {
+    load(1, clamp_base + index);
+    clamp_v1();
+    store(clamps[index][1]);
+  }
+  load(0, zero_index);
+  code.push_back(EncodeVop1(0x2a, 1, Vgpr(0)));    // v_rcp_f32 v1, v0 = +inf
+  code.push_back(EncodeVop2(0x08, 1, Vgpr(1), 0)); // v_mul_f32 v1, v1, v0 = NaN
+  clamp_v1();
+  store(0u);
+  AppendEnd(&code);
+  test.initial.resize(test.expected.size());
+  test.opcodes = {O::V_MOV_B32, O::BUFFER_LOAD_DWORD,  O::V_MED3_F32, O::V_RCP_F32,
+                  O::V_MUL_F32, O::BUFFER_STORE_DWORD, O::S_ENDPGM};
+  return test;
+}
+
 TestCase VectorFloatConversionOps() {
   using O = ShaderOpcode;
 
@@ -46196,6 +46266,8 @@ std::vector<TestCase> MakeCases() {
   AddCase(VectorMinMaxF32NanAndSignedZeroEdges);
   cases.push_back(VectorMed3F32NanUsesMin3Path(32));
   cases.push_back(VectorMed3F32NanUsesMin3Path(64));
+  cases.push_back(VectorMed3F32NanClamp(32));
+  cases.push_back(VectorMed3F32NanClamp(64));
   cases.push_back(VectorMinMaxF32RuntimeEdges(32));
   cases.push_back(VectorMinMaxF32RuntimeEdges(64));
   AddCase(VectorFloatConversionOps);
@@ -50796,6 +50868,117 @@ void CheckPm4IndirectShaderRegisters(RenderContext &renderer) {
   std::printf("[host]    %-32s ok\n", "Pm4IndirectShaderRegisters");
 }
 
+// A player's game used one table whose first two entries had lost their register
+// numbers in every frame: each use waited about 30 ms, and use 257 ended the game.
+void CheckPm4DamagedShaderTable(RenderContext &renderer) {
+  GraphicsInitJmpTables();
+  CommandProcessor processor(renderer, 0);
+  std::array<uint32_t, 20> registers{
+      0u, 0x1fe53e70u, 0u, 0x00000100u,
+      Pm4::SPI_SHADER_PGM_CHKSUM_HS, 0x28002530u,
+      Pm4::SPI_SHADER_PGM_CHKSUM_HS, 0x28002530u,
+      Pm4::SPI_SHADER_PGM_RSRC4_HS, 0u,
+      Pm4::SH_NOP, 0u, Pm4::SH_NOP, 0u, Pm4::SH_NOP, 0u,
+      Pm4::SPI_SHADER_PGM_LO_PS, 0x05000104u,
+      Pm4::SPI_SHADER_PGM_HI_PS, 0u,
+  };
+  const auto address = reinterpret_cast<uint64_t>(registers.data());
+  std::array<uint32_t, 5> command{
+      KYTY_PM4(5, Pm4::IT_SET_SH_REG_INDIRECT, Pm4::R_ZERO),
+      static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32u),
+      0x80000000u, static_cast<uint32_t>(registers.size() / 2u),
+  };
+  const auto use = [&] {
+    Pm4Execution execution;
+    return processor.Process(execution, command) == Pm4ProcessResult::Complete;
+  };
+  const auto ps_address = [&] {
+    return processor.GetShCtx().GetPs().ps_regs.data_addr;
+  };
+  const auto start = std::chrono::steady_clock::now();
+  bool complete = true;
+  for (int i = 0; i < 1000; i++) {
+    complete = use() && complete;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  Require("Pm4DamagedShaderTable", "1000 uses of one damaged table",
+          complete && ps_address() == 0x500010400ull,
+          "the entries after the damaged ones were not used");
+  Require("Pm4DamagedShaderTable", "waits once", ms < 2000,
+          "every use of the damaged table waited again");
+  registers[17] = 0x05000204u;
+  Require("Pm4DamagedShaderTable", "changed but still damaged",
+          use() && ps_address() == 0x500020400ull,
+          "new values of a damaged table were not used");
+  registers[0] = Pm4::SPI_SHADER_PGM_LO_ES;
+  registers[1] = 0x050025e5u;
+  registers[2] = Pm4::SPI_SHADER_PGM_HI_ES;
+  registers[3] = 0u;
+  Require("Pm4DamagedShaderTable", "filled again",
+          use() && processor.GetShCtx().GetVs().es_regs.data_addr ==
+                       0x50025e500ull,
+          "a table that was filled again was still skipped");
+  // More damaged tables than the emulator waits for: they are skipped too.
+  registers[0] = 0u;
+  registers[2] = 0u;
+  complete = true;
+  for (uint32_t i = 0; i < 300; i++) {
+    registers[1] = i + 1u;
+    complete = use() && complete;
+  }
+  Require("Pm4DamagedShaderTable", "300 different damaged tables", complete,
+          "a damaged table ended the command stream");
+  std::printf("[host]    %-32s ok (1000 uses in %lld ms)\n",
+              "Pm4DamagedShaderTable", static_cast<long long>(ms));
+}
+
+// Two players' games ended at a packet header of 0: a part of the command buffer held zeros.
+void CheckPm4ZeroedCommands(RenderContext &renderer) {
+  GraphicsInitJmpTables();
+  const auto run = [&](std::vector<uint32_t> commands) {
+    CommandProcessor processor(renderer, 0);
+    Pm4Execution execution;
+    const bool complete = processor.Process(execution, commands) == Pm4ProcessResult::Complete;
+    return complete ? processor.GetShCtx().GetPs().ps_regs.data_addr : 1ull;
+  };
+  const uint32_t set = KYTY_PM4(4, Pm4::IT_SET_SH_REG, Pm4::R_ZERO);
+  const auto program = [&](std::vector<uint32_t> &commands, uint32_t value) {
+    commands.insert(commands.end(), {set, Pm4::SPI_SHADER_PGM_LO_PS, value, 0u});
+  };
+  std::vector<uint32_t> commands;
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), 7, 0u);
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "zeros between two packets", run(commands) == 0x500020400ull,
+          "the packet after the zeros was not used");
+  // The header and the next word of a packet are gone, its last two words are not.
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), {0u, 0u, 0x05000304u, 0u});
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "a packet without its header", run(commands) == 0x500020400ull,
+          "the packet after the damaged one was not used");
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), 40, 0u);
+  Require("Pm4ZeroedCommands", "zeros up to the end", run(commands) == 0x500010400ull,
+          "zeros at the end stopped the command stream");
+  const auto start = std::chrono::steady_clock::now();
+  bool complete = true;
+  for (int i = 0; i < 2000; i++) {
+    complete = run(commands) == 0x500010400ull && complete;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  Require("Pm4ZeroedCommands", "a hole in every buffer", complete && ms < 15000,
+          "every hole was waited for");
+  std::printf("[host]    %-32s ok (2000 holes in %lld ms)\n", "Pm4ZeroedCommands",
+              static_cast<long long>(ms));
+}
+
 void CheckPm4IndirectUconfigRegisters(RenderContext &renderer) {
   GraphicsInitJmpTables();
   CommandProcessor processor(renderer, 0);
@@ -52668,6 +52851,19 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "--med3-nan-only") == 0) {
+    // Three runs: exact emulation (KYTY_FAST_MINMAX unset), KYTY_FAST_MINMAX=1 alone (has to fail,
+    // the clamp gives its upper bound) and with KYTY_MED3_NAN=1.
+    const char *fast = std::getenv("KYTY_FAST_MINMAX");
+    VulkanHarness vulkan;
+    RunCase(&vulkan, VectorMed3F32NanClamp(32));
+    RunCase(&vulkan, VectorMed3F32NanClamp(64));
+    if (fast == nullptr || fast[0] != '1') {
+      RunCase(&vulkan, VectorMed3F32NanUsesMin3Path(32));
+      RunCase(&vulkan, VectorMed3F32NanUsesMin3Path(64));
+    }
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--thread-dimensions-only") == 0) {
     VulkanHarness vulkan;
     CheckComputeThreadDimensions(vulkan);
@@ -53529,6 +53725,16 @@ int main(int argc, char **argv) {
     RunCase(&vulkan, ScalarBitfieldPack());
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "--damaged-table-only") == 0) {
+    VulkanHarness vulkan;
+    CheckPm4DamagedShaderTable(vulkan.RuntimeRenderer());
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--zeroed-commands-only") == 0) {
+    VulkanHarness vulkan;
+    CheckPm4ZeroedCommands(vulkan.RuntimeRenderer());
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--context-state-only") == 0) {
     VulkanHarness vulkan;
     CheckShaderFusion();
@@ -53726,7 +53932,11 @@ int main(int argc, char **argv) {
     // The switch is read once, at the first edge that leaves the page watch. KYTY_IMAGE_EDGE_HASH=0
     // from outside shows the fault that the switch repairs: the test then fails at "edge write".
     if (std::getenv("KYTY_IMAGE_EDGE_HASH") == nullptr) {
+#if defined(_WIN32)
       _putenv_s("KYTY_IMAGE_EDGE_HASH", "1");
+#else
+      setenv("KYTY_IMAGE_EDGE_HASH", "1", 1);
+#endif
     }
     VulkanHarness vulkan;
     vulkan.CheckImageEdgeWrites();
@@ -53739,7 +53949,11 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "--large-download-only") == 0) {
     // Read when the buffer cache makes its reusable download buffer.
+#if defined(_WIN32)
     _putenv_s("KYTY_DBG_DOWNLOAD_BUFFER_MB", "1");
+#else
+    setenv("KYTY_DBG_DOWNLOAD_BUFFER_MB", "1", 1);
+#endif
     VulkanHarness vulkan;
     vulkan.CheckLargeImageDownload();
     std::printf("large download: done; tile jobs through card memory: %llu\n",

@@ -33,6 +33,7 @@
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/nativeIndirect.h"
+#include "graphics/host_gpu/renderer/nhl27Wide.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
@@ -352,6 +353,7 @@ static void UpdateGraphicsDynamicState(const CommandBuffer& buffer, DynamicState
 	std::array<vk::Viewport, viewport_slots> viewports {};
 	std::array<vk::Rect2D, viewport_slots>   scissors {};
 	const uint32_t viewport_count = indexed_viewports ? viewport_slots : 1;
+	const bool     menu_draw      = vs_input_info.clip_space.enabled && !ctx.GetClipControl().clip_disable;
 	for (uint32_t i = 0; i < viewport_count; i++) {
 		const auto& guest    = vp.viewports[i];
 		auto&       viewport = viewports[i];
@@ -369,8 +371,20 @@ static void UpdateGraphicsDynamicState(const CommandBuffer& buffer, DynamicState
 		    guest.zoffset - (ctx.GetClipControl().dx_clip_space ? 0.0f : guest.zscale);
 		viewport.maxDepth = guest.zscale + guest.zoffset;
 
-		const auto final_scissor =
+		auto final_scissor =
 		    calc_final_scissor(vp, ctx.GetScanModeControl(), framebuffer_extent, i);
+		if (menu_draw) [[unlikely]] {
+			const auto& output = Nhl27Wide::GetOutput();
+			const auto  fit    = [&output](int value, uint32_t size) {
+				const float centre = static_cast<float>(size) * 0.5f;
+				return static_cast<int>(std::lround((static_cast<float>(value) - centre) * output.scale + centre));
+			};
+			// A side at the edge of the picture stays there.
+			if (final_scissor.left > 0) final_scissor.left = fit(final_scissor.left, output.width);
+			if (final_scissor.top > 0) final_scissor.top = fit(final_scissor.top, output.height);
+			if (final_scissor.right < static_cast<int>(output.width)) final_scissor.right = fit(final_scissor.right, output.width);
+			if (final_scissor.bottom < static_cast<int>(output.height)) final_scissor.bottom = fit(final_scissor.bottom, output.height);
+		}
 		auto& scissor  = scissors[i];
 		scissor.offset = {final_scissor.left, final_scissor.top};
 		scissor.extent = {static_cast<uint32_t>(final_scissor.right - final_scissor.left),
@@ -1810,6 +1824,48 @@ static bool PixelShaderActive(const HW::Context& ctx, const HW::Shader& shaders,
 	        PixelShaderHasDepthOrCoverageSideEffects(ctx.GetShaderRegisters()));
 }
 
+static void PredictDrawPipeline(PipelineCache& cache, const HW::Context& context, const HW::UserConfig& user_config,
+                                const DrawRenderState& state, uint32_t color_output_mask) {
+	vk::PrimitiveTopology topology {};
+	if (state.programs.vertex[0] && GetDrawTopology(user_config, topology)) {
+		cache.NoteGraphicsAhead(context, user_config, state.vertex_info[0], state.ps_active ? &state.ps_input_info : nullptr,
+		                        state.programs, topology, color_output_mask);
+	}
+}
+
+// KYTY_PIPELINE_AHEAD=2: a draw whose shader is new. Once a worker has compiled it, the draw is resolved again, only
+// to predict its pipeline: the draw itself is left to the execution thread, as without this.
+struct RenderExecutor::AheadRetry {
+	HW::Context    context;
+	HW::UserConfig user_config;
+	HW::Shader     shaders;
+
+	void Run(PipelineCache& cache) const {
+		static thread_local const auto storage  = std::make_unique<DrawRenderStorage>();
+		static thread_local const auto programs = std::make_unique<ProgramResolution>();
+		auto&      state             = storage->state;
+		const auto color_output_mask = DrawColorOutputMask(context);
+		// The pixel and the vertex program can each be new, and then their permutations.
+		for (int tries = 0; tries < 6; tries++) {
+			ResetDrawRenderState(state, false);
+			programs->Reset();
+			state.ps_active = PixelShaderActive(context, shaders, color_output_mask);
+			PipelineCache::BeginAheadDraw();
+			RefreshShaderPrograms(cache, context, shaders, user_config, color_output_mask, state, programs.get());
+			if (!programs->reads.Failed()) {
+				PredictDrawPipeline(cache, context, user_config, state, color_output_mask);
+				return;
+			}
+			if (!PipelineCache::AheadDrawQueued()) {
+				// Another thread has the program in use, or the draw cannot be resolved ahead.
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			} else if (!cache.AwaitAheadPrograms()) {
+				return;
+			}
+		}
+	}
+};
+
 RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context&    context,
                                                                const HW::UserConfig& user_config,
                                                                const HW::Shader&     shaders,
@@ -1847,19 +1903,21 @@ RenderExecutor::ResolvedDraw* RenderExecutor::ResolveDrawAhead(const HW::Context
 	draw.programs.Reset();
 	const auto color_output_mask = DrawColorOutputMask(context);
 	state.ps_active              = PixelShaderActive(context, shaders, color_output_mask);
+	PipelineCache::BeginAheadDraw();
 	RefreshShaderPrograms(m_context.GetPipelineCache(), context, shaders, user_config,
 	                      color_output_mask, state, &draw.programs);
+	if (PipelineCache::AheadMode() == 2 && draw.programs.reads.Failed() && PipelineCache::AheadDrawQueued()) [[unlikely]] {
+		// The register snapshots end with the operation: the retry has its own.
+		auto retry = std::make_shared<AheadRetry>(AheadRetry {context, user_config, shaders});
+		m_context.GetPipelineCache().QueueAheadRetry(
+		    [&cache = m_context.GetPipelineCache(), retry = std::move(retry)] { retry->Run(cache); });
+	}
 	GuestReadLog::NoteResolved(draw.programs.reads);
 	if (draw.programs.reads.Failed()) {
 		return nullptr;
 	}
 	if (PipelineCache::AheadMode() != 0) [[unlikely]] {
-		vk::PrimitiveTopology topology {};
-		if (state.programs.vertex[0] && GetDrawTopology(user_config, topology)) {
-			m_context.GetPipelineCache().NoteGraphicsAhead(context, user_config, state.vertex_info[0],
-			                                               state.ps_active ? &state.ps_input_info : nullptr,
-			                                               state.programs, topology, color_output_mask);
-		}
+		PredictDrawPipeline(m_context.GetPipelineCache(), context, user_config, state, color_output_mask);
 	}
 	// Published to the execution thread with the operation that carries it.
 	draw.busy.store(true, std::memory_order_relaxed);
@@ -2654,7 +2712,8 @@ static void LogZeroInstanceDraw(const char* kind, uint64_t submit_id, CommandBuf
 
 namespace {
 // KYTY_DBG_DRAW_COST=1: CPU time of RenderExecutor::DrawIndex per shader pair (program addresses),
-// printed every 5 s as NHL27DRAWCOST lines (top 16 by total time).
+// printed every 5 s as NHL27DRAWCOST lines (top 16 by total time), and per render target as NHL27DRAWPASS lines:
+// shaders = draws with the shaders of the draw before, mesh = those that draw the same indices again.
 struct DrawCostScope {
 	static bool Enabled() {
 		static const bool enabled = std::getenv("KYTY_DBG_DRAW_COST") != nullptr;
@@ -2667,7 +2726,60 @@ struct DrawCostScope {
 		static std::unordered_map<uint64_t, Entry> table;
 		return table;
 	}
-	uint64_t                              vs = 0, ps = 0;
+	struct Pass {
+		uint64_t ns = 0, count = 0, shaders = 0, mesh = 0, indices = 0, few_indices = 0, instanced = 0, runs = 0;
+		uint64_t color = 0, depth = 0;
+		uint32_t width = 0, height = 0;
+		bool     z_write = false;
+	};
+	static std::unordered_map<uint64_t, Pass>& Passes() {
+		static std::unordered_map<uint64_t, Pass> table;
+		return table;
+	}
+	void SetPass(const HW::Context& hw, uint64_t index_addr, uint32_t index_count, uint32_t instances) {
+		static uint64_t last_pass = 0, last_vs = 0, last_ps = 0, last_index = 0;
+		const auto&     z     = hw.GetDepthRenderTarget();
+		const uint64_t  depth = z.z_write_base_addr != 0 ? z.z_write_base_addr : z.z_read_base_addr;
+		const uint64_t  color = hw.GetRenderTargetMask() != 0 ? hw.GetRenderTarget(0).base.addr : 0;
+		pass                  = color * 0x9E3779B97F4A7C15ull ^ depth ^ (hw.GetDepthControl().z_write_enable ? 1u : 0u);
+		auto& e               = Passes()[pass];
+		e.color               = color;
+		e.depth               = depth;
+		e.width               = hw.GetDepthDepthSizeXY().x_max + 1u;
+		e.height              = hw.GetDepthDepthSizeXY().y_max + 1u;
+		e.z_write             = hw.GetDepthControl().z_write_enable;
+		const bool same       = pass == last_pass && vs == last_vs && ps == last_ps;
+		e.shaders += same ? 1 : 0;
+		e.mesh += same && index_addr == last_index ? 1 : 0;
+		e.runs += pass == last_pass ? 0 : 1;
+		e.indices += static_cast<uint64_t>(index_count) * std::max(instances, 1u);
+		e.few_indices += index_count <= 96 ? 1 : 0;
+		e.instanced += instances > 1 ? 1 : 0;
+		last_pass  = pass;
+		last_vs    = vs;
+		last_ps    = ps;
+		last_index = index_addr;
+	}
+	static void PrintPasses() {
+		std::vector<Pass> rows;
+		for (const auto& [key, entry]: Passes()) {
+			rows.push_back(entry);
+		}
+		std::sort(rows.begin(), rows.end(), [](const Pass& x, const Pass& y) { return x.ns > y.ns; });
+		for (size_t i = 0; i < rows.size() && i < 24; ++i) {
+			const auto& r = rows[i];
+			std::printf("NHL27DRAWPASS: %7.1f ms n=%llu runs=%llu shaders=%llu mesh=%llu small=%llu instanced=%llu "
+			            "indices=%llu color=0x%llx depth=0x%llx %ux%u zwrite=%d\n",
+			            static_cast<double>(r.ns) / 1e6, static_cast<unsigned long long>(r.count),
+			            static_cast<unsigned long long>(r.runs), static_cast<unsigned long long>(r.shaders),
+			            static_cast<unsigned long long>(r.mesh), static_cast<unsigned long long>(r.few_indices),
+			            static_cast<unsigned long long>(r.instanced), static_cast<unsigned long long>(r.indices),
+			            static_cast<unsigned long long>(r.color), static_cast<unsigned long long>(r.depth), r.width,
+			            r.height, r.z_write ? 1 : 0);
+		}
+		Passes().clear();
+	}
+	uint64_t                              vs = 0, ps = 0, pass = 0;
 	std::chrono::steady_clock::time_point start;
 	DrawCostScope(uint64_t vs_addr, uint64_t ps_addr): vs(vs_addr), ps(ps_addr), start(std::chrono::steady_clock::now()) {}
 	~DrawCostScope() {
@@ -2677,6 +2789,9 @@ struct DrawCostScope {
 		e.count++;
 		e.vs = vs;
 		e.ps = ps;
+		auto& p = Passes()[pass];
+		p.ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count());
+		p.count++;
 		static auto last = now;
 		if (now - last < std::chrono::seconds(5)) return;
 		last = now;
@@ -2697,6 +2812,7 @@ struct DrawCostScope {
 			            static_cast<double>(rows[i].ns) / 1e3 / static_cast<double>(std::max<uint64_t>(1, rows[i].count)),
 			            static_cast<unsigned long long>(rows[i].vs), static_cast<unsigned long long>(rows[i].ps));
 		}
+		PrintPasses();
 		std::fflush(stdout);
 		Table().clear();
 	}
@@ -2738,6 +2854,8 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 		const auto& vs_info = buffer.GetShaders().GetVs();
 		draw_cost.emplace(vs_info.gs_regs.data_addr != 0 ? vs_info.gs_regs.data_addr : vs_info.es_regs.data_addr,
 		                  buffer.GetShaders().GetPs().ps_regs.data_addr);
+		draw_cost->SetPass(buffer.GetRegisters(), reinterpret_cast<uint64_t>(args.index_addr), args.index_count,
+		                   args.instance_count);
 	}
 
 	EXIT_IF(buffer.IsInvalid());

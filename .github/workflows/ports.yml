@@ -1,0 +1,139 @@
+name: Linux and macOS check
+
+# Builds and tests only, no release. For the work on the Linux and macOS versions.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["release/v*"]
+
+concurrency:
+  group: ports-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes clang lld glslang-tools pkg-config \
+            libasound2-dev libcurl4-openssl-dev libdbus-1-dev libfontconfig1-dev libgl1-mesa-dev libpulse-dev \
+            libudev-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev \
+            libxkbcommon-dev libxrandr-dev libxss-dev libxtst-dev wayland-protocols
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure
+        run: |
+          cmake -S . -B _Build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF -DKYTY_ENABLE_DLSS=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - name: Build the emulator (all errors)
+        run: cmake --build _Build/linux --target kyty_emulator -- -k 0
+      - name: Start it without a game
+        run: |
+          file _Build/linux/kyty_emulator
+          ldd _Build/linux/kyty_emulator
+          _Build/linux/kyty_emulator --help
+      - name: Tests
+        run: |
+          cmake --build _Build/linux --target page_manager_tests memory_tracker_tests virtual_memory_allocation_tests \
+            lru_cache_tests host_input_tests archive_file_tests resource_tracking_tests linux_memory_access_tests -- -k 0
+          ctest --test-dir _Build/linux --output-on-failure \
+            -R '^(page_manager|memory_tracker|virtual_memory_allocation|lru_cache|host_input|archive_file|resource_tracking)$'
+          $(find _Build/linux -name linux_memory_access_tests -type f | head -1)
+      - name: Package
+        run: |
+          d=NHL27-Faceoff-Linux-experimental
+          mkdir -p "$d"
+          cmake --install _Build/linux --prefix "$PWD/$d"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp -r LICENSE* "$d/"
+          python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
+          rm -f "$d/cfgGlobal.json"
+          chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
+          mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          touch empty/eboot.bin; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi  # an empty file: it must get past the options
+          cat "$d"/play_log*.txt | head -40
+          if grep -E "missing value|unknown option|must be provided" "$d"/play_log*.txt; then exit 1; fi
+          rm -f "$d"/game_path.txt "$d"/play_log*.txt
+          ls -laR "$d" | head -60
+          tar -czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-linux
+          path: NHL27-Faceoff-*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select Xcode 26
+        run: |
+          xcode_path="$(ls -d /Applications/Xcode_26*.app | tail -n 1)"
+          test -n "$xcode_path"
+          sudo xcode-select --switch "$xcode_path/Contents/Developer"
+      - name: Install build dependencies
+        # Homebrew has no ready packages for Intel Macs any more and would build Python and more from source.
+        run: |
+          command -v ninja || python3 -m pip install --break-system-packages --user ninja
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          git clone --depth 1 --branch 16.0.0 https://github.com/KhronosGroup/glslang.git "$RUNNER_TEMP/glslang"
+          cd "$RUNNER_TEMP/glslang"
+          python3 update_glslang_sources.py
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLSLANG_TESTS=OFF -DENABLE_OPT=ON -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/glslang-install"
+          cmake --build out --target install
+          echo "$RUNNER_TEMP/glslang-install/bin" >> "$GITHUB_PATH"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure
+        run: |
+          cmake -S . -B _Build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DKYTY_BUILD_LAUNCHER=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - name: Build the emulator (all errors)
+        run: cmake --build _Build/macos --target kyty_emulator -- -k 0
+      - name: Start it without a game
+        run: |
+          file _Build/macos/kyty_emulator
+          _Build/macos/kyty_emulator --help
+      - name: Package
+        run: |
+          d=NHL27-Faceoff-macOS-experimental
+          mkdir -p "$d"
+          cmake --install _Build/macos --prefix "$PWD/$d"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp -r LICENSE* "$d/"
+          python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
+          rm -f "$d/cfgGlobal.json"
+          chmod +x "$d/play-nhl27.sh" "$d/kyty_emulator"
+          curl --fail --location --retry 3 --output mvk.tar https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+          echo "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e  mvk.tar" | shasum -a 256 --check
+          tar -xf mvk.tar
+          install -m 755 MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib "$d/libMoltenVK.dylib"
+          install -m 644 MoltenVK/LICENSE "$d/LICENSE.MoltenVK"
+          codesign --force --sign - --timestamp=none "$d/libMoltenVK.dylib"
+          codesign --verify --strict "$d/kyty_emulator"
+          mkdir empty; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi
+          touch empty/eboot.bin; if "$d/play-nhl27.sh" "$PWD/empty"; then exit 1; fi  # an empty file: it must get past the options
+          cat "$d"/play_log*.txt | head -40
+          if grep -E "missing value|unknown option|must be provided" "$d"/play_log*.txt; then exit 1; fi
+          rm -f "$d"/game_path.txt "$d"/play_log*.txt
+          ls -laR "$d" | head -60
+          tar -czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-macos
+          path: NHL27-Faceoff-*.tar.gz
+          if-no-files-found: error

@@ -452,6 +452,51 @@ bool PriorityEnabled() noexcept {
 	return g_memory_priority.load(std::memory_order_relaxed);
 }
 
+static thread_local bool t_high_priority = false;
+
+bool KeepWork() noexcept {
+	static const bool wanted = [] {
+		const char* value = std::getenv("KYTY_VRAM_KEEP_WORK");
+		return value == nullptr || value[0] != '0';
+	}();
+	return wanted && PriorityEnabled();
+}
+
+bool BufferMayExceedBudget(VmaAllocator allocator, uint64_t size) noexcept {
+	static const uint64_t over = [] {
+		const char* value = std::getenv("KYTY_VRAM_KEEP_OVER_MB");
+		return (value != nullptr ? std::strtoull(value, nullptr, 10) : uint64_t {512}) << 20u;
+	}();
+	if (!KeepWork()) {
+		return false;
+	}
+	if (size >= (uint64_t {8} << 20u)) {
+		return true;
+	}
+	const VkPhysicalDeviceMemoryProperties* properties = nullptr;
+	vmaGetMemoryProperties(allocator, &properties);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint32_t card = 0; // The largest video memory heap.
+	uint64_t most = 0;
+	for (uint32_t heap = 0; heap < properties->memoryHeapCount; heap++) {
+		if ((properties->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+		    properties->memoryHeaps[heap].size > most) {
+			most = properties->memoryHeaps[heap].size;
+			card = heap;
+		}
+	}
+	return budgets[card].usage + size <= budgets[card].budget + over;
+}
+
+PriorityScope::PriorityScope(bool high) noexcept: m_previous(t_high_priority) {
+	t_high_priority = high && KeepWork();
+}
+
+PriorityScope::~PriorityScope() {
+	t_high_priority = m_previous;
+}
+
 } // namespace Vram
 
 // Diagnostic, always on: an allocation or a free of video memory that takes 20 ms or more gets a line (at most 400).
@@ -470,8 +515,16 @@ static void SlowMemoryCallLog(const char* what, std::chrono::steady_clock::time_
 static VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
                                                           const VkAllocationCallbacks* callbacks,
                                                           VkDeviceMemory* memory) {
-	const auto start  = std::chrono::steady_clock::now();
-	const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, info, callbacks, memory);
+	const auto start = std::chrono::steady_clock::now();
+	// The allocator adds no priority of its own (VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT is not set).
+	VkMemoryPriorityAllocateInfoEXT priority {VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT};
+	VkMemoryAllocateInfo            prioritized = *info;
+	if (Vram::t_high_priority) {
+		priority.pNext    = info->pNext;
+		priority.priority = 1.0f;
+		prioritized.pNext = &priority;
+	}
+	const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, &prioritized, callbacks, memory);
 	SlowMemoryCallLog("allocate", start, info->allocationSize, info->memoryTypeIndex);
 	return result;
 }
@@ -507,6 +560,7 @@ bool GraphicContext::CreateAllocator() {
 	}
 
 	// Cards with up to 9 GiB: smaller blocks (less unused space in half-filled ones) and fewer kept images.
+	// Up to 7 GiB: still less of both (6 GB card: a quarter of the pauses over 100 ms, 1 % low 10 -> 31 fps).
 	// KYTY_VMA_BLOCK_MB and KYTY_RECYCLE_MB override.
 	constexpr uint64_t MiB   = 1024 * 1024;
 	const char*        hide  = std::getenv("KYTY_DBG_VRAM_RESERVE_HIDE");
@@ -515,8 +569,9 @@ bool GraphicContext::CreateAllocator() {
 	const uint64_t     card  = VideoMemorySize(physical_device_memory_properties);
 	const uint64_t     video = card - std::min(card, hidden);
 	const bool         small = video != 0 && video <= 9ull * 1024 * MiB;
-	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", small ? 64 * MiB : 0);
-	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", small ? 256 * MiB : g_recycled_bytes_max);
+	const bool         least = small && video <= 7ull * 1024 * MiB;
+	info.preferredLargeHeapBlockSize = MegabytesFromEnv("KYTY_VMA_BLOCK_MB", least ? 16 * MiB : small ? 64 * MiB : 0);
+	g_recycled_bytes_max             = MegabytesFromEnv("KYTY_RECYCLE_MB", least ? 64 * MiB : small ? 256 * MiB : g_recycled_bytes_max);
 	if (const char* images = std::getenv("KYTY_RECYCLE_IMAGES"); images != nullptr && std::atoi(images) > 0) {
 		g_recycled_images_max = static_cast<size_t>(std::atoi(images));
 	}
@@ -777,13 +832,26 @@ uint64_t GraphicContext::GetDeviceMemoryUsage() const {
 // run. The start-up limits leave 2.2 GB of an 8 GB card unused, but the higher limits were worse in the imitation of
 // an 8 GB card (2026-11-30: 28 fps against 59.8): the game's pictures grew from 2.0 to 2.7-3 GB and the process went
 // over its budget, so Windows moved memory out.
-bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const {
+//
+// Without it: when another program takes the card's memory in play, Windows lowers our budget, and limits from start-up
+// leave us over it (a player's report: about 10 fps until the end). So the limits go down with the budget once it is
+// under 3/4 of the start's, and back up over 7/8. Never above the start-up limits. KYTY_GC_FOLLOW_BUDGET=0 turns it off.
+bool GraphicContext::FollowBudget(uint64_t start_pressure, uint64_t start_critical, uint64_t& pressure,
+                                  uint64_t& critical) const {
 	static const int mode = [] {
 		const char* value = std::getenv("KYTY_GC_SMALL_CARD");
 		return value != nullptr ? std::atoi(value) : 0;
 	}();
-	if (mode != 1 || allocator == nullptr || !CanReportMemoryUsage() ||
+	static const bool follow = [] {
+		const char* value = std::getenv("KYTY_GC_FOLLOW_BUDGET");
+		return value == nullptr || value[0] != '0';
+	}();
+	if ((mode != 1 && !follow) || allocator == nullptr || !CanReportMemoryUsage() ||
 	    physical_device_properties.deviceType != vk::PhysicalDeviceType::eDiscreteGpu) {
+		return false;
+	}
+	static std::atomic<uint32_t> calls {0}; // two callers: each looks at the budget in one of 64 runs
+	if (mode != 1 && (calls.fetch_add(1, std::memory_order_relaxed) & 127u) > 1) {
 		return false;
 	}
 	VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
@@ -796,9 +864,34 @@ bool GraphicContext::SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) c
 	}
 	budget -= std::min(budget, g_hidden_vram);
 	constexpr uint64_t MiB = 1024ull * 1024;
-	critical               = std::max(budget, 2688 * MiB) - 640 * MiB;
-	pressure               = std::max(budget, 2688 * MiB) - 1280 * MiB;
-	return true;
+	if (mode == 1) {
+		critical = std::max(budget, 2688 * MiB) - 640 * MiB;
+		pressure = std::max(budget, 2688 * MiB) - 1280 * MiB;
+		return true;
+	}
+	static const uint64_t    start = budget;
+	static std::atomic<bool> low {false};
+	static std::atomic<bool> lowered {false}; // before the first time, the limits are left alone
+	const bool               was = low.load(std::memory_order_relaxed);
+	const bool               now = was ? budget < start / 8 * 7 : budget < start / 4 * 3;
+	if (now != was && low.exchange(now) == was) {
+		std::printf("NHL27GCLIMIT: the card's budget is %llu MB, %llu MB at the start: limits %s\n",
+		            static_cast<unsigned long long>(budget / MiB), static_cast<unsigned long long>(start / MiB),
+		            now ? "lowered" : "back to the start's");
+		std::fflush(stdout);
+	}
+	if (now) {
+		lowered.store(true, std::memory_order_relaxed);
+		const auto lower = [&](uint64_t limit, uint64_t floor) {
+			return std::min(limit, std::max(limit / MiB * (budget / MiB) / std::max<uint64_t>(start / MiB, 1) * MiB, floor));
+		};
+		pressure = lower(start_pressure, 1536 * MiB);
+		critical = lower(start_critical, 2048 * MiB);
+	} else if (lowered.load(std::memory_order_relaxed)) {
+		pressure = start_pressure;
+		critical = start_critical;
+	}
+	return now;
 }
 
 uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS> heaps) const {
@@ -878,6 +971,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 		}
 	}
 	if (native_image == VK_NULL_HANDLE) {
+		// A render target of 512x512 or more has memory of its own, so its priority is not shared with textures.
+		const bool target = Vram::KeepWork() &&
+		                    static_cast<bool>(image_info.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+		                                                          vk::ImageUsageFlagBits::eDepthStencilAttachment)) &&
+		                    static_cast<uint64_t>(image_info.extent.width) * image_info.extent.height *
+		                            image_info.extent.depth * image_info.arrayLayers >= 512u * 512u;
+		if (target) {
+			alloc_info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+		}
+		const Vram::PriorityScope priority(target);
 		auto result = static_cast<vk::Result>(vmaCreateImage(
 		    allocator, static_cast<const vk::ImageCreateInfo::NativeType*>(image_info), &alloc_info,
 		    &native_image, &image.allocation, nullptr));

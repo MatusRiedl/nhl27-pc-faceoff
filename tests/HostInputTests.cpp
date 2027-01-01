@@ -55,6 +55,13 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
 #undef SDL_ShowCursor
 #undef SDL_GetMouseState
 
+namespace Libs::Graphics {
+void InputPipeStart() {}
+bool ProcessSystemOverlayInput(const SDL_Event&) {
+	return false;
+}
+} // namespace Libs::Graphics
+
 namespace Libs::Controller {
 void SetButton(int id, uint32_t button, bool down) {
 	if (id == 1) {

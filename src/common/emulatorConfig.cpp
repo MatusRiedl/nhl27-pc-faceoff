@@ -1,3 +1,4 @@
+#include "common/profiler.h"
 #include "common/emulatorConfig.h"
 
 #include "common/assert.h"
@@ -282,6 +283,7 @@ void ConfigureGpuStageThread(GpuStageThread stage) {
 	// which stage.
 	static constexpr const char* Names[] = {"command-processor", "execution", "recording", "resolve",
 	                                        "host-copy", "dispatch-resolve", "draw-resolve"};
+	Profiler::SetThreadName(Names[static_cast<uint32_t>(stage)]);
 	std::printf("NHL27STAGE: %s tid=%s cpu=%d pin=%.*s\n", Names[static_cast<uint32_t>(stage)],
 	            Common::Thread::GetThreadId().c_str(), cpu, static_cast<int>(pin.size()), pin.data());
 	std::fflush(stdout);

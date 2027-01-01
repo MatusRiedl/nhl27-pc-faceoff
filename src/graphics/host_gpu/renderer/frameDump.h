@@ -43,6 +43,7 @@ void Request();
 bool WriteRgbPng(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& rgb);
 
 // Called when the guest submits a flip (command processor thread). Starts or finishes a capture.
+void OnSceneCut();
 void OnGuestFlip(CommandBuffer& buffer);
 
 struct TargetRef {

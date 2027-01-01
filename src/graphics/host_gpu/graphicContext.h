@@ -40,6 +40,8 @@ struct GraphicContext {
 	bool                               memory_budget_ext_enabled             = false;
 	// AMD's own shader compiler (RDNA1 and RDNA2 cards): Spirv::Profile::fence_joins_workgroup.
 	bool                               fence_joins_workgroup                 = false;
+	// The driver compiles shaders with AMD's own compiler; not changed by KYTY_AMD_FENCES.
+	bool                               amd_shader_compiler                   = false;
 	bool                               compute_subgroup_size_control_enabled = false;
 	bool                               sample_rate_shading_enabled           = false;
 	bool                               shader_image_int64_atomics_enabled    = false;
@@ -135,7 +137,8 @@ struct GraphicContext {
 	[[nodiscard]] uint64_t GetTotalMemoryBudget() const;
 	// Cards with at most 9 GiB of video memory: limits for the cache cleaners, taken from the memory that Windows
 	// allows the process now. False on larger cards (they keep the limits from start-up).
-	[[nodiscard]] bool SmallCardGcLimits(uint64_t& pressure, uint64_t& critical) const;
+	[[nodiscard]] bool FollowBudget(uint64_t start_pressure, uint64_t start_critical, uint64_t& pressure,
+	                                uint64_t& critical) const;
 
 	struct HeapUsage {
 		uint64_t usage        = 0; // Whole process, as reported by VK_EXT_memory_budget.

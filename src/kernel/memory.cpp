@@ -1054,6 +1054,7 @@ struct HostWriteEntry {
 	uint64_t        size;
 	uint64_t        first;
 	uint64_t        time_ms;
+	uint64_t        operation; // the GPU operation that wrote, or the one after the last executed (see PageWriteSeq)
 	int             thread;
 	HostWriteSource source;
 	bool            all_ones; // some aligned qword of the data is 0xffffffffffffffff
@@ -1075,11 +1076,12 @@ uint64_t HostWriteNowMs() {
 void NoteHostWrite(uint64_t vaddr, uint64_t size, HostWriteSource source, const void* data) {
 	if (size == 0) return;
 	HostWriteEntry entry {};
-	entry.vaddr   = vaddr;
-	entry.size    = size;
-	entry.source  = source;
-	entry.thread  = Common::Thread::GetThreadIdUnique();
-	entry.time_ms = HostWriteNowMs();
+	entry.vaddr     = vaddr;
+	entry.size      = size;
+	entry.source    = source;
+	entry.thread    = Common::Thread::GetThreadIdUnique();
+	entry.time_ms   = HostWriteNowMs();
+	entry.operation = Graphics::PageWriteSeq::CurrentOperation();
 	if (data != nullptr) {
 		std::memcpy(&entry.first, data, std::min<uint64_t>(size, sizeof(entry.first)));
 		const auto* bytes = static_cast<const uint8_t*>(data);
@@ -1098,10 +1100,9 @@ void NoteHostWrite(uint64_t vaddr, uint64_t size, HostWriteSource source, const 
 	                    (HostWriteRingSize - 1)] = entry;
 }
 
-void ReportHostWrites(const char* label, uint64_t vaddr, uint64_t window) {
+// Prints the logged writes that overlap [lo, hi); returns how many writes the rings hold when none did, else 0.
+static uint64_t PrintHostWrites(const char* label, uint64_t vaddr, uint64_t lo, uint64_t hi, uint64_t limit) {
 	static constexpr const char* Names[] = {"backing", "cp", "label", "dma"};
-	const uint64_t lo      = vaddr > window ? vaddr - window : 0;
-	const uint64_t hi      = vaddr + window;
 	const uint64_t now     = HostWriteNowMs();
 	uint64_t       count   = 0;
 	int            printed = 0;
@@ -1110,18 +1111,29 @@ void ReportHostWrites(const char* label, uint64_t vaddr, uint64_t window) {
 		const uint64_t next   = g_host_write_next[ring].load(std::memory_order_relaxed);
 		const uint64_t logged = std::min(next, HostWriteRingSize);
 		count += logged;
-		for (uint64_t i = 0, shown = 0; i < logged && shown < 6; i++) {
+		for (uint64_t i = 0, shown = 0; i < logged && shown < limit; i++) {
 			const auto& e = g_host_writes[ring][(next - 1 - i) & (HostWriteRingSize - 1)];
 			if (e.size == 0 || e.vaddr >= hi || e.vaddr + e.size <= lo) continue;
 			std::printf("  %s 0x%016" PRIx64 ": host write %s vaddr=0x%016" PRIx64 " size=0x%" PRIx64
-			            " first=0x%016" PRIx64 " all_ones=%d age=%" PRIu64 "ms thread=%d\n",
+			            " first=0x%016" PRIx64 " all_ones=%d age=%" PRIu64 "ms thread=%d op=%" PRIu64 "\n",
 			            label, vaddr, Names[static_cast<int>(e.source)], e.vaddr, e.size, e.first,
-			            e.all_ones ? 1 : 0, now - e.time_ms, e.thread);
+			            e.all_ones ? 1 : 0, now - e.time_ms, e.thread, e.operation);
 			shown++;
 			printed++;
 		}
 	}
-	if (printed == 0) {
+	return printed == 0 ? count : 0;
+}
+
+void ReportHostWritesIn(const char* label, uint64_t begin, uint64_t end, uint32_t limit) {
+	if (const auto count = PrintHostWrites(label, begin, begin, end, limit); count != 0) {
+		std::printf("  %s 0x%016" PRIx64 "..0x%016" PRIx64 ": no host write among the last %" PRIu64 " logged\n", label, begin, end,
+		            count);
+	}
+}
+
+void ReportHostWrites(const char* label, uint64_t vaddr, uint64_t window) {
+	if (const auto count = PrintHostWrites(label, vaddr, vaddr > window ? vaddr - window : 0, vaddr + window, 6); count != 0) {
 		std::printf("  %s 0x%016" PRIx64 ": no host write within +-0x%" PRIx64
 		            " among the last %" PRIu64 " logged\n",
 		            label, vaddr, window, count);

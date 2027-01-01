@@ -150,6 +150,33 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 [[nodiscard]] inline bool ShaderBdaLoadGroups() {
 	return Common::Experiments::Enabled(Common::Experiments::BdaLoadGroups);
 }
+// Codegen option (KYTY_WAVE32_CS=1, default off: no gain in NHL 27; key bit 131072): 64-lane compute waves whose
+// lanes do not depend on each other run as two 32-lane subgroups on hosts with 32 lanes.
+[[nodiscard]] inline bool ShaderSplitWaves() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_WAVE32_CS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
+// Codegen option (KYTY_PLAIN_LOADS=1, default off: no gain in NHL 27; key bit 262144): loads the guest may serve
+// from L0 leave Coherent out, so that the host's L1 can serve them.
+[[nodiscard]] inline bool ShaderPlainLoads() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_PLAIN_LOADS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
+// Codegen option (KYTY_UNIFORM_SRT, default on, 0 = off; key bit 524288): the table of input words that
+// the host uploads for each draw and dispatch is a uniform buffer, which the constant cache can serve.
+[[nodiscard]] inline bool ShaderUniformSrt() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_UNIFORM_SRT");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
 [[nodiscard]] inline uint32_t ShaderFloatCodegenKey() {
 	return static_cast<uint32_t>(ShaderNativeFp16()) | (ShaderNativeMinMax() ? 2u : 0u) |
 	       (ShaderFusedMad() ? 4u : 0u) |
@@ -159,7 +186,9 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 	       (ShaderRobustSpillLoads() ? 512u : 0u) | (ShaderBranchlessFormattedLoads() ? 1024u : 0u) |
 	       (ShaderExecBranches() ? 2048u : 0u) | (ShaderExecBranchMemory() ? 4096u : 0u) |
 	       (ShaderBdaLoadGroups() ? 8192u : 0u) | (ShaderExecBranchContinue() ? 16384u : 0u) |
-	       (ShaderF16LaneViews() ? 32768u : 0u) | (ShaderCheckedPkrtz() ? 65536u : 0u);
+	       (ShaderF16LaneViews() ? 32768u : 0u) | (ShaderCheckedPkrtz() ? 65536u : 0u) |
+	       (ShaderSplitWaves() ? 131072u : 0u) | (ShaderPlainLoads() ? 262144u : 0u) |
+	       (ShaderUniformSrt() ? 524288u : 0u);
 }
 [[nodiscard]] inline uint32_t ShaderNativeFp16Modes() {
 	return g_shader_native_fp16_modes.load(std::memory_order_relaxed);
@@ -167,8 +196,8 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 
 // Codegen experiment (KYTY_FAST_MINMAX=1): float min/max/min3/max3/med3 use GLSL NMin/NMax
 // directly instead of emulating the guest's signed-zero ordering and NaN operand selection.
-// NMin/NMax still return the non-NaN operand; only -0/+0 ordering and NaN payloads may differ.
-// Read once per process; off by default.
+// NMin/NMax still return the non-NaN operand; only -0/+0 ordering and NaN payloads may differ
+// (and med3 of a NaN, see ShaderMed3Nan). Read once per process; off by default.
 // Codegen fix (KYTY_NAN_CLAMP=1, upstream 4f1f3b1b): the clamp output modifier turns NaN into 0
 // like the hardware's DX10 clamp mode; plain FClamp leaves NaN undefined. Off by default:
 // NHL 27 test Oct 22 (together with KYTY_FCE_MATERIALIZE) gave pitch-black ice.
@@ -183,6 +212,20 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 [[nodiscard]] inline bool ShaderFastMinMax() {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_FAST_MINMAX");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
+
+// Codegen fix (KYTY_MED3_NAN=1) for KYTY_FAST_MINMAX: V_MED3_F32/F16 with a NaN source returns MIN3
+// of its sources, like the hardware. The NMin/NMax sequence alone returns source 0 for a NaN source
+// 1, the upper bound of the clamps the PS5 compiler writes as med3(max, x, min): the reflection
+// resolve of NHL 27 (07263b15ef0ca811) divides by zero where a surface is seen edge-on and then
+// stored 65504 instead of 0 (white sparks, grainy NHL crest). Read once per process and therefore
+// not part of the program keys: recorded shader inputs stay valid. Off by default.
+[[nodiscard]] inline bool ShaderMed3Nan() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_MED3_NAN");
 		return value != nullptr && value[0] == '1';
 	}();
 	return enabled;

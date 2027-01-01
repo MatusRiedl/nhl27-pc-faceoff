@@ -302,7 +302,10 @@ const Thread::CpuTopology& Thread::GetCpuTopology() {
 // (1 % low 23.5 and 24.3), 20 us 60.0 and 60.0 (56.1 and 54.1).
 uint32_t DefaultSpinMicros() noexcept {
 	const auto& topology = Thread::GetCpuTopology();
-	return topology.valid && topology.logical <= 8 ? 20 : 2000;
+	// 2026-12-30, changed inside one game (tools/spin_ab.py, two games each), 2 ms against the shorter time: 6 cores /
+	// 12 threads, 20 us: 88.3 -> 94.6 and 85.3 -> 91.2 fps, 1.8 cores less work; 8 cores / 16 threads, 100 us: 92.6 ->
+	// 97.6 and 86.8 -> 87.7 fps, 1.2 cores less work, fewer slow frames.
+	return topology.valid && topology.logical <= 12 ? 20 : 100;
 }
 
 uint32_t Thread::CompileWorkerCount(const CpuTopology& topology, const char* env, const char** rule) {

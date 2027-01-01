@@ -8,6 +8,9 @@
 #include "common/virtualMemory.h"
 
 #include <atomic>
+#include <cerrno>
+#include <cinttypes>
+#include <cstdio>
 #include <map>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -549,13 +552,98 @@ bool Protect(uint64_t address, uint64_t size, Mode mode) {
 	                get_protection_flag(mode)) == 0;
 }
 
-bool IsReadable(uint64_t /*address*/, uint64_t /*size*/) {
-	return false;
+#if defined(__APPLE__)
+// macOS: the kernel's list of memory regions.
+static bool range_allows(uint64_t address, uint64_t size, vm_prot_t wanted) {
+	if (address == 0 || size == 0 || UINT64_MAX - address < size) {
+		return false;
+	}
+	const uint64_t end = address + size;
+	for (uint64_t current = address; current < end;) {
+		mach_vm_address_t              begin  = current;
+		mach_vm_size_t                 length = 0;
+		vm_region_basic_info_data_64_t info {};
+		mach_msg_type_number_t         count  = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t                    object = MACH_PORT_NULL;
+		if (mach_vm_region(mach_task_self(), &begin, &length, VM_REGION_BASIC_INFO_64,
+		                   reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS ||
+		    begin > current || (info.protection & wanted) != wanted) {
+			return false;
+		}
+		current = begin + length;
+	}
+	return true;
 }
 
-bool IsWritable(uint64_t /*address*/, uint64_t /*size*/) {
-	return false;
+bool IsReadable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, VM_PROT_READ);
 }
+
+bool IsWritable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, VM_PROT_READ | VM_PROT_WRITE);
+}
+#else
+// Fallback for kernels without MADV_POPULATE_* (before 5.14): the page protections in /proc/self/maps.
+static bool maps_allow(uint64_t address, uint64_t size, bool write) {
+	auto* maps = std::fopen("/proc/self/maps", "r");
+	if (maps == nullptr) {
+		return false;
+	}
+	const uint64_t end     = address + size;
+	uint64_t       current = address;
+	char           line[1024];
+	while (current < end && std::fgets(line, sizeof(line), maps) != nullptr) {
+		uint64_t begin          = 0;
+		uint64_t finish         = 0;
+		char     permissions[5] = {};
+		if (std::sscanf(line, "%" SCNx64 "-%" SCNx64 " %4s", &begin, &finish, permissions) != 3 || finish <= current) {
+			continue;
+		}
+		if (begin > current || permissions[0] != 'r' || (write && permissions[1] != 'w')) {
+			break;
+		}
+		current = finish;
+	}
+	std::fclose(maps);
+	return current >= end;
+}
+
+// The kernel checks the mappings and protections of the pages, as a read or a write of them would, without
+// changing their contents. One system call, so callers may use it for small ranges at a high rate (the
+// render-scale poller runs every millisecond).
+static bool range_allows(uint64_t address, uint64_t size, bool write) {
+	if (address == 0 || size == 0 || UINT64_MAX - address < size) {
+		return false;
+	}
+#if defined(MADV_POPULATE_READ) && defined(MADV_POPULATE_WRITE)
+	static const auto page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+	// The memory of a page that is certainly there tells a missing kernel feature from a missing page.
+	static const bool supported = [] {
+		alignas(4096) static char probe[4096];
+		return ::madvise(probe, sizeof(probe), MADV_POPULATE_WRITE) == 0;
+	}();
+	if (supported) {
+		const uint64_t begin = address & ~(page - 1);
+		const uint64_t end   = (address + size + page - 1) & ~(page - 1);
+		int            result;
+		do {
+			result = ::madvise(reinterpret_cast<void*>(static_cast<uintptr_t>(begin)), end - begin,
+			                   write ? MADV_POPULATE_WRITE : MADV_POPULATE_READ);
+		} while (result != 0 && (errno == EINTR || errno == EAGAIN));
+		return result == 0;
+	}
+#endif
+	return maps_allow(address, size, write);
+}
+
+bool IsReadable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, false);
+}
+
+bool IsWritable(uint64_t address, uint64_t size) {
+	return range_allows(address, size, true);
+}
+#endif
 
 bool FlushInstructionCache(uint64_t /*address*/, uint64_t /*size*/) {
 	return true;

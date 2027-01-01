@@ -24,6 +24,7 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/fsr/frameGen.h"
+#include "graphics/presentation/fsr/nhl27Fsr3.h"
 #include "common/loadLog.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
@@ -255,6 +256,7 @@ private:
 		RequestState                state;
 		Graphics::Presenter::Frame* frame;
 		bool                        premultiplied_alpha;
+		bool                        scene_cut = false; // the first frame of a new scene: not shown
 	};
 	void SignalDoneLocked();
 
@@ -1203,6 +1205,7 @@ void FlipQueue::Cancel(VideoOutConfig& cfg) {
 void FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	// GPU order: this flip shows the frame frame generation tagged since the last flip.
 	Graphics::FrameGen::FlipPrepared(request_id);
+	const bool scene_cut = Graphics::Nhl27TakeSceneCut() && !Graphics::FrameGen::Active();
 	VideoOutConfig* cfg        = nullptr;
 	uint64_t        generation = 0;
 	int             index      = 0;
@@ -1318,6 +1321,7 @@ void FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	}
 	prepared->frame = frame;
 	prepared->premultiplied_alpha = premultiplied_alpha;
+	prepared->scene_cut           = scene_cut;
 }
 
 void FlipQueue::Complete(uint64_t request_id) {
@@ -1504,7 +1508,9 @@ bool FlipQueue::Flip(uint32_t micros, bool late) {
 		if (hidden != nullptr) {
 			m_presenter.Discard(*hidden);
 		}
-		if (layer_count != 0) {
+		if (layer_count == 1 && hidden == nullptr && requests[0].scene_cut) {
+			m_presenter.Discard(*layers[0].frame);
+		} else if (layer_count != 0) {
 			Graphics::FrameGen::PresentingFlip(group);
 			m_presenter.Present(std::span(layers.data(), layer_count));
 		}

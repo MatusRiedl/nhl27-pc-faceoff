@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/pageManager.h"
 
 #include "common/alignment.h"
+#include "common/crashReport.h"
 #include "common/spinWait.h"
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/regionDefinitions.h"
@@ -119,6 +120,7 @@ constexpr uint64_t REGION_COUNT = ADDRESS_SIZE / REGION_SIZE;
 constexpr uint64_t REGION_PAGES = REGION_SIZE / PAGE_SIZE;
 
 [[noreturn]] void FailFast(const char* reason = nullptr) noexcept {
+	Common::CrashReport::NoteFatal(reason != nullptr ? reason : "invalid page state", __FILE__, 0);
 	std::fputs("PageManager fail-fast: ", stderr);
 	std::fputs(reason != nullptr ? reason : "invalid page state", stderr);
 	std::fputc('\n', stderr);
@@ -130,11 +132,14 @@ constexpr uint64_t REGION_PAGES = REGION_SIZE / PAGE_SIZE;
 }
 
 [[noreturn]] void Fatal(const char* format, ...) {
-	std::fputs("PageManager fatal: ", stderr);
+	char    text[1024];
 	va_list args;
 	va_start(args, format);
-	std::vfprintf(stderr, format, args);
+	std::vsnprintf(text, sizeof(text), format, args);
 	va_end(args);
+	Common::CrashReport::NoteFatal(text, __FILE__, 0);
+	std::fputs("PageManager fatal: ", stderr);
+	std::fputs(text, stderr);
 	std::fputc('\n', stderr);
 	std::fflush(stderr);
 	std::_Exit(322);

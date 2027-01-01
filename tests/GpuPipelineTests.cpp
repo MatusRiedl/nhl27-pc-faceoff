@@ -460,6 +460,52 @@ void TestHostCopyQueue() {
 	Check(targets == sources, "every copy lands");
 }
 
+// Drain() makes the last copies itself: a copy still comes after the calls queued before it, and
+// large copies land whole.
+void TestHostCopyQueueShared() {
+	constexpr size_t Rounds = 3000;
+	constexpr size_t Large  = 300 * 1024 + 123;
+	struct Cell {
+		uint64_t source = 0;
+		uint64_t value  = 0;
+	};
+	std::vector<Cell>    cells(Rounds);
+	std::vector<uint64_t> read(Rounds * 20, 0);
+	std::vector<uint8_t> from(Large), to(Large, 0);
+	for (size_t i = 0; i < from.size(); i++) {
+		from[i] = static_cast<uint8_t>(i * 13 + i / 255);
+	}
+	Libs::Graphics::HostCopyQueue queue;
+	bool                          whole = true;
+	for (size_t i = 0; i < Rounds; i++) {
+		cells[i].value = i + 1;
+		// Some copies nobody depends on, then the call, then copies of what it wrote.
+		for (size_t j = 0; j < i % 23; j++) {
+			queue.Copy(&read[i * 20], &cells[i].source, sizeof(uint64_t));
+		}
+		queue.Call([](void* cell) { static_cast<Cell*>(cell)->source = static_cast<Cell*>(cell)->value; }, &cells[i]);
+		for (size_t j = 0; j < 20; j++) {
+			queue.Copy(&read[i * 20 + j], &cells[i].source, sizeof(uint64_t));
+		}
+		if (i % 3 == 0) {
+			queue.Drain();
+		}
+		if (i % 50 == 0) {
+			std::fill(to.begin(), to.end(), uint8_t {0});
+			queue.Copy(to.data(), from.data(), to.size());
+			queue.Drain();
+			whole &= to == from;
+		}
+	}
+	queue.Drain();
+	bool ordered = true;
+	for (size_t i = 0; i < read.size(); i++) {
+		ordered &= read[i] == i / 20 + 1;
+	}
+	Check(ordered, "a copy sees the calls queued before it");
+	Check(whole, "a large copy lands whole");
+}
+
 } // namespace
 
 
@@ -679,6 +725,7 @@ int main() {
 	TestProgressCounter();
 	TestInlineFunction();
 	TestHostCopyQueue();
+	TestHostCopyQueueShared();
 	std::printf("GpuPipelineTests: all tests passed\n");
 	return 0;
 }

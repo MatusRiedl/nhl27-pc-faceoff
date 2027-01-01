@@ -32,6 +32,8 @@
 #include <SDL3/SDL.h>
 #include <cstdlib>
 #include <filesystem>
+#include "common/startClock.h"
+
 #include <fmt/format.h>
 #include <memory>
 #include <string>
@@ -801,6 +803,8 @@ void WindowContext::Run() {
 			if (frames != 0) {
 				UpdateTitle(frames, static_cast<double>(frames - title_frames) * 1000.0 /
 				                        static_cast<double>(elapsed));
+			} else {
+				UpdateStartTitle();
 			}
 			title_time   = now;
 			title_frames = frames;
@@ -978,11 +982,24 @@ Presenter& WindowInit(uint32_t width, uint32_t height) {
 	return presenter;
 }
 
+void WindowClose() {
+	SDL_Event event {};
+	event.type = SDL_EVENT_QUIT;
+	SDL_PushEvent(&event);
+}
+
 void WindowRun() {
 	KYTY_PROFILER_THREAD("Thread_Window");
 	EXIT_IF(g_window == nullptr);
 
 	g_window->Run();
+	// Closed while the shaders were still being prepared: saving would wait for the rest of that work (up to
+	// minutes) with a window that no longer answers. The process ends now; the next start prepares them again.
+	if (!g_window->render_context->GetPipelineCache().StartupEnded()) {
+		std::printf("NHL27STARTUP: closed before the shader start-up ended; the shader cache is not saved\n");
+		std::fflush(stdout);
+		return;
+	}
 	Common::LockGuard lock(g_window->render_context->GetMutex());
 	g_window->render_context->GetPipelineCache().Save();
 }
@@ -1071,6 +1088,15 @@ void WindowContext::UpdateIcon() {
 	}
 }
 
+// The title before the first picture: what the start is doing, and that it is still at it.
+void WindowContext::UpdateStartTitle() {
+	if (const char* stage = Common::StartStage().load(std::memory_order_acquire); stage != nullptr) {
+		SDL_SetWindowTitle(window, fmt::format("Starting: {}, {:.0f} s (a first start can take a few minutes)", stage,
+		                                       Common::StartClockMs() / 1000.0)
+		                               .c_str());
+	}
+}
+
 void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps) {
 	static char title[128];
 	static char title_id[12];
@@ -1096,6 +1122,12 @@ void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps) {
 	    (has_title ? title : ""), (has_title ? ", " : ""), (has_title_id ? title_id : ""),
 	    (has_title_id ? ", " : ""), (has_app_ver ? app_ver : ""), (has_app_ver ? " " : ""),
 	    device_name, processor_name, frame_num, current_fps);
+
+	// Before the game runs (the splash screen counts as pictures): what the start is doing.
+	if (const char* stage = Common::StartStage().load(std::memory_order_acquire); stage != nullptr) {
+		text = fmt::format("Starting: {}, {:.0f} s (a first start can take a few minutes) {}", stage,
+		                   Common::StartClockMs() / 1000.0, text);
+	}
 
 	SDL_SetWindowTitle(window, text.c_str());
 	// Same number as the title, once a second, so test runs can be compared from the log.

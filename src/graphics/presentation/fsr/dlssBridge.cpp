@@ -25,6 +25,9 @@
 #include "nvsdk_ngx_params.h"
 #include "nvsdk_ngx_vk.h"
 #include "nvsdk_ngx_helpers_vk.h"
+#elif KYTY_ENABLE_DLSS && defined(__linux__)
+#define KYTY_DLSS_BRIDGE 1
+#include "graphics/presentation/fsr/ngxLinux.h"
 #else
 #define KYTY_DLSS_BRIDGE 0
 #endif
@@ -112,6 +115,12 @@ NVSDK_NGX_PerfQuality_Value PickQuality(float ratio) {
 	return NVSDK_NGX_PerfQuality_Value_DLAA;
 }
 
+// NGX's data folder, which is also where it looks for the model.
+#if !defined(_WIN32)
+std::wstring AppDirectory() {
+	return NgxLinux::ModelDirectory().wstring();
+}
+#else
 std::wstring AppDirectory() {
 	wchar_t      path[MAX_PATH] {};
 	const DWORD  n = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -120,6 +129,7 @@ std::wstring AppDirectory() {
 	if (slash != std::wstring::npos) dir.resize(slash + 1);
 	return dir;
 }
+#endif
 
 // NGX log sink (the LoggingInfo half of the FeatureCommonInfo passed at init):
 // forwards NGX's own messages to the emulator log so they land in last-run.log next
@@ -166,17 +176,21 @@ struct NgxDiscovery {
 	std::wstring                   data_path    = AppDirectory();
 	const wchar_t*                 feature_path = data_path.c_str();
 	NVSDK_NGX_FeatureCommonInfo    common {};
+#if defined(_WIN32)
 	NVSDK_NGX_FeatureDiscoveryInfo info {};
+#endif
 
 	NgxDiscovery() {
 		common.PathListInfo            = {&feature_path, 1};
 		common.LoggingInfo             = {NgxLogCallback, NVSDK_NGX_LOGGING_LEVEL_VERBOSE, false};
+#if defined(_WIN32)
 		info.SDKVersion                = NVSDK_NGX_Version_API;
 		info.FeatureID                 = NVSDK_NGX_Feature_SuperSampling;
 		info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
 		info.Identifier.v.ProjectDesc  = {kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0"};
 		info.ApplicationDataPath       = data_path.c_str();
 		info.FeatureInfo               = &common;
+#endif
 	}
 };
 
@@ -239,6 +253,7 @@ struct DlssBridge::Impl {
 	bool Init() {
 		const VkDevice vk_device = Vk();
 
+#if defined(_WIN32)
 		// The adapter NGX will initialize against is the Vulkan physical device
 		// itself now (no second device to match by LUID); the LUID is still printed
 		// so the line ties to the Windows adapter list in the same log.
@@ -259,6 +274,13 @@ struct DlssBridge::Impl {
 		            device_properties.deviceName.data(), static_cast<unsigned int>(luid.HighPart),
 		            static_cast<unsigned int>(luid.LowPart), static_cast<unsigned int>(device_properties.vendorID),
 		            static_cast<unsigned int>(device_properties.deviceID));
+#else
+		// Linux drivers report no LUID; nothing here needs one.
+		const auto& device_properties = graphics.physical_device_properties;
+		std::printf("NHL27DLSS diag adapter=\"%s\" vendor=0x%04x device=0x%04x model_folder=\"%s\"\n",
+		            device_properties.deviceName.data(), static_cast<unsigned int>(device_properties.vendorID),
+		            static_cast<unsigned int>(device_properties.deviceID), NgxLinux::ModelDirectory().c_str());
+#endif
 		std::fflush(stdout);
 
 		// NGX itself: the driver-side NGX Core loads the signed nvngx_dlss.dll from the
@@ -691,7 +713,7 @@ DlssBridge::DlssBridge(GraphicContext& graphics): m(std::make_unique<Impl>(graph
 		m->Init();
 	}
 #else
-	m->Fail("build without KYTY_ENABLE_DLSS (Windows only)");
+	m->Fail("build without KYTY_ENABLE_DLSS");
 #endif
 }
 
@@ -823,6 +845,72 @@ void AppendNgxExtensions(const char* kind, const VkExtensionProperties* required
 	std::fflush(stdout);
 }
 
+
+#if defined(_WIN32)
+// "<module file>+0x<offset>" of an address, or the bare address; the file name only, never its folder.
+std::string FaultPlace(uint64_t address) {
+	char    text[96];
+	HMODULE module = nullptr;
+	char    path[MAX_PATH];
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       reinterpret_cast<LPCSTR>(address), &module) != FALSE &&
+	    module != nullptr) {
+		const DWORD length = GetModuleFileNameA(module, path, sizeof(path));
+		if (length != 0 && length < sizeof(path)) {
+			const char* name = std::strrchr(path, '\\');
+			std::snprintf(text, sizeof(text), "%.60s+0x%llx", name != nullptr ? name + 1 : path,
+			              static_cast<unsigned long long>(address - reinterpret_cast<uint64_t>(module)));
+			return text;
+		}
+	}
+	std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(address));
+	return text;
+}
+
+// What NGX says the rendering device needs. The two calls run NVIDIA's code in this process before a device
+// exists; an access violation in there (seen on one PC: RTX 3060 Ti, driver 621.47, a Windows preview build)
+// must not end the start: the caller turns DLSS off and the game runs on its own upscaler.
+// KYTY_DBG_DLSS_QUERY_FAULT=1 (test only) faults at this place.
+struct NgxDeviceQuery {
+	NVSDK_NGX_FeatureRequirement requirement {};
+	NVSDK_NGX_Result             req_result    = NVSDK_NGX_Result_Fail;
+	NVSDK_NGX_Result             ext_result    = NVSDK_NGX_Result_Fail;
+	uint32_t                     count         = 0;
+	VkExtensionProperties*       required      = nullptr;
+	uint32_t                     fault_code    = 0;
+	uint64_t                     fault_address = 0;
+};
+
+// In a function of its own: __try covers faults in the functions it calls, as with NGX.
+[[gnu::noinline]] void TestFault(volatile int* target) noexcept {
+	*target = 1;
+}
+
+[[gnu::noinline]] bool QueryNgxDevice(VkInstance instance, VkPhysicalDevice physical,
+                                      const NVSDK_NGX_FeatureDiscoveryInfo* info, NgxDeviceQuery& query) noexcept {
+	const char* fault      = std::getenv("KYTY_DBG_DLSS_QUERY_FAULT");
+	const bool  test_fault = fault != nullptr && fault[0] == '1';
+#if defined(_WIN32)
+	__try {
+#endif
+		if (test_fault) {
+			TestFault(nullptr);
+		}
+		query.req_result = NVSDK_NGX_VULKAN_GetFeatureRequirements(instance, physical, info, &query.requirement);
+		query.ext_result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, physical, info,
+		                                                                          &query.count, &query.required);
+#if defined(_WIN32)
+	} __except (query.fault_code = GetExceptionCode(),
+	            query.fault_address =
+	                reinterpret_cast<uint64_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
+	            EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#endif
+	return true;
+}
+#endif
+
 } // namespace
 #endif
 
@@ -834,10 +922,16 @@ void DlssAppendInstanceExtensions(std::vector<const char*>& extensions,
 	}
 	uint32_t               count    = 0;
 	VkExtensionProperties* required = nullptr;
+#if defined(_WIN32)
 	if (NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&Discovery().info, &count, &required) !=
 	    NVSDK_NGX_Result_Success) {
 		return;
 	}
+#else
+	if (NgxLinux::Extensions(false, &count, &required) != NVSDK_NGX_Result_Success) {
+		return;
+	}
+#endif
 	AppendNgxExtensions("instance", required, count, available, extensions);
 #else
 	(void)extensions;
@@ -852,21 +946,41 @@ void DlssAppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physic
 	if (!DlssWanted()) {
 		return;
 	}
+#if defined(_WIN32)
 	const auto vk_instance = static_cast<VkInstance>(instance);
 	const auto vk_physical = static_cast<VkPhysicalDevice>(physical);
-	NVSDK_NGX_FeatureRequirement requirement {};
-	const auto                   req_result =
-	    NVSDK_NGX_VULKAN_GetFeatureRequirements(vk_instance, vk_physical, &Discovery().info, &requirement);
-	uint32_t               count    = 0;
-	VkExtensionProperties* required = nullptr;
-	const auto             ext_result = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
-        vk_instance, vk_physical, &Discovery().info, &count, &required);
+	// A line before the calls: a start that dies inside NGX still names the place (crash reports 210-215 ended
+	// right here, 3 s after the start, before the crash recorder watches for exceptions).
+	std::printf("NHL27DLSS vk requirements query\n");
+	std::fflush(stdout);
+	NgxDeviceQuery query;
+	if (!QueryNgxDevice(vk_instance, vk_physical, &Discovery().info, query)) {
+		std::printf("NHL27DLSS vk requirements crashed inside NGX: code=0x%08x at %s; DLSS is off for this session "
+		            "(KYTY_DLSS=0 skips the query)\n",
+		            query.fault_code, FaultPlace(query.fault_address).c_str());
+		std::fflush(stdout);
+		DlssDisable();
+		return;
+	}
+	const auto& requirement = query.requirement;
+	const auto  req_result  = query.req_result;
+	const auto  ext_result  = query.ext_result;
+	const auto  count       = query.count;
+	auto* const required    = query.required;
 	// The "vk" line doubles as the build marker: its presence in a log (and in the
 	// binary) proves the Vulkan NGX path is the compiled one.
 	std::printf("NHL27DLSS vk requirements result=%d feature_supported=%u min_hw_arch=%u extensions result=%d "
 	            "count=%u\n",
 	            static_cast<int>(req_result), static_cast<unsigned>(requirement.FeatureSupported),
 	            requirement.MinHWArchitecture, static_cast<int>(ext_result), count);
+#else
+	(void)instance;
+	(void)physical;
+	uint32_t               count      = 0;
+	VkExtensionProperties* required   = nullptr;
+	const auto             ext_result = NgxLinux::Extensions(true, &count, &required);
+	std::printf("NHL27DLSS vk requirements extensions result=0x%08x count=%u\n", static_cast<unsigned>(ext_result), count);
+#endif
 	std::fflush(stdout);
 	if (ext_result == NVSDK_NGX_Result_Success) {
 		AppendNgxExtensions("device", required, count, available, extensions);
@@ -882,6 +996,9 @@ void DlssAppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physic
 
 bool DlssEarlyWarmUpWanted() {
 #if KYTY_DLSS_BRIDGE
+#if !defined(_WIN32)
+	return false; // the guest reservation is made another way on Linux, and the warm-up is never called
+#endif
 	const char* warm = std::getenv("KYTY_DLSS_WARMUP");
 	return DlssWanted() && (warm == nullptr || warm[0] != '0');
 #else

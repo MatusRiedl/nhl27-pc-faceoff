@@ -38,8 +38,8 @@ stops it while it loads.
   It costs about 3 ms a frame and about 1.3 GB more RAM.
 - **A card with 8 GB or less:** press **Use recommended settings** on the Graphics tab (1080p, DLSS or FSR Performance,
   1080p game output, frame generation off). Faceoff shows the changes first.
-- **Ultrawide or 4:3 screen:** the picture keeps 16:9 with black bars. **Aspect ratio → Stretch** fills the screen
-  instead.
+- **Ultrawide screen (21:9, 32:9):** **Aspect ratio → Ultrawide** draws a wider view. Menus stay 16:9 in the middle.
+- **4:3 screen:** the picture keeps 16:9 with black bars. **Aspect ratio → Stretch** fills the screen instead.
 
 ## 4. Play
 

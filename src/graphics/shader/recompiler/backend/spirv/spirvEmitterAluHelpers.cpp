@@ -133,9 +133,19 @@ uint32_t EmitFPMedTri32(EmitterState& state, uint32_t a, uint32_t b, uint32_t c)
 			                          max_value ? GLSLstd450NMax : GLSLstd450NMin, x, y);
 			return ret;
 		};
-		const auto lo = emit_fast(a, b, false);
-		const auto hi = emit_fast(a, b, true);
-		return emit_fast(lo, emit_fast(hi, c, false), true);
+		const auto lo  = emit_fast(a, b, false);
+		const auto hi  = emit_fast(a, b, true);
+		const auto med = emit_fast(lo, emit_fast(hi, c, false), true);
+		if (!ShaderMed3Nan()) {
+			return med;
+		}
+		// RDNA2: MED3 with a NaN source is MIN3, the lower bound of a clamp. NMin skips NaN.
+		const auto is_nan = [&](uint32_t value) {
+			return Unary(state, spv::OpIsNan, TypeBool(state), value);
+		};
+		const auto any_nan =
+		    EmitLogicalOrBool(state, EmitLogicalOrBool(state, is_nan(a), is_nan(b)), is_nan(c));
+		return Select(state, TypeF32(state), any_nan, emit_fast(lo, c, false), med);
 	}
 	const auto a_bits = EmitBitcastF32ToU32(state, a);
 	const auto b_bits = EmitBitcastF32ToU32(state, b);

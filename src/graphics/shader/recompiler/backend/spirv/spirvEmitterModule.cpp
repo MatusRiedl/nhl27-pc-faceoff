@@ -218,6 +218,56 @@ void DefineImageArray(EmitterState& state, ImageDefinition& definition, const IR
 	definition.pointer_type = TypePointer(state, spv::StorageClassUniformConstant, definition.type);
 }
 
+namespace {
+
+// From yotei-port (GPL-2.0).
+// Two buffers can share memory, and dispatches overlap: once an invocation can learn that another
+// has stored, its later plain loads need Coherent. Whether there is no such load.
+bool LoadsPrecedeSynchronization(const IR::Program& program) {
+	const auto coherent_load = [&](const IR::Inst& inst) {
+		const auto op = inst.GetOpcode();
+		return (IR::BufferAccessOf(op) == IR::BufferAccess::Read ||
+		        IR::AddressOpcodeInfoOf(op).access == IR::AddressAccess::Read) &&
+		       program.memory_info[inst.Flags<IR::MemoryFlags>().index].coherent;
+	};
+	std::vector<const IR::Block*> work;
+	std::vector<const IR::Block*> after; // Blocks a synchronizing instruction can precede.
+	const auto                    scan = [&](const IR::Block& block, bool synchronized) {
+		for (const auto& inst: block) {
+			const auto op     = inst.GetOpcode();
+			const auto access = IR::BufferAccessOf(op);
+			if (op == IR::ValueOpcode::DataCacheInvalidate || op == IR::ValueOpcode::Barrier ||
+			    access == IR::BufferAccess::Atomic || coherent_load(inst)) {
+				synchronized = true;
+			} else if (synchronized && access == IR::BufferAccess::Read) {
+				return false;
+			}
+		}
+		if (synchronized) {
+			work.push_back(&block);
+		}
+		return true;
+	};
+	if (!std::ranges::all_of(program.blocks, [&](const auto* block) { return scan(*block, false); })) {
+		return false;
+	}
+	while (!work.empty()) {
+		const auto* block = work.back();
+		work.pop_back();
+		for (const auto* next: block->ImmSuccessors()) {
+			if (std::ranges::find(after, next) == after.end()) {
+				after.push_back(next);
+				if (!scan(*next, true)) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+} // namespace
+
 void DefineDescriptors(EmitterState& state) {
 	using Kind = IR::DescriptorBindingKind;
 	auto& info = state.program.info;
@@ -262,7 +312,12 @@ void DefineDescriptors(EmitterState& state) {
 	    info.uses_lds && state.lds_storage_class == spv::StorageClassStorageBuffer;
 	counts[static_cast<size_t>(Kind::BdaPagetable)] = info.uses_dma;
 	counts[static_cast<size_t>(Kind::FaultBuffer)] = info.uses_dma;
-	counts[static_cast<size_t>(Kind::FlattenedSrt)] = info.uses_flattened_srt;
+	// ReadConst reads fixed words, so the constant cache can serve them. The maps of descriptors the
+	// GPU selects lie behind those words and are indexed at run time: they stay a storage buffer.
+	const bool uniform_srt = info.uses_flattened_srt && ReadsInputTableAsUniform(state.program);
+	counts[static_cast<size_t>(Kind::FlattenedSrtUniform)] = uniform_srt;
+	counts[static_cast<size_t>(Kind::FlattenedSrt)] =
+	    uniform_srt ? UsesDescriptorMaps(state.program) : info.uses_flattened_srt;
 	bindings.memory_offset_dword = static_cast<uint32_t>(info.user_data_registers.size());
 	if (info.native_draw) {
 		bindings.native_draw_dword = bindings.memory_offset_dword;
@@ -326,6 +381,11 @@ void DefineDescriptors(EmitterState& state) {
 				}
 				const std::array used {info.buffer_u8, info.buffer_u16, true, info.buffer_int64_atomics};
 				constexpr std::array names {"buffers_u8", "buffers_u16", "buffers", "buffers_u64"};
+				// A guest load without GLC may hit L0, so it may hit the host's L1 as well: a second
+				// view of the binding leaves Coherent out, which would send each load to L2 or to
+				// system memory.
+				const bool plain_loads = info.coherent_buffers && ShaderPlainLoads() &&
+				                         LoadsPrecedeSynchronization(state.program);
 				for (uint32_t alias = 0; alias < used.size(); ++alias) {
 					if (!used[alias]) continue;
 					auto& buffer = state.storage_buffers[alias];
@@ -334,13 +394,17 @@ void DefineDescriptors(EmitterState& state) {
 					if (group_read_only) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationNonWritable);
 					}
-					if (info.buffer_u8 || info.buffer_u16 || info.buffer_int64_atomics) {
+					if (info.buffer_u8 || info.buffer_u16 || info.buffer_int64_atomics || plain_loads) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationAliased);
 					}
 					// RDNA2 stores publish to L2 even without GLC; every alias of the buffer
 					// must participate in visibility for cache-bypassing polling loads.
 					if (info.coherent_buffers) {
 						state.builder.AddAnnotation(spv::OpDecorate, buffer.variable, spv::DecorationCoherent);
+					}
+					if (plain_loads && alias < 3u) {
+						buffer.plain_variable = Define(ArrayType(type), "buffers_plain");
+						state.builder.AddAnnotation(spv::OpDecorate, buffer.plain_variable, spv::DecorationAliased);
 					}
 				}
 				break;
@@ -361,6 +425,18 @@ void DefineDescriptors(EmitterState& state) {
 				state.flattened_srt_variable =
 				    Define(StorageBufferType(state, state.storage_buffers[2]), "flattened_srt");
 				break;
+			case IR::DescriptorBindingKind::FlattenedSrtUniform: {
+				const auto words = static_cast<uint32_t>(state.program.srt_reads.size());
+				const auto array = state.builder.DecoratedType(
+				    spv::OpTypeArray, {{spv::OpDecorate, {spv::DecorationArrayStride, 16u}}},
+				    TypeU32Vector(state, 4), ConstantU32(state, (words + 3u) / 4u));
+				const auto block = state.builder.DecoratedType(
+				    spv::OpTypeStruct, {{spv::OpMemberDecorate, {0, spv::DecorationOffset, 0}},
+				                        {spv::OpDecorate, {spv::DecorationBlock}}}, array);
+				state.flattened_srt_uniform_variable =
+				    Define(block, "flattened_srt_uniform", spv::StorageClassUniform);
+				break;
+			}
 			case IR::DescriptorBindingKind::Samplers:
 				state.sampler_type = state.builder.Type(spv::OpTypeSampler);
 				state.sampler_pointer_type = TypePointer(

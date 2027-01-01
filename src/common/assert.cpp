@@ -1,5 +1,6 @@
 #include "common/assert.h"
 
+#include "common/crashReport.h"
 #include "common/failedFiles.h"
 #include "common/logging/log.h"
 #include "common/processExit.h"
@@ -11,6 +12,9 @@
 #include <cstdlib>
 #include <fmt/format.h>
 #include <string>
+#if defined(__linux__)
+#include <execinfo.h>
+#endif
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <windows.h>
@@ -94,12 +98,24 @@ static std::string BuildHostStack() {
 		out += "\n";
 	}
 	return out;
+#elif defined(__linux__)
+	// Raw return addresses as 16-digit hex words; tools/_resolve-stack.py maps them through the
+	// run's maps log and the lld map (works on stripped builds).
+	void*      frames[48] {};
+	const int  count = ::backtrace(frames, 48);
+	std::string out  = "--- Host Stack ---\nstack:";
+	for (int i = 1; i < count; i++) {
+		out += fmt::format(" {:016x}", reinterpret_cast<uintptr_t>(frames[i]));
+	}
+	out += "\n";
+	return out;
 #else
 	return {};
 #endif
 }
 
 static int DbgReport(const char* title, std::string_view text, const char* file, int line) {
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(BuildFatalReport(title, text, file, line) + BuildHostStack() + FailedFiles::Text());
 	Subsystems::EmergencyShutdownActive();
 	return 1;
@@ -118,12 +134,14 @@ int DbgNotImplementedHandler(const char* expr, const char* file, int line) {
 
 int DbgExitHandler(const char* file, int line, std::string_view text) {
 	ThrowIfSoft(text, file, line);
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(BuildFatalReport("--- Error ---", text, file, line) + BuildHostStack() + FailedFiles::Text());
 	return 1;
 }
 
 int DbgExitHandler(const char* file, int line, fmt::text_style style, std::string_view text) {
 	ThrowIfSoft(text, file, line);
+	CrashReport::NoteFatal(text, file, line);
 	Log::WriteFatal(style,
 	                BuildFatalReport("--- Error ---", text, file, line) + BuildHostStack() + FailedFiles::Text());
 	return 1;

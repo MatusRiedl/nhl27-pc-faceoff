@@ -151,6 +151,18 @@ vk::ShaderModule CompileSPV(std::span<const uint32_t> code, vk::Device device) {
 	if (!patched.empty()) {
 		code = patched;
 	}
+	// KYTY_DBG_SPV_SALT=n: test only. Changes the generator word, so that no driver cache knows the shader (the time
+	// of a first compile, as on a player's PC).
+	static const uint32_t salt = [] {
+		const char* value = std::getenv("KYTY_DBG_SPV_SALT");
+		return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : 0u;
+	}();
+	std::vector<uint32_t> salted;
+	if (salt != 0 && code.size() > 5) [[unlikely]] {
+		salted.assign(code.begin(), code.end());
+		salted[2] = salt;
+		code      = salted;
+	}
 	vk::ShaderModuleCreateInfo create_info {};
 	create_info.codeSize    = code.size_bytes();
 	create_info.pCode       = code.data();

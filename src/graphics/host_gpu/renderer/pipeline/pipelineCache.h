@@ -18,7 +18,10 @@
 
 #include <cstddef>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -115,6 +118,9 @@ struct ProgramResolution {
 	std::array<ShaderRecompiler::IR::ResourceSpecialization, MaxStages> specializations;
 	GuestReadLog                                                        reads;
 	uint32_t                                                            stages = 0;
+	// Set by the resolve thread for an indirect dispatch (its group counts are not known ahead);
+	// Reset() leaves it alone.
+	bool                                                                indirect_dispatch = false;
 
 	void Reset() {
 		reads.Clear();
@@ -214,6 +220,7 @@ struct PipelineVertexInputState {
 struct ShaderProgram {
 	uint64_t         id     = 0;
 	vk::ShaderModule module = nullptr;
+	uint32_t         spirv_bytes = 0; // the size of the module's code
 
 	explicit operator bool() const { return id != 0 && module != nullptr; }
 };
@@ -229,6 +236,8 @@ public:
 	~PipelineCache();
 	KYTY_CLASS_NO_COPY(PipelineCache);
 	void Save();
+	// False while the shader start-up still runs: Save() would wait for it (up to minutes).
+	[[nodiscard]] bool StartupEnded() const { return m_startup_ran.load(std::memory_order_acquire); }
 
 	struct Pipeline {
 		vk::PipelineLayout      pipeline_layout       = nullptr;
@@ -274,12 +283,21 @@ public:
 	Pipeline& GetComputePipeline(const ShaderComputeInputInfo& input_info,
 	                             const ShaderProgram&          compute_program);
 
-	// KYTY_PIPELINE_AHEAD (default 0 = off): a draw's pipeline key is known when its programs are
+	// KYTY_PIPELINE_AHEAD (default 2 since v0.80; 0 = off): a draw's pipeline key is known when its programs are
 	// resolved, up to 192 draws before it executes. 1 = count only (NHL27PIPEAHEAD): for each
 	// pipeline a draw has to create, whether the key was predicted, and how long before. 2 = builder
 	// threads make the pipelines ahead of their draws, which take them or wait for the one being built
 	// (AheadBuilds): a scene with many new pipelines stops for the slowest one, not for their sum.
 	static int AheadMode() noexcept { return s_ahead_mode; }
+	// Resolve threads, mode 2. A draw with a new shader cannot be resolved until a worker has compiled
+	// it, so its pipeline was never predicted, and a new scene consists of such draws. BeginAheadDraw
+	// forgets the last draw; AwaitAheadPrograms waits for the program the draw queued: true = resolve
+	// the draw again. That is done on threads of its own (QueueAheadRetry), so the draws behind this
+	// one queue their programs meanwhile.
+	static void BeginAheadDraw() noexcept;
+	static bool AheadDrawQueued() noexcept;
+	bool        AwaitAheadPrograms();
+	void        QueueAheadRetry(std::function<void()> retry);
 	void NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
 	                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
 	                       const GraphicsPrograms& programs, vk::PrimitiveTopology topology,
@@ -369,6 +387,14 @@ private:
 	uint64_t                                                m_ahead_misses  = 0; // execution thread
 	uint64_t                                                m_ahead_matches = 0; // execution thread
 	std::atomic_uint64_t                                    m_ahead_none {0};    // draws without a prediction
+	std::atomic_uint64_t                                    m_ahead_retries {0}; // waits for a new program
+	std::atomic_uint64_t                                    m_ahead_timeouts {0};
+	std::mutex                                              m_retry_mutex;
+	std::condition_variable                                 m_retry_ready;
+	std::deque<std::function<void()>>                       m_retries;
+	std::vector<std::thread>                                m_retry_threads;
+	std::atomic_bool                                        m_retry_stop {false};
+	void                                                    RetryAhead();
 	[[nodiscard]] bool PredictGraphicsKey(const HW::Context& ctx, const HW::UserConfig& user_config,
 	                                      const ShaderVertexInputInfo& vertex_info,
 	                                      const ShaderPixelInputInfo* pixel_info, const GraphicsPrograms& programs,
@@ -479,6 +505,7 @@ private:
 	std::thread      m_startup_thread;
 	std::mutex       m_startup_mutex;
 	std::atomic_bool m_startup_passed {false}; // the first request came and the start-up has ended
+	std::atomic_bool m_startup_ran {false};    // RunStartup has returned
 	void             RunStartup(std::vector<StoredPipeline>& stored_pipelines);
 	void             JoinStartup(const char* first_request);
 	void             AwaitStartup(const char* what) {

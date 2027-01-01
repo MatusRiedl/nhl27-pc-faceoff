@@ -1,5 +1,6 @@
 #include "graphics/guest_gpu/stageStats.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
+#include "graphics/host_gpu/renderer/nhl27Wide.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/pageWriteSeq.h"
 
@@ -1045,7 +1046,9 @@ struct PipelineCache::ProgramCache {
 		    .function_code  = {function_code.begin(), function_code.end()},
 		    .specialization = std::move(specialization),
 		    .program        = std::move(result.program).TakeCompiledInfo(),
-		    .handle         = {.id = next_shader_id.fetch_add(1) + 1, .module = module},
+		    .handle         = {.id          = next_shader_id.fetch_add(1) + 1,
+		                       .module      = module,
+		                       .spirv_bytes = static_cast<uint32_t>(result.spirv.size() * sizeof(uint32_t))},
 		};
 	}
 
@@ -1143,7 +1146,8 @@ struct PipelineCache::ProgramCache {
 		const auto entry = programs.find(lookup_key);
 		// Compute programs are compiled by the execution thread itself, unless
 		// KYTY_ASYNC_COMPUTE_PIPELINES=1 queues them (QueueAllowed).
-		if (entry == programs.end() && ahead.stages != ProgramResolution::MaxStages && QueueAllowed(input_info)) {
+		if (entry == programs.end() && ahead.stages != ProgramResolution::MaxStages &&
+		    QueueAllowed(input_info, ahead.indirect_dispatch)) {
 			QueueCompile(stage, params, input_info, push_data_cursor, nullptr);
 		}
 		// Experiment DrawResolver: the other draw resolver materializes this program; wait for it
@@ -1232,7 +1236,7 @@ struct PipelineCache::ProgramCache {
 			}
 		}
 		if (permutation == source.permutations.end()) {
-			if (QueueAllowed(input_info)) {
+			if (QueueAllowed(input_info, ahead.indirect_dispatch)) {
 				QueueCompile(stage, params, input_info, push_data_cursor, &specialization);
 			}
 			ahead.reads.Fail();
@@ -1960,17 +1964,35 @@ struct PipelineCache::ProgramCache {
 	// compute programs and permutations its direct dispatches miss, and the worker that compiles
 	// one creates its pipeline too (owner->CreateComputePipelineOnWorker), so a new area's compute
 	// pipelines build in parallel instead of one after another on the execution thread, which
-	// waits for them in WaitForCompile. Indirect dispatches (group counts unknown ahead) stay on
-	// the execution thread. Off: exactly the earlier path.
-	PipelineCache* owner         = nullptr;
-	bool           async_compute = false;
+	// waits for them in WaitForCompile. Off: exactly the earlier path.
+	//
+	// Indirect dispatches (2026-12-30; KYTY_ASYNC_INDIRECT_COMPUTE=0 turns it off) are queued too.
+	// Their group counts are not known ahead, so the worker materializes with zero counts, as the
+	// execution thread does for an indirect dispatch: a program whose resources need a count
+	// fails to materialize there and stays with the execution thread, every other program gets
+	// the same specialization. Before, a new area's chain of indirect dispatches (20 and more
+	// new programs in one frame while a game loads) compiled one by one on the execution thread,
+	// about a second each with the other cores idle: no picture for over 20 s, and the game's
+	// own Heartbeat watchdog fired (crash reports 221, 223, 230, 235).
+	PipelineCache* owner          = nullptr;
+	bool           async_compute  = false;
+	bool           async_indirect = true;
 
 	template <typename InputInfo>
-	[[nodiscard]] bool QueueAllowed(const InputInfo& input_info) const {
+	[[nodiscard]] bool QueueAllowed(const InputInfo& input_info, bool indirect_dispatch = false) const {
 		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
-			return async_compute && std::ranges::find(input_info.workgroup_counts, 0u) == std::end(input_info.workgroup_counts);
+			if (!async_compute) {
+				return false;
+			}
+			if (std::ranges::find(input_info.workgroup_counts, 0u) == std::end(input_info.workgroup_counts)) {
+				return true;
+			}
+			// An indirect dispatch: only a shader that sizes a table by its group counts needs them to
+			// compile. That compile ends without a permutation, and the program is not queued again.
+			return async_indirect && (indirect_dispatch || s_ahead_mode == 2) && !indirect_failed.contains(lookup_key);
 		} else {
 			(void)input_info;
+			(void)indirect_dispatch;
 			return true;
 		}
 	}
@@ -1978,6 +2000,8 @@ struct PipelineCache::ProgramCache {
 	std::atomic_flag* program_lock = nullptr;
 	// Under the program lock: programs a worker is compiling, with their number of jobs.
 	std::unordered_map<ProgramKey, uint32_t, ProgramKeyHash> in_flight;
+	// Under the program lock: compute programs that cannot be compiled without their group counts.
+	std::unordered_set<ProgramKey, ProgramKeyHash> indirect_failed;
 	// KYTY_COMPILE_URGENT_FIRST=1 (default off; 2026-11-19): the workers take the jobs of draws the
 	// resolve thread has just seen before the start-up backlog of the store, and the execution
 	// thread no longer waits behind queued jobs (WaitForCompile). Off: one first-in-first-out
@@ -2037,11 +2061,15 @@ struct PipelineCache::ProgramCache {
 	}
 	void UnlockPrograms() { program_lock->clear(std::memory_order_release); }
 
+	// Resolve threads: the program the draw being resolved queued (AwaitAheadPrograms).
+	inline static thread_local std::optional<ProgramKey> ahead_queued;
+
 	// Under the program lock (resolve thread).
 	template <typename InputInfo>
 	void QueueCompile(ShaderType stage, const ShaderParams& params, const InputInfo& input_info,
 	                  uint32_t                                            push_data_cursor,
 	                  const ShaderRecompiler::IR::ResourceSpecialization* specialization) {
+		ahead_queued = lookup_key;
 		if (in_flight.contains(lookup_key)) {
 			// A draw needs a program of the store that still waits in the backlog: compile it
 			// before the rest of the backlog (nothing happens with one queue class).
@@ -2166,8 +2194,8 @@ struct PipelineCache::ProgramCache {
 				    .userdata                   = &reads,
 				    .read_specialization_memory = ReadAheadStrict,
 				};
-				// As the execution thread materializes compute programs (only direct dispatches
-				// are queued, so the counts are known).
+				// As the execution thread materializes compute programs. An indirect dispatch has
+				// zero counts here and there: a program that needs one is left to that thread.
 				if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
 					runtime.workgroup_counts = input_info.workgroup_counts;
 				}
@@ -2233,6 +2261,11 @@ struct PipelineCache::ProgramCache {
 				if (compute_pipeline != nullptr) {
 					owner->PublishComputePipeline(permutations.back().handle.id, std::move(compute_pipeline));
 				}
+			}
+		}
+		if constexpr (std::is_same_v<InputInfo, ShaderComputeInputInfo>) {
+			if (uid == 0 && !job.stored && input_info.workgroup_counts[0] == 0) {
+				indirect_failed.insert(job.key);
 			}
 		}
 		if (const auto job_count = in_flight.find(job.key); --job_count->second == 0) {
@@ -2672,7 +2705,10 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 	if (const char* async = std::getenv("KYTY_ASYNC_COMPUTE_PIPELINES");
 	    async != nullptr && async[0] == '1' && async[1] == '\0') {
 		m_program_cache->async_compute = true;
-		std::printf("NHL27ASYNCCS: compile workers create the compute pipelines of programs queued ahead\n");
+		const char* indirect = std::getenv("KYTY_ASYNC_INDIRECT_COMPUTE");
+		m_program_cache->async_indirect = indirect == nullptr || indirect[0] != '0' || indirect[1] != '\0';
+		std::printf("NHL27ASYNCCS: compile workers create the compute pipelines of programs queued ahead"
+		            " (indirect dispatches: %s)\n", m_program_cache->async_indirect ? "yes" : "no");
 		std::fflush(stdout);
 	}
 	m_program_cache->StartWorkers(&m_program_lock);
@@ -2684,7 +2720,11 @@ PipelineCache::PipelineCache(GraphicContext&                         graphics,
 		m_async_graphics = true;
 		m_late_graphics  = true;
 	}
-	if (const char* ahead = std::getenv("KYTY_PIPELINE_AHEAD"); ahead != nullptr && (ahead[0] == '1' || ahead[0] == '2')) {
+	const char* ahead = std::getenv("KYTY_PIPELINE_AHEAD");
+	if (ahead == nullptr || (ahead[0] != '0' && ahead[0] != '1')) {
+		ahead = "2";
+	}
+	if (ahead[0] != '0') {
 		s_ahead_mode     = ahead[0] - '0';
 		m_async_graphics = true; // AdoptAsyncGraphics sees every pipeline a draw has to create
 		std::printf("NHL27PIPEAHEAD: %s\n", s_ahead_mode == 1 ? "counting (nothing is built ahead)" : "on");
@@ -2745,6 +2785,7 @@ void PipelineCache::RunStartup(std::vector<StoredPipeline>& stored_pipelines) {
 		}
 		std::fflush(stdout);
 	}
+	m_startup_ran.store(true, std::memory_order_release);
 }
 
 // The first request to the cache (or Save, or the destructor): waits for the shader start-up.
@@ -3856,6 +3897,15 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		EXIT_NOT_IMPLEMENTED((last_stage.pa_cl_vs_out_cntl & 0xffffu) != 0 || tess_active ||
 		                     Prospero::IsRectList(user_config.GetPrimType()));
 		last_stage.user_clip_planes = clip_control.user_clip_planes;
+	} else if (Nhl27Wide::IsMenuDraw(context, vertex_params[tess_active ? 2u : 0u].hash)) [[unlikely]] {
+		// x' = x * scale, y' = y * scale: the conversion below computes (x * scale + offset) / half_extent - 1.
+		auto& clip = last_stage.clip_space;
+		for (uint32_t axis = 0; axis < 2; axis++) {
+			clip.scale[axis]       = Nhl27Wide::GetOutput().scale;
+			clip.offset[axis]      = 1.0f;
+			clip.half_extent[axis] = 1.0f;
+		}
+		clip.enabled = true;
 	}
 	uint32_t          push_data_cursor_stage =
 	    mesh_active ? ShaderRecompiler::IR::PushData::MeshDrawDwordCount : 0;
@@ -4660,6 +4710,73 @@ bool PipelineCache::PredictGraphicsKey(const HW::Context& ctx, const HW::UserCon
 	return true;
 }
 
+void PipelineCache::BeginAheadDraw() noexcept {
+	ProgramCache::ahead_queued.reset();
+}
+
+bool PipelineCache::AheadDrawQueued() noexcept {
+	return ProgramCache::ahead_queued.has_value();
+}
+
+void PipelineCache::QueueAheadRetry(std::function<void()> retry) {
+	if (!m_ahead_ready.load(std::memory_order_acquire)) {
+		return;
+	}
+	{
+		const std::lock_guard lock(m_retry_mutex);
+		// Many draws share a new program. Those that are left out make their pipeline themselves.
+		if (m_retries.size() >= 512) {
+			return;
+		}
+		m_retries.push_back(std::move(retry));
+	}
+	m_retry_ready.notify_one();
+}
+
+void PipelineCache::RetryAhead() {
+	KYTY_PROFILER_THREAD("Thread_AheadRetry");
+	for (;;) {
+		std::function<void()> retry;
+		{
+			std::unique_lock lock(m_retry_mutex);
+			m_retry_ready.wait(lock, [this] { return m_retry_stop.load() || !m_retries.empty(); });
+			if (m_retry_stop.load()) {
+				return;
+			}
+			retry = std::move(m_retries.front());
+			m_retries.pop_front();
+		}
+		retry();
+	}
+}
+
+bool PipelineCache::AwaitAheadPrograms() {
+	if (s_ahead_mode != 2 || !ProgramCache::ahead_queued || !m_ahead_ready.load(std::memory_order_acquire)) {
+		return false;
+	}
+	const auto key = *ProgramCache::ahead_queued;
+	ProgramCache::ahead_queued.reset();
+	// New programs: new pipelines follow.
+	const auto begin = std::chrono::steady_clock::now();
+	m_ahead_until.store((begin + std::chrono::minutes(1)).time_since_epoch() / std::chrono::nanoseconds(1),
+	                    std::memory_order_relaxed);
+	m_ahead_retries.fetch_add(1, std::memory_order_relaxed);
+	for (;;) {
+		{
+			const ProgramLockGuard lock(m_program_lock);
+			if (!m_program_cache->in_flight.contains(key)) {
+				return true;
+			}
+		}
+		// The worker may need the execution thread (a page the GPU wrote): never wait without an end.
+		if (m_retry_stop.load(std::memory_order_relaxed) || std::chrono::steady_clock::now() - begin > std::chrono::seconds(4)) {
+			m_ahead_timeouts.fetch_add(1, std::memory_order_relaxed);
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+}
+
 // Resolve threads: the draw's predicted key, at the first draw that has it.
 void PipelineCache::NoteGraphicsAhead(const HW::Context& context, const HW::UserConfig& user_config,
                                       const ShaderVertexInputInfo& vertex_info, const ShaderPixelInputInfo* pixel_info,
@@ -4716,6 +4833,9 @@ void PipelineCache::StartAhead() {
 	for (int i = 0; i < threads; i++) {
 		m_ahead_threads.emplace_back([this] { BuildAhead(); });
 	}
+	for (int i = 0; i < 4; i++) {
+		m_retry_threads.emplace_back([this] { RetryAhead(); });
+	}
 	m_ahead_until.store((std::chrono::steady_clock::now() + std::chrono::minutes(2)).time_since_epoch() /
 	                        std::chrono::nanoseconds(1),
 	                    std::memory_order_relaxed);
@@ -4728,6 +4848,15 @@ void PipelineCache::StopAhead() {
 	if (m_ahead_threads.empty()) {
 		return;
 	}
+	{
+		const std::lock_guard lock(m_retry_mutex);
+		m_retry_stop.store(true);
+	}
+	m_retry_ready.notify_all();
+	for (auto& thread: m_retry_threads) {
+		thread.join();
+	}
+	m_retry_threads.clear();
 	m_ahead.Stop();
 	for (auto& thread: m_ahead_threads) {
 		thread.join();
@@ -4789,13 +4918,15 @@ void PipelineCache::LogAhead(bool force) {
 	m_ahead_logged   = now;
 	const auto stats = m_ahead.Get();
 	std::printf("NHL27PIPEAHEAD queued=%llu built=%llu failed=%llu waiting=%zu ready=%llu waited=%llu wait_ms=%.0f "
-	            "self_queued=%llu self_unknown=%llu rebuilt=%llu none=%llu\n",
+	            "self_queued=%llu self_unknown=%llu rebuilt=%llu none=%llu retries=%llu timeouts=%llu\n",
 	            static_cast<unsigned long long>(stats.queued), static_cast<unsigned long long>(stats.built),
 	            static_cast<unsigned long long>(stats.failed), stats.waiting,
 	            static_cast<unsigned long long>(stats.taken_done), static_cast<unsigned long long>(stats.taken_waited),
 	            m_ahead_wait_ms, static_cast<unsigned long long>(stats.inline_queued),
 	            static_cast<unsigned long long>(stats.inline_unknown), static_cast<unsigned long long>(m_ahead_rebuilt),
-	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)));
+	            static_cast<unsigned long long>(m_ahead_none.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(m_ahead_retries.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(m_ahead_timeouts.load(std::memory_order_relaxed)));
 	std::fflush(stdout);
 }
 
@@ -4949,8 +5080,8 @@ void PipelineCache::PublishComputePipeline(uint64_t program_id, std::unique_ptr<
 }
 
 // NHL27ASYNCCS: whether the first dispatches of new compute programs found their pipeline made
-// by a worker (adopted) or created it on the execution thread (inline: indirect dispatches,
-// programs the resolve thread did not see first, failed worker creates). Printed for the first 20
+// by a worker (adopted) or created it on the execution thread (inline: programs the resolve
+// thread did not see first or could not materialize, failed worker creates). Printed for the first 20
 // and then at most every 2 s.
 void PipelineCache::LogAsyncCompute(bool adopted) {
 	(adopted ? m_async_compute_adopted : m_inline_compute_created)++;

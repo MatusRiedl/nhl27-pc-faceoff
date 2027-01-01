@@ -3,6 +3,7 @@
 
 #include "common/abi.h"
 #include "common/assert.h"
+#include "common/crashReport.h"
 #include "common/emulatorConfig.h"
 #include "common/failedFiles.h"
 #include "common/file.h"
@@ -30,12 +31,18 @@
 #include "libs/libs.h"
 #include "libs/network.h"
 #include "loader/additionalContent.h"
+#include "loader/gameFiles.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/timer.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 
 namespace Libs::Graphics {
@@ -82,7 +89,22 @@ static void MountOrCreateDir(const std::filesystem::path& dir, const std::string
 		Common::File::CreateDirectories(dir);
 	}
 
-	EXIT_NOT_IMPLEMENTED(!Common::File::IsDirectoryExisting(dir));
+	// The emulator keeps the game's downloads and temporary files in folders of its own, next to where it runs.
+	// It used to end here with "Not implemented" (crash report 241), which told the player nothing. The folder
+	// is named as given (relative, no personal path); the number is the system's own error for a second try.
+	if (!Common::File::IsDirectoryExisting(dir)) {
+		std::error_code error;
+		std::filesystem::create_directories(dir, error);
+		if (!Common::File::IsDirectoryExisting(dir)) {
+			EXIT("The emulator could not create its folder \"%s\" (the game's %s) in the folder it runs from "
+			     "(system error %d).\n"
+			     "That folder is write-protected, the disk is full, a file with that name is in the way, or security "
+			     "software blocks it (for example Windows \"Controlled folder access\").\n"
+			     "Move the emulator to a folder you can write to, for example in Documents or on another drive, or "
+			     "allow it in the security software, and start again.\n",
+			     Common::PathToGenericString(dir).c_str(), point.c_str(), error.value());
+		}
+	}
 
 	Libs::LibKernel::FileSystem::Mount(dir, point);
 	auto dir_text = Common::PathToString(dir);
@@ -154,21 +176,119 @@ static void LoadElf(const std::filesystem::path& elf, bool dbg_print_reloc = fal
 	}
 }
 
-static void Execute(const std::filesystem::path& game_patch) {
-	auto           patch_path = game_patch;
+// KYTY_PREPARE_SHADERS=1: builds the stored shaders and pipelines, saves the driver's cache and ends. No game code is
+// loaded or run. Faceoff's "Prepare shaders" fills the stores before (from the player's own game files).
+static bool PrepareShadersOnly() {
+	static const bool only = [] {
+		const char* value = std::getenv("KYTY_PREPARE_SHADERS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return only;
+}
+
+static void PrepareShaders() {
+	Common::StartStage().store("preparing shaders");
+	if (const auto& wait = Common::ShaderStartupWait(); wait) {
+		wait("prepare shaders only");
+	}
+	std::printf("NHL27PREPARE: done\n");
+	std::fflush(stdout);
+	// The window's thread saves the cache and ends the process.
+	Libs::Graphics::WindowClose();
+	for (;;) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+}
+
+// The game's load, then the wait for the shader start-up.
+static void LoadGame(const std::filesystem::path& elf) {
+	Common::StartStage().store("preparing the game's code");
+	Common::StartMark("game load begin");
+	LoadElf(elf);
+	Common::StartMark("game load end");
+	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
+	// (cold driver cache after a driver update) is then a wait before the game's first picture,
+	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
+	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
+	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
+		if (const auto& wait = Common::ShaderStartupWait(); wait) {
+			Common::StartStage().store("preparing shaders");
+			wait("game load end, shaders ready");
+		}
+	}
+	Common::StartStage().store(nullptr);
+	::Libs::Graphics::NvxSelfTest("T4_elf");
+}
+
+struct GameStart {
+	std::filesystem::path elf;
+	std::filesystem::path patch;
+	std::string           title_id;
+	bool                  load_here = false;
+};
+
+// The load and the wait run on the game's thread, not on the window's: they take 15 to 80 s on players' PCs
+// (crash reports 216, 219, 220, 224, 236), and a window whose thread handles no messages for 5 s is marked
+// "Not responding" by Windows, which then offers to close the program. The window's thread now handles its
+// messages from the start, and the title says what the start is doing.
+// KYTY_START_LOAD_THREAD=window: the load and the wait on the window's thread, as before.
+static void Execute(const std::filesystem::path& elf, const std::filesystem::path& game_patch,
+                    const std::string& title_id) {
+	const char* where = std::getenv("KYTY_START_LOAD_THREAD");
+	GameStart   start {elf, game_patch, title_id, where == nullptr || where[0] != 'w'};
+	std::printf("NHL27STARTUP: the game loads on %s thread\n", start.load_here ? "its own" : "the window's");
+	std::fflush(stdout);
+	if (!start.load_here && !PrepareShadersOnly()) {
+		LoadGame(start.elf);
+	}
 	Common::Thread guest_thread(
 	    [](void* param) {
+		    const auto* start = static_cast<const GameStart*>(param);
+		    if (PrepareShadersOnly()) {
+			    PrepareShaders();
+		    }
+		    if (start->load_here) {
+			    LoadGame(start->elf);
+		    }
 		    auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
-		    rt->Execute(*static_cast<const std::filesystem::path*>(param));
+		    auto discord = CrossCrease::StartDiscord(start->title_id);
+		    rt->Execute(start->patch);
 	    },
-	    &patch_path);
+	    &start);
 	Libs::Graphics::WindowRun();
+	Common::CrashReport::NoteClosing();
 	if (Common::TerminateOnExit()) {
 		// quick_exit ends in ExitProcess too: Streamline's DLL detach would crash (processExit.h). DbgExit runs the
 		// same emergency flush as the at_quick_exit handler, then TerminateProcess.
 		Common::DbgExit(0);
 	}
 	std::quick_exit(0);
+}
+
+// A game folder that lacks one of its main files: say which, instead of a crash or a quiet end some seconds later.
+// It is no crash, so no crash report is sent. KYTY_GAME_FILE_CHECK=0 starts the game anyway.
+static void CheckGameFiles(const std::string& title_id) {
+	const char* setting = std::getenv("KYTY_GAME_FILE_CHECK");
+	if (title_id != "PPSA34063" || (setting != nullptr && setting[0] == '0')) {
+		return;
+	}
+	const auto missing = Loader::MissingGameFiles([](std::string_view path) {
+		return Common::File::IsFileExisting(
+		    Libs::LibKernel::FileSystem::GetRealFilename("/app0/" + std::string(path)));
+	});
+	if (missing.empty()) {
+		return;
+	}
+	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing:\n";
+	for (const auto path: missing) {
+		text += fmt::format("  {}\n", path);
+	}
+	text += "The game cannot start without them. The copy of the game was not finished, or files were left out or "
+	        "removed later.\n"
+	        "Copy the whole game folder again from your own dump, with all its folders, and start again.\n";
+	Common::CrashReport::NoteSetupProblem();
+	Log::WriteFatal(text);
+	Common::DbgExit(321);
 }
 
 void Run(const RunOptions& options) {
@@ -215,28 +335,15 @@ void Run(const RunOptions& options) {
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/app0");
 	Libs::LibKernel::FileSystem::Mount(options.app0_dir, "/hostapp");
 
+	CheckGameFiles(title_id);
+
 	MountSandboxDirs();
 
 	Loader::AddContentLoad(options.addcont_dir, title_id);
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
-	Common::StartMark("game load begin");
-	LoadElf(options.elf);
-	Common::StartMark("game load end");
-	// The shader start-up ran beside the load; the game runs when it has ended. A long start-up
-	// (cold driver cache after a driver update) is then a wait before the game's first picture,
-	// not a stop after it (the freeze watchdog counted that as a freeze: NHL27STALL, 2026-12-13).
-	// KYTY_SHADER_STARTUP_GATE=request (test): no wait here; the game's first shader request waits.
-	if (const char* gate = std::getenv("KYTY_SHADER_STARTUP_GATE"); gate == nullptr || gate[0] != 'r') {
-		if (const auto& wait = Common::ShaderStartupWait(); wait) {
-			wait("game load end, shaders ready");
-		}
-	}
-	::Libs::Graphics::NvxSelfTest("T4_elf");
-
-	auto discord = CrossCrease::StartDiscord(title_id);
-	Execute(options.game_patch);
+	Execute(options.elf, options.game_patch, title_id);
 }
 
 } // namespace Emulator
