@@ -2,9 +2,27 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.73.0
 
-- Windows NHL 27 sessions can show the cover, CrossCrease badge and elapsed time on Discord. Set "KYTY_NHL27_DISCORD=0" to opt out.
+With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.
+
+- 👥 **Friends panel (F3): new version of CrossCreaseNet.** Invite friends to your World of CHEL party, look for a match, turn on
+  Do not disturb, and chat with players who are not your friends. Two buttons that could close the game are fixed.
+  By BustaCarl - CrossCrease.
+- 🏒 **World of CHEL: computer players no longer stand in a T-pose** in the line-up before a match. Windows and NHL 27
+  01.003.001 only. `KYTY_NHL_CHEL_INTRO_PATCH=0` turns it off. By BustaCarl - CrossCrease.
+- 💇 **Hair no longer breaks into blocks in close-ups,** for example in the Be a Pro draft interview. The limit of the hair
+  shader (`KYTY_HAIR_LOOP_LIMIT`) is now 8192, before 1024. Found and measured by Bobic1983. In the rare scene changes where the
+  game sends bad hair data, a frame can now take longer than in v0.72.1.
+- 💬 **Discord shows NHL 27** with its cover, the CrossCrease badge and the time played (Windows, when Discord runs). It sends no
+  names, scores or file paths. `KYTY_NHL27_DISCORD=0` turns it off. By BustaCarl - CrossCrease.
+- 🧩 **More than one `--game-patch` file at the same time,** for example online play and a music mod. Two files that change the same
+  bytes are refused, with both names. By mayorgergich.
+- 🐧 **Linux and macOS: online play from the start script** (`./play-nhl27.sh --online`, experimental). By mayorgergich. A full
+  online match between Linux and Windows is not tested yet.
+
+Crash fixes by BustaCarl - CrossCrease:
+
 - 📂 **No crash reports any more when the game's files are missing.** The check of v0.72.1 did not run when
   `sce_sys/param.json` was missing too, as in most unfinished copies, and it took a folder with `layout.toc` only in
   `Patch` for complete. Now both end with the message that names the missing files. A damaged `param.json` gets a clear

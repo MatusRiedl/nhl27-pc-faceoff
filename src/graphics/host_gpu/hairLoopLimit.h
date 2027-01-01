@@ -10,7 +10,9 @@
 
 // NHL 27's hair rasterizer (compute shader ea94f09b2981eb43) can get bad input at a scene change. One of its
 // loops then runs until the loop budget ends it: 65536 passes (KYTY_DBG_LOOP_CAP), 177 ms of card time a frame,
-// 5 fps for up to 10 s. A healthy run needs about 190 passes. This gives that one shader a smaller budget.
+// 5 fps for up to 10 s. Most healthy runs need about 190 passes, but big curly hair close to the camera
+// needs more than 1024, the first limit (issue 39: 16x16 blocks of the head were missing; 8192 draws them all).
+// This gives that one shader a smaller budget.
 //
 // It works on the finished SPIR-V, when the module is made, so the name of the shader store does not change and
 // players keep their stores. The shader is known by constants of its own (offsets in its shared memory): of the
