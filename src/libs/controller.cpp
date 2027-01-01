@@ -1,4 +1,5 @@
 #include "libs/controller.h"
+#include "libs/rosterDescription.h"
 
 #include <SDL3/SDL.h>
 #include "common/assert.h"
@@ -635,6 +636,10 @@ void GameController::Button(int id, uint32_t button, bool down) {
 	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
 		m_state.time = LibKernel::KernelGetProcessTime();
 
+		if (down && button == PAD_BUTTON_CIRCLE) RosterDescription::draft.Back();
+		if (down && button == PAD_BUTTON_TRIANGLE && !RosterDescription::draft.Editing()) {
+			RosterDescription::draft.Options();
+		}
 		m_state.buttons = down ? m_state.buttons | button : m_state.buttons & ~button;
 
 		AddState();

@@ -7,7 +7,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - **CrossCrease keyboard.** A larger scrolling text field, live character count, aligned
   keys and Ctrl+V support throughout the game. Other fields keep their own limits.
 - **CrossCrease Roster Sharing.** Write up to 1,024 characters. Press F4 to read
-  longer descriptions and Left or Right to switch between files on the current page.
+  longer descriptions or click Full description beside More Options. Use Left or Right
+  to switch between long descriptions on the current page.
   Dashes, quotes and other punctuation no longer clear the draft. The confirmation form
   shows a shorter preview when needed. Requires the matching CrossCrease server update.
 

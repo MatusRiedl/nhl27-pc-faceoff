@@ -39,11 +39,19 @@ Publishing or saving an edit sends the full description to the updated CrossCrea
 The server's word filter still applies. Some symbols, including emoji, can end the game's
 text conversion early. A question mark takes their place so the following words survive.
 
-Press **F4** to open or close long descriptions on the latest roster page. Use
+Press **F4** or click **Full description** in the bottom row to open the reader. Click **Close** or press F4 again to return. Use
 **Left** and **Right** to change files. The reader starts with the first long description
 on the page. After editing, refresh the list to see the new sidebar preview.
 
 ### Development log, 2027-01-01
+
+The clickable F4 key sits after More Options on Download Community Files.
+The first position was above the controls. At 1280 × 720, the footer icon centre
+measured 689 and the last label ended at 537. The button scales from these
+coordinates. Checked alignment at 1286 × 737, mouse opening, F4 closing, Triangle
+and Back returning from options, then Back hiding the button on the hub.
+The controller hook infers menu transitions from button presses. The game sends
+no ContentShare request on Back. Other languages and safe-area settings are untested.
 
 The standard keyboard now uses a native-size system font with FreeType light hinting,
 the friends panel palette and an editor that scrolls to the caret. Ctrl+V enters text

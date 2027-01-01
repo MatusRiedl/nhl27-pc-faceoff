@@ -39,6 +39,7 @@ public:
 			if (size > m_reply.size()) return;
 			if (b[6] == 8 && b[7] == 0x85 && !b[8] && b[9] == 2 && m_reply.compare(10, 3, m_message) == 0) {
 				ReadPage(std::string_view(m_reply).substr(0, size));
+				m_has_page = !m_page.empty();
 				break;
 			}
 			m_reply.erase(0, size);
@@ -48,11 +49,28 @@ public:
 		m_reply.clear();
 	}
 
+	bool HasPage() const { return m_has_page && !m_options; }
+
+	void Options() {
+		if (m_has_page && !m_visible) m_options = true;
+	}
+
+	void Back() {
+		if (!m_options.exchange(false)) LeaveList();
+	}
+
+	// The roster menu sends no network request when Back returns to the hub.
+	void LeaveList() {
+		m_has_page = false;
+		m_options = false;
+		m_visible = false;
+	}
+
 	bool Visible() const { return m_visible; }
 
 	bool Navigate(int step, bool toggle) {
 		std::scoped_lock lock(m_mutex);
-		if (m_page.empty()) return false;
+		if (!HasPage() || m_page.empty()) return false;
 		if (toggle) m_visible = !m_visible;
 		if (m_visible) m_index = (m_index + m_page.size() + step) % m_page.size();
 		return true;
@@ -143,7 +161,7 @@ public:
 		if (m_socket != socket && m_page_socket != socket) return;
 		std::scoped_lock lock(m_mutex);
 		m_waiting = m_page_socket = -1;
-		m_visible = false;
+		LeaveList();
 		m_page.clear();
 		m_reply.clear();
 		m_socket = -1;
@@ -173,7 +191,7 @@ public:
 			// Share Your Files asks for one creator (FOID, list of one struct).
 			const bool creator = frame.substr(pos).find("\x9a\xfa\x64\x04\x03\x01") != std::string_view::npos;
 			std::scoped_lock lock(m_mutex);
-			m_visible = false;
+			LeaveList();
 			m_page.clear();
 			m_open.clear();
 			m_index = 0;
@@ -242,7 +260,7 @@ private:
 	}
 
 	std::atomic<int> m_waiting {-1}, m_page_socket {-1};
-	std::atomic<bool> m_visible {false};
+	std::atomic<bool> m_visible {false}, m_has_page {false}, m_options {false};
 	std::string m_reply, m_message, m_open;
 	std::vector<Entry> m_page;
 	size_t m_index = 0;

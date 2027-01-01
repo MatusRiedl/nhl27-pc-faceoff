@@ -715,10 +715,36 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	const bool splash        = g_splash_active.load(std::memory_order_acquire);
 	const auto cursor        = GetHostInputTouchPadVisualState();
 	return {core.active || dialog.active || system.active || trophy_active || splash ||
-	            (cursor.enabled && cursor.cursor_visible) || CrossCreaseSocial::Visible() || RosterDescription::draft.Visible(),
+	            (cursor.enabled && cursor.cursor_visible) || CrossCreaseSocial::Visible() || RosterDescription::draft.HasPage(),
 	        core.revision + dialog.revision + system.revision + (trophy_active ? 1u : 0u) +
 	            (splash ? 2u : 0u) + static_cast<decltype(core.revision)>(cursor.revision) +
 	            PerformanceOverlayRevision() + CrossCreaseSocial::Revision()};
+}
+
+// Download Community Files ends More Options at x=537 with its icon centred at y=689 at 1280x720.
+// Use the same coordinates for drawing and hit testing, including high DPI.
+struct RosterButton {
+	float scale, x, y;
+	RosterButton(float w, float h): scale(std::min(w / 1280.f, h / 720.f)),
+	    x(std::round(w * (557.f / 1280))), y(std::round(h * (689.f / 720))) {}
+	bool Contains(float mx, float my) const {
+		return mx >= x - 5 * scale && mx <= x + 158 * scale && std::abs(my - y) <= 16 * scale;
+	}
+};
+
+std::atomic<bool> g_roster_hover {false};
+
+bool RosterMouse(const SDL_Event& event) {
+	const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+	if (!motion && event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP) return false;
+	int w = 0, h = 0;
+	if (!g_input_window || !SDL_GetWindowSize(g_input_window, &w, &h) || !w || !h) return false;
+	const bool hit = RosterButton(float(w), float(h)).Contains(motion ? event.motion.x : event.button.x,
+	                                                        motion ? event.motion.y : event.button.y);
+	g_roster_hover = hit;
+	if (motion || !hit || event.button.button != SDL_BUTTON_LEFT) return false;
+	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) RosterDescription::draft.Navigate(0, true);
+	return true;
 }
 
 bool ProcessSystemOverlayInput(const SDL_Event& event) {
@@ -756,6 +782,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	}
 	if (!g_input_active) {
 		auto& page = RosterDescription::draft;
+		if (page.HasPage() && !CrossCreaseSocial::Capturing() && RosterMouse(event)) return true;
 		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !(event.key.mod & SDL_KMOD_ALT)) {
 			if (event.key.key == SDLK_F4) return page.Navigate(0, true);
 			if (page.Visible() && (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT))
@@ -1435,6 +1462,24 @@ struct SystemOverlay::Impl {
 		ImGui::PopStyleColor(9);
 	}
 
+	void DrawRosterButton(vk::Extent2D extent) {
+		const RosterButton button(float(extent.width), float(extent.height));
+		const auto px = [&](float n) { return std::round(n * button.scale); };
+		const auto x = button.x, y = button.y;
+		auto* draw = ImGui::GetForegroundDrawList();
+		const auto color = g_roster_hover ? IM_COL32(140, 205, 255, 255) : IM_COL32(216, 220, 223, 255);
+		draw->AddRectFilled({x, y - px(10)}, {x + px(29), y + px(10)}, color, px(4));
+		ImGui::PushFont(keyboard_font, px(17));
+		const float key = ImGui::CalcTextSize("F4").x;
+		draw->AddText({x + std::round((px(29) - key) / 2), y - std::round(ImGui::GetFontSize() / 2)},
+		              IM_COL32(12, 46, 64, 255), "F4");
+		ImGui::PopFont();
+		ImGui::PushFont(keyboard_font, px(20));
+		draw->AddText({x + px(36), y - std::round(ImGui::GetFontSize() / 2)}, color,
+		              RosterDescription::draft.Visible() ? "Close" : "Full description");
+		ImGui::PopFont();
+	}
+
 	void DrawRosterPage(vk::Extent2D extent) {
 		RosterDescription::Draft::Entry entry;
 		size_t index, count;
@@ -1897,7 +1942,7 @@ struct SystemOverlay::Impl {
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
 		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled() &&
-		    !CrossCreaseSocial::Visible() && !RosterDescription::draft.Visible()) {
+		    !CrossCreaseSocial::Visible() && !RosterDescription::draft.HasPage()) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1933,7 +1978,10 @@ struct SystemOverlay::Impl {
 		DrawSplash(frame_extent);
 		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
 		if (!has_overlay) {
-			if (RosterDescription::draft.Visible()) DrawRosterPage(frame_extent);
+			if (RosterDescription::draft.HasPage() && !CrossCreaseSocial::Capturing()) {
+				if (RosterDescription::draft.Visible()) DrawRosterPage(frame_extent);
+				DrawRosterButton(frame_extent);
+			}
 			CrossCreaseSocial::Draw(static_cast<float>(frame_extent.width),
 			                        static_cast<float>(frame_extent.height), 0.0f);
 		}

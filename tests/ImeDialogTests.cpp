@@ -338,11 +338,18 @@ void TestRosterDescription() {
   CHECK(!draft.Navigate(0, true));
   for (char byte : reply) draft.Receive(9, {&byte, 1});
   CHECK(draft.Open(u"short") == u"Montréal – full");
-  CHECK(draft.Navigate(0, true) && draft.Visible());
+  CHECK(draft.HasPage() && draft.Navigate(0, true) && draft.Visible());
   Libs::RosterDescription::Draft::Entry entry;
   size_t index, count;
   CHECK(draft.Navigate(-1, false));
   CHECK(draft.Current(entry, index, count) && index == 1 && count == 2 && entry.text == u"Second");
+  CHECK(draft.Navigate(0, true) && !draft.Visible());
+  draft.Options();
+  CHECK(!draft.HasPage());
+  draft.Back();
+  CHECK(draft.HasPage());
+  draft.Back();
+  CHECK(!draft.HasPage() && !draft.Visible() && !draft.Navigate(0, true));
   draft.Send(9, RosterRequest(2, ""), send);
   CHECK(!draft.Visible() && draft.Open(u"short") == u"short");
 
