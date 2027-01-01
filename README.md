@@ -218,6 +218,18 @@ Faceoff is an unofficial fan project by [Puck Peak](https://www.puckpeak.com). I
 sponsored by Electronic Arts, EA SPORTS, Sony Interactive Entertainment, the NHL or the NHLPA. All trademarks belong to
 their owners. Faceoff is free and nothing is sold; donations are voluntary and unlock nothing.
 
+## CrossCrease Discord Rich Presence
+
+On Windows, running NHL 27 (PPSA34063) with this emulator build automatically
+shows the cover, CrossCrease badge, "Plays on CrossCrease" and elapsed time
+when Discord Desktop is running and activity sharing is allowed. No account
+name, opponent, score or file path is sent by this integration.
+
+Set the Windows user environment variable `KYTY_NHL27_DISCORD` to `0` and
+restart Faceoff to opt out. Remove the variable to restore automatic presence.
+Launchers that provide their own presence should set it to `0` for the child
+process. Older emulator builds do not gain this feature by updating the launcher.
+
 ## License
 
 The emulator is [GPL-2.0](LICENSE); bundled libraries' licences are in `licenses/` in the release zip. The source of each

@@ -1,4 +1,5 @@
 #include "emulator.h"
+#include "libs/crosscreaseDiscord.h"
 
 #include "common/abi.h"
 #include "common/assert.h"
@@ -222,6 +223,7 @@ static void LoadGame(const std::filesystem::path& elf) {
 struct GameStart {
 	std::filesystem::path elf;
 	std::vector<std::filesystem::path> patches;
+	std::string           title_id;
 	bool                  load_here = false;
 };
 
@@ -231,9 +233,10 @@ struct GameStart {
 // messages from the start, and the title says what the start is doing.
 // KYTY_START_LOAD_THREAD=window: the load and the wait on the window's thread, as before.
 static void Execute(const std::filesystem::path&              elf,
-                    const std::vector<std::filesystem::path>& game_patches) {
+                    const std::vector<std::filesystem::path>& game_patches,
+                    const std::string&                        title_id) {
 	const char* where = std::getenv("KYTY_START_LOAD_THREAD");
-	GameStart   start {elf, game_patches, where == nullptr || where[0] != 'w'};
+	GameStart   start {elf, game_patches, title_id, where == nullptr || where[0] != 'w'};
 	std::printf("NHL27STARTUP: the game loads on %s thread\n", start.load_here ? "its own" : "the window's");
 	std::fflush(stdout);
 	if (!start.load_here && !PrepareShadersOnly()) {
@@ -249,6 +252,7 @@ static void Execute(const std::filesystem::path&              elf,
 			    LoadGame(start->elf);
 		    }
 		    auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
+		    auto discord = CrossCrease::StartDiscord(start->title_id);
 		    rt->Execute(start->patches);
 	    },
 	    &start);
@@ -340,7 +344,7 @@ void Run(const RunOptions& options) {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
-	Execute(options.elf, options.game_patches);
+	Execute(options.elf, options.game_patches, title_id);
 }
 
 } // namespace Emulator

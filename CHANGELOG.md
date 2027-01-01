@@ -2,6 +2,10 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- Windows NHL 27 sessions can show the cover, CrossCrease badge and elapsed time on Discord. Set "KYTY_NHL27_DISCORD=0" to opt out.
+
 ## v0.72.1
 
 All fixes in this version are from BustaCarl - CrossCrease.
