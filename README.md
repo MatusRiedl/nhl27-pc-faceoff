@@ -51,7 +51,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 <td align="center"><b>Controls:</b> keyboard, mouse buttons and controller</td>
 </tr>
 <tr>
-<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1 and Savegame Editor by Bobic1983"></td>
+<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, Music Manager and NHL 27 Manager by mayorgergich"></td>
 <td><img src="docs/shot_rink.png" alt="A sample live game on the moving rink, with the score and the stats"></td>
 </tr>
 <tr>
