@@ -82,6 +82,17 @@ void TestClassify() {
 
 void TestText() {
 	Check(CR::GroupText("address=0x00007ff6 size 128 of vk1_2\n") == "address=# size # of vk1_2", "numbers in a group text");
+	Check(CR::BrokenResource(std::string("x\0y", 3) + "fixupPointers() encountered broken data for a/b_c-1\n2 total") == "a/b_c-1",
+	      "the name of a broken game resource");
+	Check(CR::BrokenResource("nothing here").empty(), "a stack without the game's text");
+	{
+		const std::string event = "<Data Name='ModuleName'>ucrtbase.dll</Data><Data Name='ExceptionCode'>c0000409</Data>"
+		                          "<Data Name='FaultingOffset'>00000000000a527e</Data><Data Name='ProcessId'>0x67cc</Data>";
+		Check(CR::EventPlace(event, 0x67cc, 0xC0000409u) == "ucrtbase.dll+0xa527e", "the place from a Windows event");
+		Check(CR::EventPlace(event, 0x67cd, 0xC0000409u).empty(), "the event of another process");
+		Check(CR::EventPlace(event, 0x67cc, 0xC0000005u).empty(), "the event of another error");
+		Check(CR::EventPlace("<Event/>", 0, 0).empty(), "an event without a module");
+	}
 	CheckScrub("file (C:\\Users\\Jane Doe\\nhl27\\nvngx.log) opened\nnext", "file (<path>\nnext");
 	CheckScrub("Z:/home/deck/Games", "<path>");
 	CheckScrub("open \\\\nas\\share\\x", "open <path>");
@@ -117,7 +128,8 @@ bool EndsProcess(const Common::HostException::ExceptionInfo& info) {
 }
 
 int End(std::string_view how) {
-	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+	// Windows writes its event only without SEM_NOGPFAULTERRORBOX, which the emulator does not set either.
+	SetErrorMode(how == "failfast" ? SEM_FAILCRITICALERRORS : SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 	CR::Start();
 	Common::HostException::InstallHandler(how == "handled" ? EndsProcess : NotHandled);
 	std::printf("GPU: Test Card 1, driver 1.2\nopened C:\\Users\\somebody\\game\nhow=%.*s\n", static_cast<int>(how.size()),
@@ -135,6 +147,23 @@ int End(std::string_view how) {
 		auto* stack = static_cast<unsigned char*>(VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 		std::memcpy(page, code, sizeof(code));
 		reinterpret_cast<void (*)(void*)>(page)(stack + (1 << 19));
+	}
+	if (how == "brokendata") {
+		// The game's own check: its text on the stack, then a write to address 0.
+		volatile char text[] = "fixupPointers() encountered broken data for content/test_asset\n1 total offsets";
+		*reinterpret_cast<volatile int*>(uintptr_t {text[0] == 'f' ? 0u : 8u}) = 1;
+	}
+	if (how == "abort") {
+		std::abort();
+	}
+	if (how == "failfast") {
+		__fastfail(FAST_FAIL_INVALID_ARG);
+	}
+	if (how == "nofiles") {
+		std::printf("return from main = 0\n--- Game files that failed (last 1 of 1, newest last) ---\n"
+		            "NHL27FILE apr 0x80020002 x1 /app0/Data/layout.toc\n");
+		std::fflush(stdout);
+		std::_Exit(90);
 	}
 	if (how == "fatal") {
 		EXIT("test error at 0x%x with password=hunter2\n", static_cast<unsigned>(GetTickCount()));

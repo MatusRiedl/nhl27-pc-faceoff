@@ -60,6 +60,14 @@ enum class Kind { None, Exception, Fatal, Freeze, Exit };
 // Numbers that change from run to run become '#', so the same error always groups together.
 [[nodiscard]] std::string GroupText(std::string_view text);
 
+// The name of the game resource in its own error text "fixupPointers() encountered broken data for <name>\n...", which
+// it has on the stack when it stops itself because of that. "" when the text is not there.
+[[nodiscard]] std::string BrokenResource(std::string_view stack);
+
+// Where Windows saw the process end, from one "Application Error" event (XML): "<module>+0x<offset>". "" when the event
+// is about another process or code.
+[[nodiscard]] std::string EventPlace(std::string_view xml, uint32_t process, uint32_t code);
+
 // Removes host paths, e-mail and IPv4 addresses, secrets after words like "password=", and each of
 // `private_words` (the player's names) from the text.
 [[nodiscard]] std::string Scrub(std::string_view text, const std::vector<std::string>& private_words);
