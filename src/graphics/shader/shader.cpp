@@ -121,6 +121,15 @@ static ShaderMapEntry ShaderGetMappedData(uint64_t addr, const char* label) {
 	EXIT("%s shader=0x%016" PRIx64 " is missing from ShaderMap\n", label, addr);
 }
 
+const char* DamagedUserSgprStage(const HW::VertexShaderInfo& vertex, const HW::PixelShaderInfo& pixel,
+                                 bool tess_active, bool pixel_active) {
+	constexpr uint32_t max = HW::UserSgprInfo::SGPRS_MAX;
+	if (vertex.gs_regs.rsrc2.user_sgpr > max) return "vertex";
+	if (tess_active && vertex.hs_regs.rsrc2.user_sgpr > max) return "tessellation";
+	if (pixel_active && pixel.ps_regs.rsrc2.user_sgpr > max) return "pixel";
+	return nullptr;
+}
+
 static ShaderParams GetShaderParams(uint64_t shader_addr, uint64_t hash,
 	                                std::span<const uint32_t> user_data,
 	                                const ShaderMappedData& data, uint32_t user_data_base = 0) {

@@ -28,6 +28,11 @@ struct ShaderParams {
 	}
 };
 
+// The name of the first stage of a draw whose register asks for more user registers than the GPU has (32), or null.
+// Only a damaged register can: PrepareProgram would end the game.
+const char* DamagedUserSgprStage(const HW::VertexShaderInfo& vertex, const HW::PixelShaderInfo& pixel,
+                                 bool tess_active, bool pixel_active);
+
 void BuildStageStaticKey(const ShaderVertexInputInfo& input_info, std::vector<uint32_t>& key);
 void BuildStageStaticKey(const ShaderPixelInputInfo& input_info, std::vector<uint32_t>& key);
 void BuildStageStaticKey(const ShaderComputeInputInfo& input_info, std::vector<uint32_t>& key);

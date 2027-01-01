@@ -20496,6 +20496,28 @@ public:
                   "pixel comparison clobbered VCC_HI in wave32 or retained it in wave64");
         }
       }
+      // A damaged register asks for more user registers than the GPU has (report 437): no programs, so the draw is
+      // skipped, and the next draw with a good register works again.
+      for (const bool damaged_pixel : {true, false}) {
+        auto damaged_vertex_regs = native_vertex_regs;
+        auto damaged_pixel_regs = native_pixel_regs;
+        (damaged_pixel ? damaged_pixel_regs.ps_regs.rsrc2.user_sgpr
+                       : damaged_vertex_regs.gs_regs.rsrc2.user_sgpr) = HW::UserSgprInfo::SGPRS_MAX + 1;
+        const auto resolve = [&](const HW::VertexShaderInfo &vs, const HW::PixelShaderInfo &ps, bool ps_active) {
+          return context.GetPipelineCache().GetGraphicsPrograms(vs, ps, registers.GetShaderRegisters(), registers,
+                                                                user_config, export_mapping, ps_active,
+                                                                native_vertex_info, pixel);
+        };
+        const auto damaged = resolve(damaged_vertex_regs, damaged_pixel_regs, true);
+        Require(name, "damaged user register count", !damaged.vertex[0] && !damaged.pixel,
+                "a draw with a damaged shader register was not skipped");
+        Require(name, "damaged pixel register of a draw without a pixel shader",
+                static_cast<bool>(resolve(damaged_vertex_regs, damaged_pixel_regs, false).vertex[0]) == damaged_pixel,
+                "the register of a stage the draw does not use decided about the draw");
+        const auto good = resolve(native_vertex_regs, native_pixel_regs, true);
+        Require(name, "draw after a damaged register", good.vertex[0] && good.pixel.id == wave_ids[0],
+                "the draw after the skipped one did not get its programs");
+      }
       Require(name, "pixel wave cache distinction",
               wave_ids[0] != wave_ids[1] && wave_keys[0] != wave_keys[1],
               "wave32 and wave64 pixel programs shared a cache key");

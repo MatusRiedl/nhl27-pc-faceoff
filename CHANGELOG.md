@@ -2,6 +2,14 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+Crash fix by BustaCarl - CrossCrease:
+
+- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged
+  part is left out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is
+  damaged on some PCs is still open.
+
 ## v0.73.0
 
 With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.
