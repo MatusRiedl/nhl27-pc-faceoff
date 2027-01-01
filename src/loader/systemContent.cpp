@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/crashReport.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
@@ -588,7 +589,11 @@ void SystemContentLoadParamSfo(const std::filesystem::path& file_name) {
 	sc->psf.Open(file_name);
 
 	if (!sc->psf.IsValid()) {
-		EXIT("invalid file: %s\n", Common::PathToString(file_name).c_str());
+		// A broken copy of the game, not a fault of the emulator (reports 344 to 347).
+		Common::CrashReport::NoteSetupProblem();
+		Log::WriteFatal("--- Error ---\nsce_sys/param.json of the game cannot be read. The file is damaged or not the one "
+		                "of the game.\nCopy the whole game folder again from your own dump and start again.\n");
+		Common::DbgExit(321);
 	}
 
 	sc->psf_path = file_name;

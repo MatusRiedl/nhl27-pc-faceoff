@@ -265,7 +265,9 @@ static void Execute(const std::filesystem::path& elf, const std::filesystem::pat
 // It is no crash, so no crash report is sent. KYTY_GAME_FILE_CHECK=0 starts the game anyway.
 static void CheckGameFiles(const std::string& title_id) {
 	const char* setting = std::getenv("KYTY_GAME_FILE_CHECK");
-	if (title_id != "PPSA34063" || (setting != nullptr && setting[0] == '0')) {
+	// Without sce_sys/param.json there is no title ID. An unfinished copy often lacks that file too, and 13 reports of
+	// v0.72.1 came from such folders because the check did not run for them.
+	if ((title_id != "PPSA34063" && !title_id.empty()) || (setting != nullptr && setting[0] == '0')) {
 		return;
 	}
 	const auto missing = Loader::MissingGameFiles([](std::string_view path) {
@@ -276,6 +278,9 @@ static void CheckGameFiles(const std::string& title_id) {
 		return;
 	}
 	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing:\n";
+	if (title_id.empty()) {
+		text += "  sce_sys/param.json\n"; // alone it is no reason to stop
+	}
 	for (const auto path: missing) {
 		text += fmt::format("  {}\n", path);
 	}
