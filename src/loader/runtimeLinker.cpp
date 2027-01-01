@@ -26,6 +26,7 @@
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "libs/crosscreaseLive.h"
+#include "libs/crosscreaseOnline.h"
 #include "libs/crosscreaseSocial.h"
 #include "libs/errno.h"
 #include "loader/elf.h"
@@ -49,6 +50,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -593,6 +595,263 @@ void NhlPatchBoardTeamNames(uint64_t eboot_base) {
 		::printf("NHL27BOARD: the leaderboard boards show the short names of both teams (code at "
 		         "0x%llx)\n",
 		         static_cast<unsigned long long>(page));
+	}
+}
+
+// A start with online play (CROSSCREASE_ONLINE_CONFIG names its settings file, also when the file is not usable).
+bool NhlOnlineStart() {
+	const char* path = std::getenv("CROSSCREASE_ONLINE_CONFIG");
+	return (path != nullptr && path[0] != '\0') || Libs::CrossCreaseOnline::Enabled();
+}
+
+// A 32-bit distance in inserted code (the last four bytes of its instruction) and the place in the eboot it leads to.
+struct NhlCodeLink {
+	uint32_t at;
+	uint32_t target;
+};
+
+// Puts code of our own in a page behind the game's modules and lets the 7-byte instruction at eboot+site jump there.
+// `code` holds that instruction too and ends with the jump back. `expected` are the game's bytes around the
+// place, with the instruction at byte NhlSiteInExpected; if they differ, nothing changes.
+constexpr size_t NhlSiteInExpected = 16;
+constexpr size_t NhlSiteSize       = 7;
+
+bool NhlInsertCode(uint64_t eboot_base, uint64_t site, std::span<const uint8_t> expected, std::span<const uint8_t> code,
+                   std::span<const NhlCodeLink> links, const char* what, const char* page_name) {
+	constexpr uint64_t PageSize     = 0x4000;
+	const uint64_t     address      = eboot_base + site;
+	const uint64_t     compared     = address - NhlSiteInExpected;
+	const auto         offset_print = static_cast<unsigned long long>(site);
+	if (!Common::VirtualMemory::IsReadable(compared, expected.size())) {
+		::printf("%s: not patched: eboot+0x%llx is not readable\n", what, offset_print);
+		return false;
+	}
+	if (std::memcmp(reinterpret_cast<const void*>(compared), expected.data(), expected.size()) != 0) {
+		::printf("%s: not patched: the bytes at eboot+0x%llx differ (other game version?)\n", what, offset_print);
+		return false;
+	}
+	// In reach of a 32-bit jump.
+	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+	    eboot_base + 0x40000000u, PageSize, Common::VirtualMemory::Mode::ExecuteReadWrite, page_name);
+	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
+		if (page != 0) {
+			Libs::LibKernel::Memory::FreeGuestMemory(page, PageSize);
+		}
+		::printf("%s: not patched: no memory near the game's code\n", what);
+		return false;
+	}
+	const auto distance = [](uint64_t from, uint64_t to) { return static_cast<int32_t>(to - from); };
+	std::memcpy(reinterpret_cast<void*>(page), code.data(), code.size());
+	for (const auto& link: links) {
+		const int32_t value = distance(page + link.at + sizeof(int32_t), eboot_base + link.target);
+		std::memcpy(reinterpret_cast<void*>(page + link.at), &value, sizeof(value));
+	}
+	Common::VirtualMemory::FlushInstructionCache(page, code.size());
+
+	uint8_t       jump[NhlSiteSize] = {0xe9, 0, 0, 0, 0, 0x66, 0x90}; // jmp page; nop
+	const int32_t value             = distance(address + 5, page);
+	std::memcpy(jump + 1, &value, sizeof(value));
+	if (!NhlWriteCode(address, jump, sizeof(jump), what)) {
+		Libs::LibKernel::Memory::FreeGuestMemory(page, PageSize);
+		return false;
+	}
+	return true;
+}
+
+// Franchise Mode, player card before a game (default on, KYTY_NHL_CARD_SEASON_STATS=0 turns it off; NHL 27 PPSA34063
+// v01.003.001, other versions are left alone because the bytes are checked first): the card counted preseason and
+// playoffs too. In the franchise menu the game puts a "StatsMode" into the request for the card's stats
+// (eboot+0x57f7e20); before a game it leaves it out, gets the rows of all three parts of the season and
+// adds them up. This sets it there by the rule of the menu: the mode the card was opened with, else PLAYOFF in
+// the phases PLAYOFFS and COMPLETE, else REGULAR_SEASON. Only for franchise saves ("BeAGM"). Only the display
+// changes. Nothing happens in an online start.
+void NhlPatchCardSeasonStats(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_CARD_SEASON_STATS");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	if (NhlOnlineStart()) {
+		::printf("NHL27CARD: not patched: online start\n");
+		return;
+	}
+	// At the site: r14 = league info, r15 = mode name, r13 = what the card was opened with, [rbp-0x1e8] = the
+	// request, [rbp-0x188] = "always regular season". The game calls functions right after it, so the registers that
+	// calls may change are free.
+	constexpr uint64_t       Site         = 0x57fa719;
+	static constexpr uint8_t Expected[32] = { // Site is byte 16
+	    0xeb, 0xda, 0xfb, 0xeb, 0x0b, 0x45, 0x31, 0xf6, 0xeb, 0x06, 0x49, 0x8d, 0x46, 0x14, 0x8b, 0x00,
+	    0x48, 0x8d, 0x35, 0x74, 0x3b, 0x58, 0x08, 0x4c, 0x89, 0xf7, 0xe8, 0x48, 0x08, 0xdb, 0xfb, 0x48};
+	static constexpr uint8_t Code[209] = {
+	    0x4d, 0x85, 0xf6,                                      //   0: test r14, r14
+	    0x0f, 0x84, 0xbc, 0x00, 0x00, 0x00,                    //   3: je +0xc5
+	    0x4c, 0x89, 0xff,                                      //   9: mov rdi, r15
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //   c: lea rsi, "BeAGM"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  13: call strcmp
+	    0x85, 0xc0,                                            //  18: test eax, eax
+	    0x0f, 0x85, 0xa5, 0x00, 0x00, 0x00,                    //  1a: jne +0xc5
+	    0x4c, 0x89, 0xef,                                      //  20: mov rdi, r13
+	    0x48, 0x8b, 0x35, 0x00, 0x00, 0x00, 0x00,              //  23: mov rsi, &"StatMode"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  2a: call HasValue
+	    0x84, 0xc0,                                            //  2f: test al, al
+	    0x74, 0x1c,                                            //  31: je +0x4f
+	    0x4c, 0x89, 0xef,                                      //  33: mov rdi, r13
+	    0x48, 0x8b, 0x35, 0x00, 0x00, 0x00, 0x00,              //  36: mov rsi, &"StatMode"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  3d: call GetValue
+	    0x48, 0x8b, 0x38,                                      //  42: mov rdi, qword ptr [rax]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  45: call AsString
+	    0x48, 0x89, 0xc2,                                      //  4a: mov rdx, rax
+	    0xeb, 0x63,                                            //  4d: jmp +0xb2
+	    0x48, 0x8d, 0x15, 0x00, 0x00, 0x00, 0x00,              //  4f: lea rdx, "REGULAR_SEASON"
+	    0x80, 0xbd, 0x78, 0xfe, 0xff, 0xff, 0x00,              //  56: cmp byte ptr [rbp - 0x188], 0
+	    0x75, 0x53,                                            //  5d: jne +0xb2
+	    0x4c, 0x89, 0xf7,                                      //  5f: mov rdi, r14
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  62: lea rsi, "CurrentPhase"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  69: call GetValue
+	    0x48, 0x8b, 0x38,                                      //  6e: mov rdi, qword ptr [rax]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  71: call AsString
+	    0x50,                                                  //  76: push rax
+	    0x50,                                                  //  77: push rax
+	    0x48, 0x89, 0xc7,                                      //  78: mov rdi, rax
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  7b: lea rsi, "PLAYOFFS"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  82: call strcmp
+	    0x5f,                                                  //  87: pop rdi
+	    0x59,                                                  //  88: pop rcx
+	    0x48, 0x8d, 0x15, 0x00, 0x00, 0x00, 0x00,              //  89: lea rdx, "PLAYOFF"
+	    0x85, 0xc0,                                            //  90: test eax, eax
+	    0x74, 0x1e,                                            //  92: je +0xb2
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  94: lea rsi, "COMPLETE"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  9b: call strcmp
+	    0x48, 0x8d, 0x15, 0x00, 0x00, 0x00, 0x00,              //  a0: lea rdx, "PLAYOFF"
+	    0x85, 0xc0,                                            //  a7: test eax, eax
+	    0x74, 0x07,                                            //  a9: je +0xb2
+	    0x48, 0x8d, 0x15, 0x00, 0x00, 0x00, 0x00,              //  ab: lea rdx, "REGULAR_SEASON"
+	    0x48, 0x8b, 0xbd, 0x18, 0xfe, 0xff, 0xff,              //  b2: mov rdi, qword ptr [rbp - 0x1e8]
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  b9: lea rsi, "StatsMode"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  c0: call SetString
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  c5: lea rsi, "CurrentDate"
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          //  cc: jmp back
+	};
+	static constexpr NhlCodeLink Links[] = {
+	    {0xf, 0xdccdd23}, {0x14, 0x19a05a0}, {0x26, 0xef59550}, {0x2b, 0x15ab9b0},
+	    {0x39, 0xef59550}, {0x3e, 0x15aaf70}, {0x46, 0x15a91d0}, {0x52, 0xdaf7ecc},
+	    {0x65, 0xd8dd42b}, {0x6a, 0x15aaf70}, {0x72, 0x15a91d0}, {0x7e, 0xde8a97b},
+	    {0x83, 0x19a05a0}, {0x8c, 0xda73b6e}, {0x97, 0xd9149fb}, {0x9c, 0x19a05a0},
+	    {0xa3, 0xda73b6e}, {0xae, 0xdaf7ecc}, {0xbc, 0xdc3e17b}, {0xc1, 0x3667e30},
+	    {0xc8, 0xdd7e294}, {0xcd, 0x57fa720},
+	};
+	if (NhlInsertCode(eboot_base, Site, Expected, Code, Links, "NHL27CARD", "nhl_card_season_stats")) {
+		::printf("NHL27CARD: the player card before a franchise game shows one part of the season\n");
+	}
+}
+
+// Franchise Mode, goalie list (default on, KYTY_NHL_GOALIE_AVERAGES=0 turns it off; NHL 27 PPSA34063 v01.003.001,
+// other versions are left alone because the bytes are checked first): a goalie who played for two teams has two
+// rows. The list adds up their whole numbers, then works out shooting percentage, time on ice per game and
+// faceoff percentage again, but not save percentage and goals-against average: these stayed at the first
+// row's values. This works both out from the sums, with the game's own formulas and its rounding of the average to
+// two places. Players without shots against are left alone. Only the display changes. Nothing happens in an
+// online start.
+void NhlPatchGoalieAverages(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_GOALIE_AVERAGES");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	if (NhlOnlineStart()) {
+		::printf("NHL27GOALIE: not patched: online start\n");
+		return;
+	}
+	// At the site: [rbp-0xe0] = the stats of the first row, already added up. Stats: 0xdd shots against, 0xc5 goals against,
+	// 0xbe time on ice in seconds, 0xc8 save percentage, 0xc6 goals-against average.
+	// +0x8e reads the stat edx (-1 if it is missing), +0xbe writes xmm0 to it, +0x104 looks it up.
+	constexpr uint64_t       Site         = 0x5826690;
+	static constexpr uint8_t Expected[32] = { // Site is byte 16
+	    0xff, 0xff, 0x48, 0x85, 0xff, 0x0f, 0x85, 0x35, 0x07, 0x00, 0x00, 0xe9, 0x76, 0xfc, 0xff, 0xff,
+	    0x48, 0x8b, 0xb5, 0x20, 0xff, 0xff, 0xff, 0x48, 0x8d, 0x1d, 0x34, 0x15, 0x2d, 0x08, 0x4c, 0x89};
+	static constexpr uint8_t Code[298] = {
+	    0x48, 0x83, 0xec, 0x20,                                //   0: sub rsp, 0x20
+	    0xba, 0xdd, 0x00, 0x00, 0x00,                          //   4: mov edx, 0xdd
+	    0xe8, 0x80, 0x00, 0x00, 0x00,                          //   9: call +0x8e
+	    0x85, 0xc0,                                            //   e: test eax, eax
+	    0x7e, 0x6c,                                            //  10: jle +0x7e
+	    0x89, 0x04, 0x24,                                      //  12: mov dword ptr [rsp], eax
+	    0xba, 0xc5, 0x00, 0x00, 0x00,                          //  15: mov edx, 0xc5
+	    0xe8, 0x6f, 0x00, 0x00, 0x00,                          //  1a: call +0x8e
+	    0x85, 0xc0,                                            //  1f: test eax, eax
+	    0x78, 0x5b,                                            //  21: js +0x7e
+	    0x89, 0x44, 0x24, 0x04,                                //  23: mov dword ptr [rsp + 4], eax
+	    0x89, 0xc6,                                            //  27: mov esi, eax
+	    0x8b, 0x14, 0x24,                                      //  29: mov edx, dword ptr [rsp]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  2c: call SavePercentage
+	    0xba, 0xc8, 0x00, 0x00, 0x00,                          //  31: mov edx, 0xc8
+	    0xe8, 0x83, 0x00, 0x00, 0x00,                          //  36: call +0xbe
+	    0xba, 0xbe, 0x00, 0x00, 0x00,                          //  3b: mov edx, 0xbe
+	    0xe8, 0x49, 0x00, 0x00, 0x00,                          //  40: call +0x8e
+	    0x85, 0xc0,                                            //  45: test eax, eax
+	    0x7e, 0x35,                                            //  47: jle +0x7e
+	    0x89, 0xc6,                                            //  49: mov esi, eax
+	    0x8b, 0x54, 0x24, 0x04,                                //  4b: mov edx, dword ptr [rsp + 4]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  4f: call GoalsAgainstAverage
+	    0xf3, 0x0f, 0x59, 0x05, 0x00, 0x00, 0x00, 0x00,        //  54: mulss xmm0, 100.0f
+	    0xf3, 0x0f, 0x58, 0x05, 0x00, 0x00, 0x00, 0x00,        //  5c: addss xmm0, 0.49999997f
+	    0xf3, 0x0f, 0x2c, 0xc0,                                //  64: cvttss2si eax, xmm0
+	    0xf3, 0x0f, 0x2a, 0xc0,                                //  68: cvtsi2ss xmm0, eax
+	    0xf3, 0x0f, 0x5e, 0x05, 0x00, 0x00, 0x00, 0x00,        //  6c: divss xmm0, 100.0f
+	    0xba, 0xc6, 0x00, 0x00, 0x00,                          //  74: mov edx, 0xc6
+	    0xe8, 0x40, 0x00, 0x00, 0x00,                          //  79: call +0xbe
+	    0x48, 0x83, 0xc4, 0x20,                                //  7e: add rsp, 0x20
+	    0x48, 0x8b, 0xb5, 0x20, 0xff, 0xff, 0xff,              //  82: mov rsi, qword ptr [rbp - 0xe0]
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          //  89: jmp back
+	    0x53,                                                  //  8e: push rbx
+	    0x48, 0x83, 0xec, 0x10,                                //  8f: sub rsp, 0x10
+	    0xe8, 0x6c, 0x00, 0x00, 0x00,                          //  93: call +0x104
+	    0x48, 0x85, 0xff,                                      //  98: test rdi, rdi
+	    0x74, 0x18,                                            //  9b: je +0xb5
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  9d: lea rsi, "IntegerValue"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  a4: call GetValue
+	    0x48, 0x8b, 0x38,                                      //  a9: mov rdi, qword ptr [rax]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  ac: call AsInteger
+	    0x89, 0xc3,                                            //  b1: mov ebx, eax
+	    0xeb, 0x30,                                            //  b3: jmp +0xe5
+	    0x83, 0xc8, 0xff,                                      //  b5: or eax, 0xffffffff
+	    0x48, 0x83, 0xc4, 0x10,                                //  b8: add rsp, 0x10
+	    0x5b,                                                  //  bc: pop rbx
+	    0xc3,                                                  //  bd: ret
+	    0x53,                                                  //  be: push rbx
+	    0x48, 0x83, 0xec, 0x10,                                //  bf: sub rsp, 0x10
+	    0xf3, 0x0f, 0x11, 0x44, 0x24, 0x08,                    //  c3: movss dword ptr [rsp + 8], xmm0
+	    0xe8, 0x36, 0x00, 0x00, 0x00,                          //  c9: call +0x104
+	    0x48, 0x85, 0xff,                                      //  ce: test rdi, rdi
+	    0x74, 0xe2,                                            //  d1: je +0xb5
+	    0xf3, 0x0f, 0x10, 0x44, 0x24, 0x08,                    //  d3: movss xmm0, dword ptr [rsp + 8]
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              //  d9: lea rsi, "FloatValue"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  e0: call SetFloat
+	    0x48, 0x8b, 0x3c, 0x24,                                //  e5: mov rdi, qword ptr [rsp]
+	    0xf0, 0xff, 0x4f, 0x14,                                //  e9: lock dec dword ptr [rdi + 0x14]
+	    0x75, 0x0d,                                            //  ed: jne +0xfc
+	    0xb8, 0x01, 0x00, 0x00, 0x00,                          //  ef: mov eax, 1
+	    0x87, 0x47, 0x14,                                      //  f4: xchg dword ptr [rdi + 0x14], eax
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          //  f7: call Release
+	    0x89, 0xd8,                                            //  fc: mov eax, ebx
+	    0x48, 0x83, 0xc4, 0x10,                                //  fe: add rsp, 0x10
+	    0x5b,                                                  // 102: pop rbx
+	    0xc3,                                                  // 103: ret
+	    0x48, 0x8d, 0x7c, 0x24, 0x08,                          // 104: lea rdi, [rsp + 8]
+	    0x48, 0x83, 0xec, 0x08,                                // 109: sub rsp, 8
+	    0x48, 0x8b, 0xb5, 0x20, 0xff, 0xff, 0xff,              // 10d: mov rsi, qword ptr [rbp - 0xe0]
+	    0x48, 0x8d, 0x0d, 0x00, 0x00, 0x00, 0x00,              // 114: lea rcx, "PlayerAttributeId"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // 11b: call FindEntry
+	    0x48, 0x83, 0xc4, 0x08,                                // 120: add rsp, 8
+	    0x48, 0x8b, 0x7c, 0x24, 0x08,                          // 124: mov rdi, qword ptr [rsp + 8]
+	    0xc3,                                                  // 129: ret
+	};
+	static constexpr NhlCodeLink Links[] = {
+	    {0x2d, 0x38285b0}, {0x50, 0x3828580}, {0x58, 0xdedc22c}, {0x60, 0xded9730},
+	    {0x70, 0xdedc22c}, {0x8a, 0x5826697}, {0xa0, 0xde75415}, {0xa5, 0x15ab110},
+	    {0xad, 0x15a9180}, {0xdc, 0xdd66283}, {0xe1, 0x3667d20}, {0xf8, 0x15a9290},
+	    {0x117, 0xdaf7bd2}, {0x11c, 0x3936dc0},
+	};
+	if (NhlInsertCode(eboot_base, Site, Expected, Code, Links, "NHL27GOALIE", "nhl_goalie_averages")) {
+		::printf("NHL27GOALIE: the goalie list works out save percentage and goals-against average from the sums\n");
 	}
 }
 
@@ -2682,6 +2941,8 @@ void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patch
 	NhlPatchPoolLookup(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchJobSpin(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchCardSeasonStats(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchGoalieAverages(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseSocial::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
