@@ -2,11 +2,13 @@
 
 #include "common/common.h"
 #include "kytyGitVersion.h"
+#include "loader/gameFiles.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +27,7 @@
 // clang-format off
 #include <psapi.h>
 #include <shellapi.h>
+#include <winevt.h>
 #include <winhttp.h>
 // clang-format on
 #pragma comment(lib, "winhttp.lib")
@@ -241,6 +244,44 @@ std::string GroupText(std::string_view text) {
 	return out;
 }
 
+std::string BrokenResource(std::string_view stack) {
+	constexpr std::string_view mark = "encountered broken data for ";
+	const size_t               at   = stack.find(mark);
+	if (at == std::string_view::npos) {
+		return {};
+	}
+	std::string name;
+	for (size_t i = at + mark.size(); i < stack.size() && name.size() < 160; i++) {
+		if (stack[i] <= 0x20 || stack[i] > 0x7e) {
+			break;
+		}
+		name += stack[i];
+	}
+	return name;
+}
+
+std::string EventPlace(std::string_view xml, uint32_t process, uint32_t code) {
+	// <Data Name='ModuleName'>ucrtbase.dll</Data>; the numbers are hexadecimal, with or without 0x.
+	const auto value = [xml](std::string_view name) -> std::string {
+		for (const char quote: {'\'', '"'}) {
+			const std::string start = std::string("Name=") + quote + std::string(name) + quote + ">";
+			if (const size_t at = xml.find(start); at != std::string_view::npos) {
+				const size_t from = at + start.size();
+				return std::string(xml.substr(from, xml.find('<', from) - from));
+			}
+		}
+		return {};
+	};
+	const auto number = [&value](std::string_view name) { return std::strtoull(value(name).c_str(), nullptr, 16); };
+	const auto module = value("ModuleName");
+	if (module.empty() || number("ProcessId") != process || number("ExceptionCode") != code) {
+		return {};
+	}
+	char offset[24];
+	std::snprintf(offset, sizeof(offset), "+0x%llx", static_cast<unsigned long long>(number("FaultingOffset")));
+	return module + offset;
+}
+
 Kind Classify(uint32_t exit_code, bool exception, bool fatal, bool frozen) noexcept {
 	constexpr uint32_t control_c = 0xC000013Au; // the console window was closed
 	if (exception) {
@@ -300,6 +341,7 @@ struct Shared {
 	uint32_t             frame_count;
 	Frame                frames[kFrames];
 	uint64_t             registers[17]; // rax..r15, rip
+	char                 broken_resource[168]; // BrokenResource() of the stack at the exception
 	wchar_t              log_file[kPathSize];
 	wchar_t              error_file[kPathSize];
 };
@@ -388,6 +430,24 @@ bool StartWatcher(HANDLE process, HANDLE mapping) noexcept {
 
 } // namespace
 
+// Runs inside abort(), on the thread that called it. Returning lets abort() end the process as usual.
+// The place is the code that called abort(), not the C library, so the same error groups together on every Windows.
+static void __cdecl NoteAbort(int /*signal*/) {
+	void*          frames[16] {};
+	const uint32_t count = RtlCaptureStackBackTrace(1, static_cast<DWORD>(std::size(frames)), frames, nullptr);
+	auto           place = reinterpret_cast<uint64_t>(count != 0 ? frames[0] : nullptr);
+	for (uint32_t i = 0; i < count; i++) {
+		Frame frame {};
+		Describe(frame, reinterpret_cast<uint64_t>(frames[i]));
+		const std::string_view module(frame.module);
+		if (module != "ucrtbase.dll" && module != "VCRUNTIME140.dll" && module != "ntdll.dll" && module != "KERNELBASE.dll") {
+			place = frame.address;
+			break;
+		}
+	}
+	NoteException(static_cast<uint32_t>(STATUS_STACK_BUFFER_OVERRUN), place, 0, 0, nullptr, true);
+}
+
 void Start() noexcept {
 	// Only with the player's yes: Faceoff asks once and sets this. Without it no watcher starts and nothing is sent.
 	const char* consent = std::getenv("KYTY_CRASH_REPORTS");
@@ -409,6 +469,8 @@ void Start() noexcept {
 		shared->magic = kMagic;
 		if (StartWatcher(process, mapping)) {
 			g_shared.store(shared, std::memory_order_release);
+			// abort(), also from std::terminate, ends the process with a fail-fast that no exception handler sees.
+			std::signal(SIGABRT, NoteAbort);
 			shared = nullptr; // stays mapped until the process ends
 		}
 	}
@@ -462,6 +524,17 @@ void NoteException(uint32_t code, uint64_t address, uint32_t access, uint64_t ac
 		                      c->R9,  c->R10, c->R11, c->R12, c->R13, c->R14, c->R15, c->Rip};
 		static_assert(sizeof(r) == sizeof(shared->registers));
 		std::memcpy(shared->registers, r, sizeof(r));
+		// The kernel copies, so a stack pointer that points nowhere is no second fault. Less when the stack ends before.
+		char stack[1024];
+		for (SIZE_T want = sizeof(stack), got = 0; want >= 256; want /= 2) {
+			if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(c->Rsp), stack, want, &got) != FALSE) {
+				constexpr std::string_view mark = "encountered broken data for ";
+				if (const size_t at = std::string_view(stack, got).find(mark); at != std::string_view::npos) {
+					CopyText(shared->broken_resource, sizeof(shared->broken_resource), std::string_view(stack + at, got - at));
+				}
+				break;
+			}
+		}
 	}
 	if (code != static_cast<uint32_t>(STATUS_STACK_OVERFLOW)) { // no stack left for more
 		Describe(shared->fault, address);
@@ -667,7 +740,8 @@ const char* KindName(Kind kind) {
 
 // key=value lines like the crash file of CrossCrease's other games. The website groups the same crash by
 // kind, code, address and message, so only values that stay the same from run to run go there.
-std::string CrashText(Kind kind, uint32_t exit_code, const Shared& shared, const Build& build, uint64_t seconds) {
+std::string CrashText(Kind kind, uint32_t exit_code, const Shared& shared, const Build& build, uint64_t seconds,
+                      const std::string& event_place) {
 	const bool  ended = shared.exception_ends_process.load() != 0;
 	std::string text  = std::string("kind=") + KindName(kind) +
 	                   "\ncode=" + Hex(kind == Kind::Exception && ended ? shared.code : exit_code, 8) + "\n";
@@ -701,6 +775,12 @@ std::string CrashText(Kind kind, uint32_t exit_code, const Shared& shared, const
 		for (uint32_t i = 0; i < std::min<uint32_t>(shared.frame_count, kFrames); i++) {
 			more += "  " + Place(shared.frames[i]) + "\n";
 		}
+	}
+	if (kind == Kind::Exception && !ended && shared.code != exit_code && !event_place.empty()) {
+		text += "address=" + event_place + "\n"; // no handler saw it, Windows did
+	}
+	if (const std::string broken = BrokenResource(shared.broken_resource); !broken.empty()) {
+		more += "broken_game_data=" + broken + "\n";
 	}
 	text += "build=" + (build.id.empty() ? std::string() : build.id + ", ") + KYTY_BUILD_LABEL + "\n";
 	text += "played_seconds=" + std::to_string(seconds) + "\n";
@@ -815,7 +895,7 @@ LRESULT CALLBACK NoteWindow(HWND window, UINT message, WPARAM wparam, LPARAM lpa
 
 // Tells the player what happened with a Windows notification. It has no button, takes no focus and goes
 // away by itself. Windows keeps it back while a full-screen game runs or "Do not disturb" is on.
-void TellPlayer(Kind kind, Sent sent) {
+void TellPlayer(const wchar_t* title, const std::wstring& message) {
 	const HINSTANCE instance = GetModuleHandleW(nullptr);
 	WNDCLASSW       type {};
 	type.lpfnWndProc   = NoteWindow;
@@ -837,12 +917,8 @@ void TellPlayer(Kind kind, Sent sent) {
 	note.hIcon            = LoadIconW(nullptr, MAKEINTRESOURCEW(32516)); // IDI_INFORMATION
 	note.dwInfoFlags      = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
 	wcscpy_s(note.szTip, L"Faceoff crash report");
-	wcscpy_s(note.szInfoTitle,
-	         kind == Kind::Freeze ? L"NHL 27 stopped responding" : L"NHL 27 closed unexpectedly");
-	wcscpy_s(note.szInfo, sent == Sent::Yes
-	                          ? L"A crash report was sent to the PuckPeak/CrossCrease team. You do not have to send a log."
-	                          : L"A crash report will be sent to the PuckPeak/CrossCrease team the next time "
-	                            L"you start the game. You do not have to send a log.");
+	wcsncpy_s(note.szInfoTitle, title, _TRUNCATE);
+	wcsncpy_s(note.szInfo, message.c_str(), _TRUNCATE);
 	if (Shell_NotifyIconW(NIM_ADD, &note) != FALSE) {
 		SetTimer(window, 1, 15000, [](HWND, UINT, UINT_PTR, DWORD) { PostQuitMessage(0); });
 		MSG message {};
@@ -854,6 +930,51 @@ void TellPlayer(Kind kind, Sent sent) {
 	DestroyWindow(window);
 }
 
+// Windows writes an event for a process that ends with a fail-fast, which no handler in the process sees: from abort(),
+// a graphics driver or a damaged stack. It has the module and the place. It may come a moment after the end.
+std::string PlaceFromEvents(HANDLE process, uint32_t code) {
+	const HMODULE api = LoadLibraryExW(L"wevtapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (api == nullptr) {
+		return {};
+	}
+	const auto get    = [api](const char* name) { return reinterpret_cast<void*>(GetProcAddress(api, name)); };
+	const auto query  = reinterpret_cast<decltype(&EvtQuery)>(get("EvtQuery"));
+	const auto next   = reinterpret_cast<decltype(&EvtNext)>(get("EvtNext"));
+	const auto render = reinterpret_cast<decltype(&EvtRender)>(get("EvtRender"));
+	const auto close  = reinterpret_cast<decltype(&EvtClose)>(get("EvtClose"));
+	std::string place;
+	if (query != nullptr && next != nullptr && render != nullptr && close != nullptr) {
+		const DWORD id = GetProcessId(process);
+		for (int attempt = 0; attempt < 10 && place.empty(); attempt++) {
+			if (attempt != 0) {
+				Sleep(1000);
+			}
+			const EVT_HANDLE found = query(nullptr, L"Application",
+			                               L"*[System[Provider[@Name='Application Error'] and EventID=1000 and "
+			                               L"TimeCreated[timediff(@SystemTime) <= 120000]]]",
+			                               EvtQueryChannelPath | EvtQueryReverseDirection);
+			if (found == nullptr) {
+				break;
+			}
+			EVT_HANDLE event = nullptr;
+			DWORD      count = 0;
+			while (place.empty() && next(found, 1, &event, 1000, 0, &count) != FALSE && count == 1) {
+				std::vector<wchar_t> xml(16 * 1024);
+				DWORD                used = 0;
+				DWORD                properties = 0;
+				if (render(nullptr, event, EvtRenderEventXml, static_cast<DWORD>(xml.size() * sizeof(wchar_t)), xml.data(),
+				           &used, &properties) != FALSE) {
+					place = EventPlace(ToUtf8(xml.data()), id, code);
+				}
+				close(event);
+			}
+			close(found);
+		}
+	}
+	FreeLibrary(api);
+	return place;
+}
+
 int Watch(HANDLE process, const Shared& shared) {
 	const Build build  = ReadBuild();
 	const fs::path  folder = fs::current_path() / "_CrashReports";
@@ -862,7 +983,13 @@ int Watch(HANDLE process, const Shared& shared) {
 	const auto      started = GetTickCount64();
 	if (fs::exists(folder / "pending.json", error)) {
 		const std::string body = ReadEnds(folder / "pending.json", kMaxPending, 0);
-		Send(folder, body, "report from an earlier start");
+		// A game folder that is not complete gives no report, also not a late one from an older version.
+		const Json kept = Json::parse(body, nullptr, false);
+		if (kept.is_object() && !Loader::MissingGameFilesInLog(kept.value("log", std::string {})).empty()) {
+			fs::remove(folder / "pending.json", error);
+		} else {
+			Send(folder, body, "report from an earlier start");
+		}
 	}
 
 	WaitForSingleObject(process, INFINITE);
@@ -875,8 +1002,20 @@ int Watch(HANDLE process, const Shared& shared) {
 	if (kind == Kind::None || shared.setup_problem.load(std::memory_order_acquire) != 0) {
 		return 0;
 	}
-	const std::string crash = CrashText(kind, exit_code, shared, build, (GetTickCount64() - started) / 1000);
-	std::string       log   = shared.log_file[0] != L'\0' ? ReadEnds(shared.log_file, kLogHead, kLogTail) : std::string();
+	const auto  seconds = (GetTickCount64() - started) / 1000;
+	std::string log     = shared.log_file[0] != L'\0' ? ReadEnds(shared.log_file, kLogHead, kLogTail) : std::string();
+	// The check before the start (CheckGameFiles) ends such a game with a message. This is for a game that ran without it.
+	if (const auto missing = Loader::MissingGameFilesInLog(log); !missing.empty()) {
+		WriteText(folder / "history.txt", UtcTime() + " no report, the game folder is not complete\n", true);
+		const std::string name(missing.front());
+		TellPlayer(L"The NHL 27 game folder is not complete",
+		           L"Missing: " + std::wstring(name.begin(), name.end()) +
+		               L". Copy the whole game folder again from your own dump, with all its folders.");
+		return 0;
+	}
+	const bool        seen  = shared.exception_ends_process.load() != 0 || shared.code == exit_code;
+	const std::string place = kind == Kind::Exception && !seen ? PlaceFromEvents(process, exit_code) : std::string();
+	const std::string crash = CrashText(kind, exit_code, shared, build, seconds, place);
 	const std::string system = SystemText(log);
 	if (shared.error_file[0] != L'\0' && std::wcscmp(shared.error_file, shared.log_file) != 0) {
 		if (const std::string errors = ReadEnds(shared.error_file, 0, kErrorTail); !errors.empty()) {
@@ -898,7 +1037,17 @@ int Watch(HANDLE process, const Shared& shared) {
 	const std::string body = report.dump(-1, ' ', false, Json::error_handler_t::replace);
 	WriteText(folder / "last_report.json", body);
 	if (const Sent sent = Send(folder, body, KindName(kind)); sent != Sent::Refused) {
-		TellPlayer(kind, sent);
+		const wchar_t* title = kind == Kind::Freeze ? L"NHL 27 stopped responding" : L"NHL 27 closed unexpectedly";
+		if (shared.broken_resource[0] != '\0') {
+			TellPlayer(title, L"The game read damaged data. If it happens again, copy the game folder again. If that does not "
+			                  L"help, test the PC's memory and update its BIOS, above all with a 13th or 14th gen Intel "
+			                  L"processor.");
+		} else if (sent == Sent::Yes) {
+			TellPlayer(title, L"A crash report was sent to the PuckPeak/CrossCrease team. You do not have to send a log.");
+		} else {
+			TellPlayer(title, L"A crash report will be sent to the PuckPeak/CrossCrease team the next time you start the "
+			                  L"game. You do not have to send a log.");
+		}
 	}
 	return 0;
 }

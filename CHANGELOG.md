@@ -12,6 +12,49 @@ Newest first. Download: [the release page](../../releases/latest).
   Dashes, quotes and other punctuation no longer clear the draft. The confirmation form
   shows a shorter preview when needed. Requires the matching CrossCrease server update.
 
+## v0.73.0
+
+With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.
+
+- 👥 **Friends panel (F3): a new version.** Invite friends to your World of CHEL party, look for a match, turn on
+  Do not disturb, and chat with players who are not your friends. Two buttons that could close the game are fixed.
+  By BustaCarl - CrossCrease.
+- 🏒 **World of CHEL: computer players no longer stand in a T-pose** in the line-up before a match. Windows and NHL 27
+  01.003.001 only. `KYTY_NHL_CHEL_INTRO_PATCH=0` turns it off. By BustaCarl - CrossCrease.
+- 💇 **Hair no longer breaks into blocks in close-ups,** for example in the Be a Pro draft interview. The limit of the hair
+  shader (`KYTY_HAIR_LOOP_LIMIT`) is now 8192, before 1024. Found and measured by Bobic1983. In the rare scene changes where the
+  game sends bad hair data, a frame can now take longer than in v0.72.1.
+- 💬 **Discord shows NHL 27** with its cover, a community badge and the time played (Windows, when Discord runs). It sends no
+  names, scores or file paths. Faceoff has a switch for it on the Play tab. By BustaCarl - CrossCrease.
+- 🎵 **Two new tools on the Mods tab, both by mayorgergich:** **Music Manager** (your own music in the menus, at whistles and for
+  goals) and **NHL 27 Manager** (Franchise, Be a Pro and rosters). One click gets them from their creator's own GitHub page. They
+  are new, and their creator could not test them on a real Windows PC. Puck Peak does not check them.
+- 🙋 **Joining the friends network is now on the Play tab:** one name gives you the online ID too. Playing offline needs no name,
+  as before. The Multiplayer tab shows your ID and lets you sign in on a second PC.
+- 🧩 **More than one `--game-patch` file at the same time,** for example online play and a music mod. Two files that change the same
+  bytes are refused, with both names. By mayorgergich.
+- 🐧 **Linux and macOS: online play from the start script** (`./play-nhl27.sh --online`, experimental). By mayorgergich. A full
+  online match between Linux and Windows is not tested yet.
+
+Crash fixes by BustaCarl - CrossCrease:
+
+- 📂 **No crash reports any more when the game's files are missing.** The check of v0.72.1 did not run when
+  `sce_sys/param.json` was missing too, as in most unfinished copies, and it took a folder with `layout.toc` only in
+  `Patch` for complete. Now both end with the message that names the missing files. A damaged `param.json` gets a clear
+  message too. And if a game still runs into missing main files, no report is sent: a Windows notification says what is
+  missing. 22 of the last 88 crash reports came from such folders.
+- 🔵 **Intel Arc cards: a crash at every full minute of play should be gone.** Every 60 seconds the emulator saves the
+  driver's shader cache, and Intel's driver crashed while it handed that over (nine reports from an A580 and a B580). On
+  Intel cards it is now saved only when you close the game. We could not test it on an Intel card.
+  `KYTY_PIPELINE_CACHE_SAVE=1` brings the old way back.
+- 🧩 **"unknown shader register" with register 0** no longer ends the game: that command lost its number, and it is left
+  out (one report, at a change of scene). A short picture error is possible there.
+- 🔎 **Crash reports say more.** Some crashes came without any place (`0xc0000409`, ten of the last 88 reports). The report
+  now takes it from the emulator or from the Windows event log.
+- 🧠 **A hint when the game reads damaged data.** The game checks its data while it loads and stops when it is broken. One PC
+  sent 24 such reports, with another broken file almost every time. The notification now says what to do: copy the game again, and if that
+  does not help, test the memory and update the BIOS, above all with a 13th or 14th gen Intel processor.
+
 ## v0.72.1
 
 All fixes in this version are from BustaCarl - CrossCrease.

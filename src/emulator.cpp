@@ -1,4 +1,5 @@
 #include "emulator.h"
+#include "libs/crosscreaseDiscord.h"
 
 #include "common/abi.h"
 #include "common/assert.h"
@@ -223,7 +224,8 @@ static void LoadGame(const std::filesystem::path& elf) {
 
 struct GameStart {
 	std::filesystem::path elf;
-	std::filesystem::path patch;
+	std::vector<std::filesystem::path> patches;
+	std::string           title_id;
 	bool                  load_here = false;
 };
 
@@ -232,9 +234,11 @@ struct GameStart {
 // "Not responding" by Windows, which then offers to close the program. The window's thread now handles its
 // messages from the start, and the title says what the start is doing.
 // KYTY_START_LOAD_THREAD=window: the load and the wait on the window's thread, as before.
-static void Execute(const std::filesystem::path& elf, const std::filesystem::path& game_patch) {
+static void Execute(const std::filesystem::path&              elf,
+                    const std::vector<std::filesystem::path>& game_patches,
+                    const std::string&                        title_id) {
 	const char* where = std::getenv("KYTY_START_LOAD_THREAD");
-	GameStart   start {elf, game_patch, where == nullptr || where[0] != 'w'};
+	GameStart   start {elf, game_patches, title_id, where == nullptr || where[0] != 'w'};
 	std::printf("NHL27STARTUP: the game loads on %s thread\n", start.load_here ? "its own" : "the window's");
 	std::fflush(stdout);
 	if (!start.load_here && !PrepareShadersOnly()) {
@@ -250,7 +254,8 @@ static void Execute(const std::filesystem::path& elf, const std::filesystem::pat
 			    LoadGame(start->elf);
 		    }
 		    auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
-		    rt->Execute(start->patch);
+		    auto discord = CrossCrease::StartDiscord(start->title_id);
+		    rt->Execute(start->patches);
 	    },
 	    &start);
 	Libs::Graphics::WindowRun();
@@ -267,7 +272,9 @@ static void Execute(const std::filesystem::path& elf, const std::filesystem::pat
 // It is no crash, so no crash report is sent. KYTY_GAME_FILE_CHECK=0 starts the game anyway.
 static void CheckGameFiles(const std::string& title_id) {
 	const char* setting = std::getenv("KYTY_GAME_FILE_CHECK");
-	if (title_id != "PPSA34063" || (setting != nullptr && setting[0] == '0')) {
+	// Without sce_sys/param.json there is no title ID. An unfinished copy often lacks that file too, and 13 reports of
+	// v0.72.1 came from such folders because the check did not run for them.
+	if ((title_id != "PPSA34063" && !title_id.empty()) || (setting != nullptr && setting[0] == '0')) {
 		return;
 	}
 	const auto missing = Loader::MissingGameFiles([](std::string_view path) {
@@ -278,6 +285,9 @@ static void CheckGameFiles(const std::string& title_id) {
 		return;
 	}
 	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing:\n";
+	if (title_id.empty()) {
+		text += "  sce_sys/param.json\n"; // alone it is no reason to stop
+	}
 	for (const auto path: missing) {
 		text += fmt::format("  {}\n", path);
 	}
@@ -345,7 +355,7 @@ void Run(const RunOptions& options) {
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	Libs::InitAll(rt->Symbols());
 
-	Execute(options.elf, options.game_patch);
+	Execute(options.elf, options.game_patches, title_id);
 }
 
 } // namespace Emulator

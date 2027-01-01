@@ -52,7 +52,7 @@ static void PrintUsage() {
 	::printf("kyty_emulator --game <dir|elf|zar> [options]\n\n");
 	::printf("Options:\n");
 	::printf("  --game <dir|elf|zar>                 Game directory, ELF, or ZArchive to load.\n");
-	::printf("  --game-patch <json>                  ETAHen cheat file.\n");
+	::printf("  --game-patch <json>                  ETAHen cheat file. Can be given more than once.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf("  --screen-width <num>                 Window width. Default: 1280.\n");
 	::printf("  --screen-height <num>                Window height. Default: 720.\n");
@@ -371,10 +371,6 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 			options.config.guest_arguments.assign(argv + i + 1, argv + argc);
 			break;
 		} else if (arg == "--game-patch") {
-			if (!options.game_patch.empty()) {
-				::printf("--game-patch can only be specified once\n");
-				return false;
-			}
 			value = Common::FixFilenameSlash(value);
 			const auto path = Common::PathFromUtf8(value);
 
@@ -382,7 +378,7 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				::printf("--game-patch must point to an existing file: %s\n", value.c_str());
 				return false;
 			}
-			options.game_patch = path;
+			options.game_patches.push_back(path);
 		} else if (arg == "--addcont-dir") {
 			if (!options.addcont_dir.empty()) {
 				::printf("--addcont-dir can only be specified once\n");

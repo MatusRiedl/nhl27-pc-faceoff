@@ -128,7 +128,7 @@ void RequireVulkanSuccess(vk::Result result, const char* operation) {
 	}
 }
 
-// KYTY_HAIR_LOOP_LIMIT=<passes> (default 1024, 0 = off): see hairLoopLimit.h.
+// KYTY_HAIR_LOOP_LIMIT=<passes> (default 8192, 0 = off): see hairLoopLimit.h.
 static std::vector<uint32_t> LimitHairLoop(std::span<const uint32_t> code) {
 	static const uint32_t old_limit = [] {
 		const char* value = std::getenv("KYTY_DBG_LOOP_CAP");
@@ -136,7 +136,7 @@ static std::vector<uint32_t> LimitHairLoop(std::span<const uint32_t> code) {
 	}();
 	static const uint32_t new_limit = [] {
 		const char* value = std::getenv("KYTY_HAIR_LOOP_LIMIT");
-		return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : 1024u;
+		return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 0)) : 8192u;
 	}();
 	auto patched = HairLoopLimit::Patch(code, old_limit, new_limit);
 	if (!patched.empty()) {

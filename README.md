@@ -51,7 +51,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 <td align="center"><b>Controls:</b> keyboard, mouse buttons and controller</td>
 </tr>
 <tr>
-<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1 and Savegame Editor by Bobic1983"></td>
+<td><img src="docs/shot_mods.png" alt="The Mods tab: Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, Music Manager and NHL 27 Manager by mayorgergich"></td>
 <td><img src="docs/shot_rink.png" alt="A sample live game on the moving rink, with the score and the stats"></td>
 </tr>
 <tr>
@@ -79,13 +79,13 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
 
 **Mods and online**
-- 🧩 **Mods tab:** Roster Editor by hilals, Live Editor by Friskky1 and Savegame Editor by Bobic1983. Faceoff gets them from their creators' own GitHub
+- 🧩 **Mods tab:** Roster Editor by hilals, Live Editor by Friskky1, Savegame Editor by Bobic1983, and Music Manager and NHL 27 Manager by mayorgergich. Faceoff gets them from their creators' own GitHub
   pages. Puck Peak does not check them.
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.72.1:** the game should no longer close by itself a few seconds after the start, a clear message when game files are
-> missing, and fewer crashes. New in v0.72: a **Prepare shaders** button that builds the shaders before your first game.
+> 🆕 **New in v0.73.0:** a new friends panel with World of CHEL invites, no more T-pose in the World of CHEL line-up, hair that
+> stays whole in close-ups, two new tools on the Mods tab, and fewer crashes.
 > All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
@@ -94,7 +94,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 |---|---|
 | **Game** | Your own dump of NHL 27: **PPSA34063**, tested with 01.003.001 |
 | **Windows** | 10 or 11, 64-bit, with the latest Microsoft Visual C++ Redistributable (x64) |
-| **Linux, macOS** | Experimental: a package with a start script, without the Faceoff app and online play |
+| **Linux, macOS** | Experimental: a package with a start script, without the Faceoff app. Online play from the script is a test |
 | **Processor** | With AVX2 (Intel Haswell, AMD Zen or newer). Without AVX2 the game does not start |
 | **RAM** | 32 GB recommended, 16 GB at least (tight: close other large apps) |
 | **Graphics card** | A current driver. About 8-9 GB of video memory at 1440p; with 8 GB or less, use 1080p |
@@ -185,6 +185,8 @@ Bobic1983 (Savegame Editor) and trigz514 (the settings of Simple ice). In v0.70.
 CebbyS (the menu jersey), wololo-wololo (crash reports) and ENT3R-CZ (the Depth Merge measurements).
 In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergich (Linux: DLSS, the memory checks and more).
 In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
+In v0.73.0: BustaCarl - CrossCrease (the friends panel, World of CHEL line-up, Discord and crash fixes), mayorgergich (several patch
+files, online play on Linux and macOS, Music Manager and NHL 27 Manager) and Bobic1983 (the hair fix).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
@@ -217,6 +219,14 @@ analysis; play testing is by hand. Each release's details are in [CHANGELOG.md](
 Faceoff is an unofficial fan project by [Puck Peak](https://www.puckpeak.com). It is not affiliated with, endorsed by or
 sponsored by Electronic Arts, EA SPORTS, Sony Interactive Entertainment, the NHL or the NHLPA. All trademarks belong to
 their owners. Faceoff is free and nothing is sold; donations are voluntary and unlock nothing.
+
+## NHL 27 in Discord
+
+On Windows, Discord shows NHL 27 with its cover, a community badge and the time played while the game runs. Discord must run and
+"Share your detected activities" must be on. No account name, opponent, score or file path is sent.
+
+To turn it off, use **Show NHL 27 in Discord** on the Play tab. Without Faceoff: set the environment variable
+`KYTY_NHL27_DISCORD` to `0`.
 
 ## License
 

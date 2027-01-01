@@ -404,6 +404,14 @@ void Start(uint64_t eboot_base) {
 	Panel::Host host;
 	host.game               = "nhl27";
 	host.modes              = {{"casual", "Casual"}, {"competitive", "Competitive"}};
+	// World of CHEL party: the server puts a friend who accepted into the inviter's hub when the
+	// friend opens World of CHEL, and from there into the same Drop-In room. No game call here.
+	host.team_invites       = {{"chel", "World of CHEL party",
+	                            "Open World of CHEL now (leave it first if you are in it). You join your friend's party.",
+	                            "Invite to", "Your friend joins your party as soon as they open World of CHEL.", true}};
+	host.hint               = "Invite friends to your party";
+	host.hint_status        = "chel";
+	host.hint_invite        = "chel";
 	host.post               = Post;
 	host.where              = Where;
 	host.into_online_versus = IntoOnlineVersus;

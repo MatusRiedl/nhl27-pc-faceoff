@@ -50965,6 +50965,16 @@ void CheckPm4ZeroedCommands(RenderContext &renderer) {
   commands.insert(commands.end(), 40, 0u);
   Require("Pm4ZeroedCommands", "zeros up to the end", run(commands) == 0x500010400ull,
           "zeros at the end stopped the command stream");
+  // A player's game ended at a register command whose register number was 0 (report 420).
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), {KYTY_PM4(3, Pm4::IT_SET_SH_REG, Pm4::R_ZERO), 0u, 0x05000304u});
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "a command without its register", run(commands) == 0x500020400ull,
+          "the packet after the damaged one was not used");
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), 40, 0u);
   const auto start = std::chrono::steady_clock::now();
   bool complete = true;
   for (int i = 0; i < 2000; i++) {

@@ -50,12 +50,14 @@ jobs:
           ctest --test-dir _Build/linux --output-on-failure \
             -R '^(page_manager|memory_tracker|virtual_memory_allocation|lru_cache|host_input|archive_file|resource_tracking)$'
           $(find _Build/linux -name linux_memory_access_tests -type f | head -1)
+      - name: Online start, without the game and the network
+        run: python3 tools/nhl27/online_test.py
       - name: Package
         run: |
           d=NHL27-Faceoff-Linux-experimental
           mkdir -p "$d"
           cmake --install _Build/linux --prefix "$PWD/$d"
-          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/online.py tools/nhl27/README-linux-macos.txt "$d/"
           cp -r LICENSE* "$d/"
           python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
           rm -f "$d/cfgGlobal.json"
@@ -113,7 +115,7 @@ jobs:
           d=NHL27-Faceoff-macOS-experimental
           mkdir -p "$d"
           cmake --install _Build/macos --prefix "$PWD/$d"
-          cp tools/nhl27/play-nhl27.sh tools/nhl27/README-linux-macos.txt "$d/"
+          cp tools/nhl27/play-nhl27.sh tools/nhl27/online.py tools/nhl27/README-linux-macos.txt "$d/"
           cp -r LICENSE* "$d/"
           python3 tools/nhl27/make_env.py tools/nhl27/cfgGlobal.json "$d/nhl27.env"
           rm -f "$d/cfgGlobal.json"
