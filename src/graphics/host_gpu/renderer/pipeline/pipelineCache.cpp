@@ -2941,9 +2941,9 @@ void PipelineCache::Save() {
 	if (m_driver_cache == nullptr) {
 		return;
 	}
-	WriteDriverCache();
 	// A compile worker may be creating a pipeline with it (KYTY_ASYNC_COMPUTE_PIPELINES).
 	const std::unique_lock guard(m_driver_cache_guard);
+	WriteDriverCache(true);
 	m_graphics.device.destroyPipelineCache(m_driver_cache, nullptr);
 	m_driver_cache = nullptr;
 }
@@ -2988,7 +2988,19 @@ void PipelineCache::CheckpointDriverCache() {
 	}
 }
 
-void PipelineCache::WriteDriverCache() {
+void PipelineCache::WriteDriverCache(bool at_end) {
+	// Intel's driver crashes inside vkGetPipelineCacheData while other threads create pipelines with the cache: nine
+	// reports from an Arc A580 and a B580 (320, 358, 407, 421, 422, 425, 426, 428, 430), all on the save thread and at a
+	// multiple of its 60 s. Intel cards save once, when the game closes. KYTY_PIPELINE_CACHE_SAVE=1: while it runs too.
+	static const bool end_only = [this] {
+		const char* setting = std::getenv("KYTY_PIPELINE_CACHE_SAVE");
+		return setting != nullptr && setting[0] != '\0'
+		           ? setting[0] == '0'
+		           : m_graphics.GetPhysicalDeviceProperties().vendorID == 0x8086u;
+	}();
+	if (end_only && !at_end) {
+		return;
+	}
 	// Pipeline creation may continue meanwhile: the driver synchronizes the cache object.
 	Common::LockGuard lock(m_write_mutex);
 	if (m_driver_cache == nullptr || !m_driver_cache_dirty) {
@@ -3383,6 +3395,7 @@ void PipelineCache::UsePrebuiltGraphics(Pipeline& pipeline, const GraphicsPipeli
 	}
 	m_prebuilt_rebuilt.fetch_add(1, std::memory_order_relaxed);
 	DestroyPipeline(pipeline);
+	const std::shared_lock guard(m_driver_cache_guard); // Save() may run on the window's thread
 	CreatePipelineInternal(m_graphics, pipeline, key.rendering, key.vertex_input, vertex_info, ps_input_info,
 	                       programs, key.static_params, m_driver_cache);
 	m_unsaved_pipelines.fetch_add(1, std::memory_order_relaxed);
@@ -4257,6 +4270,7 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 		Common::DebugCounters::ScopedTimer timer(Common::DebugCounters::Counter::PipelinesCreated,
 		                                         Common::DebugCounters::Counter::PipelineCreateNs,
 		                                         Common::DebugCounters::Peak::PipelineCreateNs);
+		const std::shared_lock guard(m_driver_cache_guard); // Save() may run on the window's thread
 		CreatePipelineInternal(m_graphics, *cached, rendering, key.vertex_input, vertex_info,
 		                       ps_input_info, programs, static_params, m_driver_cache);
 	}
@@ -4326,6 +4340,7 @@ PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
 		Common::DebugCounters::ScopedTimer timer(Common::DebugCounters::Counter::PipelinesCreated,
 		                                         Common::DebugCounters::Counter::PipelineCreateNs,
 		                                         Common::DebugCounters::Peak::PipelineCreateNs);
+		const std::shared_lock guard(m_driver_cache_guard); // Save() may run on the window's thread
 		CreatePipelineInternal(m_graphics, *cached, input_info, compute_program.module,
 		                       m_driver_cache);
 	}
@@ -4550,6 +4565,7 @@ PipelineCache::Pipeline* PipelineCache::AdoptAsyncGraphics(GraphicsPipelineKey& 
 	} else {
 		m_async_graphics_rebuilt++;
 		DestroyPipeline(*pipeline);
+		const std::shared_lock guard(m_driver_cache_guard); // Save() may run on the window's thread
 		CreatePipelineInternal(m_graphics, *pipeline, key.rendering, key.vertex_input, vertex_info, ps_input_info,
 		                       programs, key.static_params, m_driver_cache);
 		m_unsaved_pipelines.fetch_add(1, std::memory_order_relaxed);
