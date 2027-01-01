@@ -84,8 +84,8 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.73.0:** a new friends panel with World of CHEL invites, no more T-pose in the World of CHEL line-up, hair that
-> stays whole in close-ups, two new tools on the Mods tab, and fewer crashes.
+> 🆕 **New in v0.73.1:** right stats on the Franchise player card and in the goalie list, a new on-screen keyboard, longer roster
+> descriptions and times in the chats.
 > All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 💻 What you need
@@ -187,6 +187,7 @@ In v0.71: BustaCarl - CrossCrease (seven crash and freeze fixes) and mayorgergic
 In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
 In v0.73.0: BustaCarl - CrossCrease (the friends panel, World of CHEL line-up, Discord and crash fixes), mayorgergich (several patch
 files, online play on Linux and macOS, Music Manager and NHL 27 Manager) and Bobic1983 (the hair fix).
+In v0.73.1: BustaCarl - CrossCrease (the keyboard, roster descriptions, chat times) and Bobic1983 (the Franchise stats).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>

@@ -2,15 +2,21 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.73.1
 
-- **CrossCrease keyboard.** A larger scrolling text field, live character count, aligned
-  keys and Ctrl+V support throughout the game. Other fields keep their own limits.
-- **CrossCrease Roster Sharing.** Write up to 1,024 characters. Press F4 to read
-  longer descriptions or click Full description beside More Options. Use Left or Right
-  to switch between long descriptions on the current page.
-  Dashes, quotes and other punctuation no longer clear the draft. The confirmation form
-  shows a shorter preview when needed. Requires the matching CrossCrease server update.
+With work by BustaCarl - CrossCrease and Bobic1983.
+
+- 📊 **Franchise Mode: two wrong stats are right now.** The player card before a game counted preseason and playoffs too; it now
+  shows one part of the season, as in the menu. In the goalie list, a goalie who played for two teams in one season now has the right save percentage and
+  goals-against average. Both faults are in the game itself. Only the display changes, not your save. NHL 27 01.003.001 only,
+  and not in a start with online play. `KYTY_NHL_CARD_SEASON_STATS=0` and `KYTY_NHL_GOALIE_AVERAGES=0` turn them off. By Bobic1983.
+- ⌨️ **A new on-screen keyboard** everywhere in the game: a larger text field that scrolls, a character count and Ctrl+V to paste.
+  Other fields keep their own limits. By BustaCarl - CrossCrease.
+- 📝 **Roster Sharing (online): descriptions of up to 1,024 characters.** Dashes, quotes and other punctuation no longer clear the
+  text. **Full description** beside More Options, or F4, shows the whole text; Left and Right change the file. The game's own
+  confirmation screen shows a short preview. It needs the matching update of the CrossCrease server. By BustaCarl - CrossCrease.
+- 🕒 **Friends panel (F3): every chat message shows when it was sent,** in your time zone. In the match and party chat the time
+  shows after the next update of the CrossCrease server. By BustaCarl - CrossCrease.
 
 ## v0.73.0
 
