@@ -2594,7 +2594,7 @@ void RuntimeLinker::SaveProgram(Program* program, const std::filesystem::path& e
 	}
 }
 
-void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
+void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patches) {
 	KYTY_PROFILER_THREAD("Thread_Main");
 
 	Libs::LibKernel::PthreadInitSelfForMainThread();
@@ -2614,8 +2614,8 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	}
 	RelocateAll();
 
-	if (!game_patch.empty()) {
-		if (!GamePatch::Apply(game_patch, m_programs.empty() ? nullptr : m_programs.front(),
+	if (!game_patches.empty()) {
+		if (!GamePatch::Apply(game_patches, m_programs.empty() ? nullptr : m_programs.front(),
 		                      m_programs)) {
 			EXIT("Failed to apply game cheat\n");
 		}
