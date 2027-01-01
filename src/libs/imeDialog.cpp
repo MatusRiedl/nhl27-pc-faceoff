@@ -1,6 +1,7 @@
 #include "libs/imeDialog.h"
 
 #include "libs/errno.h"
+#include "libs/rosterDescription.h"
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +51,7 @@ struct State {
 	ExtendedParam              extended {};
 	bool                       input_changed  = false;
 	bool                       commit_pending = false;
+	bool                       roster_description = false;
 	std::u16string             original_text;
 	ImeCommon::TextEditEngine  editor;
 	std::u16string             title;
@@ -228,7 +230,7 @@ void ApplyFilterAndCommit() {
 		}
 		filter                = g_state.input_changed ? g_state.param.filter : nullptr;
 		source                = g_state.editor.GetText();
-		max_length            = g_state.param.max_text_length;
+		max_length            = g_state.editor.GetMaxLength();
 		generation            = g_state.generation;
 		revision              = g_state.revision;
 		g_state.input_changed = false;
@@ -260,7 +262,11 @@ void ApplyFilterAndCommit() {
 	    g_state.status == Status::Finished && g_state.end_status != EndStatus::Ok
 	        ? g_state.original_text
 	        : g_state.editor.GetText();
-	WriteGuestText(g_state, committed);
+	if (g_state.roster_description && g_state.status == Status::Finished && g_state.end_status == EndStatus::Ok) {
+		WriteGuestText(g_state, RosterDescription::draft.Accept(committed));
+	} else {
+		WriteGuestText(g_state, committed);
+	}
 	g_state.commit_pending = false;
 }
 
@@ -396,7 +402,14 @@ int KYTY_SYSV_ABI ImeDialogInit(const Param* param, const ExtendedParam* extende
 			g_state.extended = *extended;
 		}
 		g_state.original_text = initial;
-		g_state.editor.Reset(param->type, param->option, param->max_text_length,
+		g_state.roster_description = RosterDescription::draft.Editing() && param->max_text_length == 511 &&
+		                             param->type == Type::Default && param->option == 0 && placeholder.empty();
+		if (g_state.roster_description) {
+			initial = RosterDescription::draft.Open(initial);
+			title = u"Roster description";
+		}
+		g_state.editor.Reset(param->type, param->option,
+		                     g_state.roster_description ? RosterDescription::MaxLength : param->max_text_length,
 		                     std::move(initial));
 		g_state.title          = std::move(title);
 		g_state.placeholder    = std::move(placeholder);
@@ -530,7 +543,7 @@ bool GetHostSnapshot(HostSnapshot* snapshot) {
 	snapshot->type                 = g_state.param.type;
 	snapshot->enter_label          = g_state.param.enter_label;
 	snapshot->option               = g_state.param.option;
-	snapshot->max_text_length      = g_state.param.max_text_length;
+	snapshot->max_text_length      = g_state.editor.GetMaxLength();
 	snapshot->cursor               = g_state.editor.GetCursor();
 	snapshot->disable_device       = g_state.extended.disable_device;
 	snapshot->key_panel_visible    = (g_state.param.option & OPTION_EXT_KEYBOARD) == 0 ||

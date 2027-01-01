@@ -20,6 +20,7 @@
 #include "libs/dialog.h"
 #include "libs/ime.h"
 #include "libs/imeDialog.h"
+#include "libs/rosterDescription.h"
 #include "loader/systemContent.h"
 #include "stb_image.h"
 
@@ -285,16 +286,17 @@ std::vector<std::string_view> WrapTrophyTitle(std::string_view text, float font_
 }
 
 // ImGui's built-in font covers Latin only. Merge installed fonts for the selected console language.
-void AddSystemFontFallbacks(ImGuiIO& io) {
-	io.Fonts->AddFontDefault();
+ImFont* AddSystemFontFallbacks(ImGuiIO& io, bool keyboard = false) {
+	ImFont* base = keyboard ? nullptr : io.Fonts->AddFontDefault();
 	const auto add = [&](std::initializer_list<const char*> paths) {
 		for (const char* path: paths) {
 			std::error_code error;
 			if (std::filesystem::is_regular_file(path, error)) {
 				ImFontConfig config;
-				config.MergeMode = true;
+				config.MergeMode = base != nullptr;
 				config.Flags = ImFontFlags_NoLoadError;
-				if (io.Fonts->AddFontFromFileTTF(path, 0.0f, &config) != nullptr) {
+				if (auto* loaded = io.Fonts->AddFontFromFileTTF(path, 0.0f, &config)) {
+					if (!base) base = loaded;
 					return true;
 				}
 			}
@@ -337,6 +339,7 @@ void AddSystemFontFallbacks(ImGuiIO& io) {
 		LOGF("[Trophy] no installed fallback font for %.*s\n", static_cast<int>(locale.size()),
 		     locale.data());
 	}
+	return base;
 }
 
 void ClearInputEvents() {
@@ -712,10 +715,36 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	const bool splash        = g_splash_active.load(std::memory_order_acquire);
 	const auto cursor        = GetHostInputTouchPadVisualState();
 	return {core.active || dialog.active || system.active || trophy_active || splash ||
-	            (cursor.enabled && cursor.cursor_visible) || CrossCreaseSocial::Visible(),
+	            (cursor.enabled && cursor.cursor_visible) || CrossCreaseSocial::Visible() || RosterDescription::draft.HasPage(),
 	        core.revision + dialog.revision + system.revision + (trophy_active ? 1u : 0u) +
 	            (splash ? 2u : 0u) + static_cast<decltype(core.revision)>(cursor.revision) +
 	            PerformanceOverlayRevision() + CrossCreaseSocial::Revision()};
+}
+
+// Download Community Files ends More Options at x=537 with its icon centred at y=689 at 1280x720.
+// Use the same coordinates for drawing and hit testing, including high DPI.
+struct RosterButton {
+	float scale, x, y;
+	RosterButton(float w, float h): scale(std::min(w / 1280.f, h / 720.f)),
+	    x(std::round(w * (557.f / 1280))), y(std::round(h * (689.f / 720))) {}
+	bool Contains(float mx, float my) const {
+		return mx >= x - 5 * scale && mx <= x + 158 * scale && std::abs(my - y) <= 16 * scale;
+	}
+};
+
+std::atomic<bool> g_roster_hover {false};
+
+bool RosterMouse(const SDL_Event& event) {
+	const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+	if (!motion && event.type != SDL_EVENT_MOUSE_BUTTON_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_UP) return false;
+	int w = 0, h = 0;
+	if (!g_input_window || !SDL_GetWindowSize(g_input_window, &w, &h) || !w || !h) return false;
+	const bool hit = RosterButton(float(w), float(h)).Contains(motion ? event.motion.x : event.button.x,
+	                                                        motion ? event.motion.y : event.button.y);
+	g_roster_hover = hit;
+	if (motion || !hit || event.button.button != SDL_BUTTON_LEFT) return false;
+	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) RosterDescription::draft.Navigate(0, true);
+	return true;
 }
 
 bool ProcessSystemOverlayInput(const SDL_Event& event) {
@@ -752,6 +781,15 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 		return false;
 	}
 	if (!g_input_active) {
+		auto& page = RosterDescription::draft;
+		if (page.HasPage() && !CrossCreaseSocial::Capturing() && RosterMouse(event)) return true;
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !(event.key.mod & SDL_KMOD_ALT)) {
+			if (event.key.key == SDLK_F4) return page.Navigate(0, true);
+			if (page.Visible() && (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT))
+				return page.Navigate(event.key.key == SDLK_LEFT ? -1 : 1, false);
+		}
+		if (page.Visible() && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+		    (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT)) return true;
 		return false;
 	}
 
@@ -792,6 +830,22 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 		case SDL_EVENT_KEY_DOWN: {
 			g_last_external_keycode = static_cast<uint16_t>(event.key.scancode);
 			g_last_external_status  = ExternalKeyStatus(event.key.mod, false);
+			if (event.key.key == SDLK_V && (event.key.mod & SDL_KMOD_CTRL) && !event.key.repeat) {
+				if (char* pasted = SDL_GetClipboardText()) {
+					auto input = MakeExternalInput(Ime::ExternalAction::Text, g_last_external_keycode,
+					                               g_last_external_status | 0x00000002);
+					input.text = Utf8ToUtf16(std::string_view(pasted).substr(0, 8192));
+					SDL_free(pasted);
+					for (auto& c: input.text) {
+						if (c == u'\t' || c == u'\r' || (!g_input_multiline && c == u'\n')) c = u' ';
+					}
+					if (!input.text.empty()) {
+						input.key.character = input.text.front();
+						Ime::HostQueueExternalInput(generation, std::move(input));
+					}
+				}
+				return true;
+			}
 			auto action = Ime::ExternalAction::Text;
 			bool queue  = true;
 			if (event.key.key == SDLK_BACKSPACE) {
@@ -915,6 +969,7 @@ struct SystemOverlay::Impl {
 		io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
 		io.Fonts->FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
 		AddSystemFontFallbacks(io);
+		keyboard_font = AddSystemFontFallbacks(io, true);
 		Libs::CrossCreaseSocial::AddFonts(io);
 		ImGui::StyleColorsDark();
 		auto& style          = ImGui::GetStyle();
@@ -1227,8 +1282,8 @@ struct SystemOverlay::Impl {
 		                                                            "asdfghjkl", "zxcvbnm"};
 		static constexpr std::array<std::string_view, 4> upper   = {"1234567890", "QWERTYUIOP",
 		                                                            "ASDFGHJKL", "ZXCVBNM"};
-		static constexpr std::array<std::string_view, 3> symbols = {"1234567890", "!@#$%^&*()",
-		                                                            "-_=+/:?."};
+		static constexpr std::array<std::string_view, 4> symbols = {"1234567890", "!@#$%^&*()",
+		                                                            "-_=+/:?.", ",;'\"[]<>~"};
 		static constexpr std::array<std::string_view, 4> number  = {"123", "456", "789", "-0."};
 
 		std::span<const std::string_view> rows;
@@ -1243,10 +1298,11 @@ struct SystemOverlay::Impl {
 		bool   first     = focus_pending;
 		size_t row_index = 0;
 		for (const auto row: rows) {
-			const float key_width =
-			    std::min(56.0f * ui_scale, (width - 8.0f * (row.size() - 1)) / row.size());
-			const float row_width = key_width * row.size() + 8.0f * (row.size() - 1);
-			ImGui::SetCursorPosX((width - row_width) * 0.5f);
+			const float gap = ImGui::GetStyle().ItemSpacing.x;
+			const float cols = snapshot.type == Ime::Type::Number ? 3 : 10;
+			const float key_width = std::floor((width + gap) / cols) - gap;
+			const float row_width = (key_width + gap) * row.size() - gap;
+			ImGui::SetCursorPosX(std::round((ImGui::GetWindowWidth() - row_width) * 0.5f));
 			ImGui::PushID(static_cast<int>(row_index++));
 			for (size_t i = 0; i < row.size(); i++) {
 				ImGui::PushID(static_cast<int>(i));
@@ -1269,11 +1325,18 @@ struct SystemOverlay::Impl {
 		const float  reference_height = over_2k ? 2160.0f : 1080.0f;
 		const float  scale_x          = display.x / reference_width;
 		const float  scale_y          = display.y / reference_height;
-		const float  width            = static_cast<float>(snapshot.panel_width) * scale_x;
-		const float  height           = static_cast<float>(snapshot.panel_height) * scale_y;
-		ui_scale                      = std::min(scale_x, scale_y) * (over_2k ? 2.0f : 1.0f);
-		button_height                 = std::max(28.0f, 42.0f * ui_scale);
-
+		const bool compact = !snapshot.key_panel_visible;
+		const bool number = snapshot.type == Ime::Type::Number;
+		const bool multiline = (snapshot.option & Ime::OPTION_MULTILINE) != 0;
+		const bool roster = snapshot.title == u"Roster description";
+		const bool tall = multiline || roster || snapshot.max_text_length > 100;
+		ui_scale = std::min(display.x / 900.f, display.y / 720.f);
+		const auto px = [&](float n) { return std::round(n * ui_scale); };
+		const float gap = px(6), pad = px(20);
+		button_height = px(40);
+		const float width = px(number ? 430 : 696);
+		const float field = px(tall ? 104 : 50);
+		const float height = pad * 2 + px(30) + field + (compact ? 1 : 6) * (button_height + gap) + px(20);
 		const ImVec2 pivot {AlignmentPivot(snapshot.horizontal_alignment),
 		                    AlignmentPivot(snapshot.vertical_alignment)};
 		if ((snapshot.option & Ime::OPTION_FIXED_POSITION) == 0) {
@@ -1289,96 +1352,169 @@ struct SystemOverlay::Impl {
 			position.y   = std::clamp(position.y, 0.0f, std::max(display.y - height, 0.0f));
 			panel_offset = {position.x - base_position.x, position.y - base_position.y};
 		}
-		ImGui::SetNextWindowPos(position, ImGuiCond_Always);
-		ImGui::SetNextWindowSize({width, height}, ImGuiCond_Always);
-		constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-		                                   ImGuiWindowFlags_NoSavedSettings;
-		ImGui::Begin("##Ime", nullptr, flags);
+		ImGui::GetBackgroundDrawList()->AddRectFilled({}, display, IM_COL32(0, 0, 0, 125));
+		ImGui::SetNextWindowPos({std::round(position.x), std::round(position.y)});
+		ImGui::SetNextWindowSize({width, height});
+		constexpr auto ice = IM_COL32(140, 192, 242, 255);
+		constexpr auto ink = IM_COL32(10, 12, 14, 255);
+		constexpr auto line = IM_COL32(47, 53, 59, 255);
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(14, 16, 18, 255));
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, ink);
+		ImGui::PushStyleColor(ImGuiCol_Border, line);
+		ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(233, 236, 239, 255));
+		ImGui::PushStyleColor(ImGuiCol_TextDisabled, IM_COL32(158, 168, 178, 255));
+		ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(32, 37, 42, 255));
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(52, 69, 84, 255));
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(60, 98, 134, 255));
+		ImGui::PushStyleColor(ImGuiCol_NavCursor, ice);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, gap});
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, px(16));
+		ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(8));
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(7));
+		ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(9));
+		ImGui::PushFont(keyboard_font, px(16));
+		ImGui::Begin("##Ime", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+		                               ImGuiWindowFlags_NoSavedSettings);
+		const float content = ImGui::GetContentRegionAvail().x;
+		const auto title = snapshot.title.empty() ? (number ? "Enter number" : "Enter text")
+		                                          : Common::Utf16ToUtf8(snapshot.title);
+		const auto count = std::to_string(snapshot.text.size()) + " / " + std::to_string(snapshot.max_text_length);
+		const float right = width - pad - ImGui::CalcTextSize(count.c_str()).x;
+		const auto origin = ImGui::GetWindowPos();
+		ImGui::SetCursorPos({right, pad + px(4)});
+		ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(snapshot.text.size() >= snapshot.max_text_length ?
+		                   IM_COL32(232, 176, 74, 255) : ice), "%s", count.c_str());
+		ImGui::SetCursorPos({pad, pad});
+		ImGui::PushClipRect(origin, {origin.x + right - gap, origin.y + height}, true);
+		ImGui::PushFont(keyboard_font, px(21));
+		ImGui::TextUnformatted(title.c_str());
+		ImGui::PopFont();
+		ImGui::PopClipRect();
 
-		const std::u16string title = snapshot.title.empty() ? u"Enter text" : snapshot.title;
-		if (!snapshot.key_panel_visible) {
-			std::string compact     = Common::Utf16ToUtf8(title.c_str()) + ": ";
-			const float glyph_width = std::max(ImGui::CalcTextSize("M").x, 1.0f);
-			const float text_width =
-			    std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(compact.c_str()).x,
-			             glyph_width);
-			const size_t visible_units =
-			    std::max<size_t>(6, static_cast<size_t>(text_width / glyph_width));
-			compact += snapshot.text.empty() && !snapshot.placeholder.empty()
-			               ? Common::Utf16ToUtf8(snapshot.placeholder.c_str())
-			               : VisibleText(snapshot, visible_units);
-			ImGui::TextUnformatted(compact.c_str());
-			const float compact_height = std::min(button_height, 28.0f * ui_scale);
-			if (ImGui::Button("Cancel", {90.0f * ui_scale, compact_height})) {
-				Ime::HostCancel(snapshot.generation);
-			}
-			ImGui::SameLine();
-			if (ImGui::Button(EnterLabel(snapshot.enter_label),
-			                  {90.0f * ui_scale, compact_height})) {
-				Ime::HostAccept(snapshot.generation);
-			}
-			ImGui::End();
-			return;
-		}
-
-		ImGui::TextUnformatted(Common::Utf16ToUtf8(title.c_str()).c_str());
-		ImGui::Separator();
-		const float text_height = std::max(
-		    32.0f, ((snapshot.option & Ime::OPTION_MULTILINE) != 0 ? 80.0f : 48.0f) * ui_scale);
-		ImGui::BeginChild("##ImeText", {0.0f, text_height}, true);
+		ImGui::SetCursorPos({pad, pad + px(36)});
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {px(12), px(12)});
+		ImGui::BeginChild("##ImeText", {content, field}, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav);
+		ImGui::PushFont(keyboard_font, px(18));
 		if (snapshot.text.empty() && !snapshot.placeholder.empty()) {
-			ImGui::TextDisabled("%s", Common::Utf16ToUtf8(snapshot.placeholder.c_str()).c_str());
+			ImGui::TextDisabled("%s", Common::Utf16ToUtf8(snapshot.placeholder).c_str());
 		} else {
-			const float  glyph_width = std::max(ImGui::CalcTextSize("M").x, 1.0f);
-			const size_t columns     = std::max<size_t>(
-			    8, static_cast<size_t>(ImGui::GetContentRegionAvail().x / glyph_width));
-			const size_t lines =
-			    std::max<size_t>(1, static_cast<size_t>(ImGui::GetContentRegionAvail().y /
-			                                            ImGui::GetTextLineHeightWithSpacing()));
-			const auto text = VisibleText(snapshot, columns * lines);
-			ImGui::TextWrapped("%s", text.c_str());
+			const auto text = VisibleText(snapshot, snapshot.text.size() + 4);
+			const float wrap = ImGui::GetContentRegionAvail().x;
+			ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+			ImGui::TextUnformatted(text.c_str());
+			ImGui::PopTextWrapPos();
+			if (last_length != snapshot.text.size() || last_cursor != snapshot.cursor || last_generation != snapshot.generation || focus_pending) {
+				const auto prefix = (snapshot.option & Ime::OPTION_PASSWORD) ?
+				    std::string(snapshot.cursor, '*') : Common::Utf16ToUtf8(snapshot.text.substr(0, snapshot.cursor));
+				const float y = ImGui::CalcTextSize((prefix + "|").c_str(), nullptr, false, wrap).y;
+				ImGui::SetScrollFromPosY(y + px(12), 0.65f);
+				last_length = snapshot.text.size();
+				last_cursor = snapshot.cursor;
+				last_generation = snapshot.generation;
+			}
 		}
+		ImGui::PopFont();
 		ImGui::EndChild();
-		ImGui::TextDisabled("%zu / %u", snapshot.text.size(), snapshot.max_text_length);
-		ImGui::Separator();
-
-		const float content_width = ImGui::GetContentRegionAvail().x;
-		DrawKeyRows(snapshot, content_width);
-		if (snapshot.type != Ime::Type::Number) {
-			if (ImGui::Button(shift ? "Lower" : "Shift", {84.0f * ui_scale, button_height})) {
-				shift = !shift;
+		ImGui::PopStyleVar();
+		ImGui::SetCursorPosY(pad + px(50) + field);
+		if (!compact) {
+			ImGui::PushFont(keyboard_font, px(19));
+			DrawKeyRows(snapshot, content);
+			ImGui::PopFont();
+			const float side = px(106);
+			if (!number) {
+				if (ImGui::Button(shift ? "abc" : "ABC", {side, button_height})) {
+					shift = !shift;
+					symbol_mode = false;
+				}
+				ImGui::SameLine();
+				if (ImGui::Button(symbol_mode ? "Letters" : "Symbols", {side, button_height})) symbol_mode = !symbol_mode;
+				ImGui::SameLine();
+				const float space = content - (multiline ? 4 : 3) * (side + gap);
+				if (ImGui::Button("Space", {space, button_height})) Ime::HostInsertText(snapshot.generation, u" ");
+				ImGui::SameLine();
 			}
-			ImGui::SameLine();
-			if (ImGui::Button(symbol_mode ? "ABC" : "Symbols", {84.0f * ui_scale, button_height})) {
-				symbol_mode = !symbol_mode;
+			if (multiline) {
+				if (ImGui::Button("New line", {side, button_height})) Ime::HostInsertText(snapshot.generation, u"\n");
+				ImGui::SameLine();
 			}
-			ImGui::SameLine();
-			if (ImGui::Button("Space", {120.0f * ui_scale, button_height})) {
-				Ime::HostInsertText(snapshot.generation, u" ");
-			}
-			ImGui::SameLine();
+			if (ImGui::Button("Backspace", {-1, button_height})) Ime::HostBackspace(snapshot.generation);
 		}
-		const float action_width = snapshot.type == Ime::Type::Number
-		                               ? std::max((content_width - 16.0f) / 3.0f, 48.0f)
-		                               : 100.0f * ui_scale;
-		if (ImGui::Button("Backspace", {action_width, button_height})) {
-			Ime::HostBackspace(snapshot.generation);
+		ImGui::SetCursorPos({pad, height - pad - button_height});
+		const float action = px(112);
+		if (!number) {
+			ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(8));
+			ImGui::TextDisabled("%s", roster ? "Ctrl+V to paste    /    Next screen shows a preview" : "Ctrl+V to paste");
 		}
+		ImGui::SetCursorPos({width - pad - 2 * action - gap, height - pad - button_height});
+		if (ImGui::Button("Cancel", {action, button_height})) Ime::HostCancel(snapshot.generation);
 		ImGui::SameLine();
-		if ((snapshot.option & Ime::OPTION_MULTILINE) != 0) {
-			if (ImGui::Button("Newline", {action_width, button_height})) {
-				Ime::HostInsertText(snapshot.generation, u"\n");
-			}
-			ImGui::SameLine();
-		}
-		if (ImGui::Button("Cancel", {action_width, button_height})) {
-			Ime::HostCancel(snapshot.generation);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button(EnterLabel(snapshot.enter_label), {action_width, button_height})) {
-			Ime::HostAccept(snapshot.generation);
-		}
+		ImGui::PushStyleColor(ImGuiCol_Button, ice);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(170, 210, 248, 255));
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(120, 175, 230, 255));
+		ImGui::PushStyleColor(ImGuiCol_Text, ink);
+		if (ImGui::Button(EnterLabel(snapshot.enter_label), {action, button_height})) Ime::HostAccept(snapshot.generation);
+		ImGui::PopStyleColor(4);
 		ImGui::End();
+		ImGui::PopFont();
+		ImGui::PopStyleVar(6);
+		ImGui::PopStyleColor(9);
+	}
+
+	void DrawRosterButton(vk::Extent2D extent) {
+		const RosterButton button(float(extent.width), float(extent.height));
+		const auto px = [&](float n) { return std::round(n * button.scale); };
+		const auto x = button.x, y = button.y;
+		auto* draw = ImGui::GetForegroundDrawList();
+		const auto color = g_roster_hover ? IM_COL32(140, 205, 255, 255) : IM_COL32(216, 220, 223, 255);
+		draw->AddRectFilled({x, y - px(10)}, {x + px(29), y + px(10)}, color, px(4));
+		ImGui::PushFont(keyboard_font, px(17));
+		const float key = ImGui::CalcTextSize("F4").x;
+		draw->AddText({x + std::round((px(29) - key) / 2), y - std::round(ImGui::GetFontSize() / 2)},
+		              IM_COL32(12, 46, 64, 255), "F4");
+		ImGui::PopFont();
+		ImGui::PushFont(keyboard_font, px(20));
+		draw->AddText({x + px(36), y - std::round(ImGui::GetFontSize() / 2)}, color,
+		              RosterDescription::draft.Visible() ? "Close" : "Full description");
+		ImGui::PopFont();
+	}
+
+	void DrawRosterPage(vk::Extent2D extent) {
+		RosterDescription::Draft::Entry entry;
+		size_t index, count;
+		if (!RosterDescription::draft.Current(entry, index, count)) return;
+		const ImVec2 display(float(extent.width), float(extent.height));
+		const float scale = std::min(display.x / 900.f, display.y / 720.f);
+		const auto px = [&](float n) { return std::round(n * scale); };
+		ImGui::GetBackgroundDrawList()->AddRectFilled({}, display, IM_COL32(0, 0, 0, 160));
+		ImGui::SetNextWindowPos({std::round(display.x / 2), std::round(display.y / 2)}, ImGuiCond_Always, {.5f, .5f});
+		ImGui::SetNextWindowSize({px(820), px(630)});
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(14, 16, 18, 255));
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {px(28), px(28)});
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {px(12), px(16)});
+		ImGui::PushFont(keyboard_font, px(18));
+		ImGui::Begin("##RosterPage", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+		ImGui::TextColored({.55f, .75f, .95f, 1}, "Roster descriptions     %zu / %zu", index + 1, count);
+		ImGui::TextWrapped("%s", entry.name.c_str());
+		ImGui::Separator();
+		const auto text = Common::Utf16ToUtf8(entry.text);
+		const float available = px(560) - ImGui::GetCursorPosY();
+		for (float size = px(19); ; size -= 1) {
+			ImGui::PushFont(keyboard_font, size);
+			if (size <= px(12) || ImGui::CalcTextSize(text.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y <= available) {
+				ImGui::TextWrapped("%s", text.c_str());
+				ImGui::PopFont();
+				break;
+			}
+			ImGui::PopFont();
+		}
+		ImGui::SetCursorPosY(px(576));
+		ImGui::TextDisabled("Left / Right   Change file          F4   Close");
+		ImGui::End();
+		ImGui::PopFont();
+		ImGui::PopStyleVar(2);
+		ImGui::PopStyleColor();
 	}
 
 	void DrawDialog(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
@@ -1806,7 +1942,7 @@ struct SystemOverlay::Impl {
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
 		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled() &&
-		    !CrossCreaseSocial::Visible()) {
+		    !CrossCreaseSocial::Visible() && !RosterDescription::draft.HasPage()) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1842,6 +1978,10 @@ struct SystemOverlay::Impl {
 		DrawSplash(frame_extent);
 		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
 		if (!has_overlay) {
+			if (RosterDescription::draft.HasPage() && !CrossCreaseSocial::Capturing()) {
+				if (RosterDescription::draft.Visible()) DrawRosterPage(frame_extent);
+				DrawRosterButton(frame_extent);
+			}
 			CrossCreaseSocial::Draw(static_cast<float>(frame_extent.width),
 			                        static_cast<float>(frame_extent.height), 0.0f);
 		}
@@ -1903,6 +2043,9 @@ struct SystemOverlay::Impl {
 	bool                                  shift              = false;
 	bool                                  symbol_mode        = false;
 	bool                                  focus_pending      = true;
+	ImFont* keyboard_font = nullptr;
+	size_t last_length = 0, last_cursor = 0;
+	uint64_t last_generation = 0;
 	float                                 ui_scale           = 1.0f;
 	float                                 button_height      = 42.0f;
 	ImVec2                                panel_offset {};
