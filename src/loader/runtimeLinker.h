@@ -159,7 +159,7 @@ public:
 	void RelocateAll();
 	void RelocateProgram(Program* program);
 
-	void  Execute(const std::filesystem::path& game_patch = {});
+	void  Execute(const std::vector<std::filesystem::path>& game_patches = {});
 	int   StartModule(Program* program, size_t args, const void* argp, module_func_t func);
 	int   StopModule(Program* program, size_t args, const void* argp, module_func_t func);
 	void  StopAllModules();

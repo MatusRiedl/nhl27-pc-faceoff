@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
@@ -32,6 +31,7 @@ struct Write {
 };
 
 struct Plan {
+	std::string              file_name;
 	std::string              title_id;
 	std::string              version;
 	std::string              process;
@@ -42,7 +42,7 @@ struct Plan {
 
 using Json = nlohmann::json;
 
-std::unique_ptr<Plan> g_pending_plan;
+std::vector<Plan>     g_pending_plans;
 std::vector<uint64_t> g_applied_cave_pages;
 
 bool Fail(std::string* error, std::string message) {
@@ -243,64 +243,102 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 	return true;
 }
 
-} // namespace
-
-bool Apply(const std::filesystem::path& plan_path, Program* main_program,
-           const std::vector<Program*>& programs) {
-	Plan        plan;
-	std::string error;
-	if (!LoadPlan(plan_path, &plan, &error) || !ValidateGame(plan, main_program, &error)) {
-		::printf("Game cheat error: %s\n", error.c_str());
+// Two files made for the same process, written with the same base: the addresses can be compared as they are.
+bool Overlap(const Plan& a, const Plan& b) {
+	if (a.process != b.process) {
 		return false;
 	}
-	if (plan.writes.empty()) {
-		return true;
+	std::vector<std::pair<uint64_t, uint64_t>> spans;
+	spans.reserve(b.writes.size());
+	for (const auto& write: b.writes) {
+		spans.emplace_back(write.source_address, write.source_address + write.on.size());
+	}
+	return std::any_of(a.writes.begin(), a.writes.end(), [&spans](const Write& write) {
+		return std::any_of(spans.begin(), spans.end(), [&write](const auto& span) {
+			return write.source_address < span.second &&
+			       span.first < write.source_address + write.on.size();
+		});
+	});
+}
+
+} // namespace
+
+bool Apply(const std::vector<std::filesystem::path>& plan_paths, Program* main_program,
+           const std::vector<Program*>& programs) {
+	std::vector<Plan> plans;
+	std::string       error;
+	for (const auto& path: plan_paths) {
+		Plan plan;
+		plan.file_name = path.filename().string();
+		if (!LoadPlan(path, &plan, &error) || !ValidateGame(plan, main_program, &error)) {
+			::printf("Game cheat error: %s: %s\n", plan.file_name.c_str(), error.c_str());
+			return false;
+		}
+		if (plan.writes.empty()) {
+			continue;
+		}
+		for (const auto& other: plans) {
+			if (Overlap(plan, other)) {
+				::printf("Game cheat error: %s and %s change the same bytes\n",
+				         other.file_name.c_str(), plan.file_name.c_str());
+				return false;
+			}
+		}
+		plans.push_back(std::move(plan));
 	}
 
-	g_pending_plan = std::make_unique<Plan>(std::move(plan));
+	g_pending_plans = std::move(plans);
 	for (auto* program: programs) {
+		if (g_pending_plans.empty()) {
+			break;
+		}
 		if (!ApplyPending(program)) {
 			return false;
 		}
-		if (g_pending_plan == nullptr) {
-			return true;
-		}
 	}
-	::printf("Game cheat: waiting for the matching module\n");
+	for (const auto& plan: g_pending_plans) {
+		::printf("Game cheat: %s: waiting for the matching module\n", plan.file_name.c_str());
+	}
 	return true;
 }
 
 bool ApplyPending(Program* program) {
-	uint64_t source_base = 0;
-	if (g_pending_plan == nullptr || program == nullptr || program->elf == nullptr ||
-	    !Matches(g_pending_plan.get(), *program, &source_base)) {
+	if (program == nullptr || program->elf == nullptr) {
 		return true;
 	}
-	::printf("Game cheat: matched %s with source base 0x%llx\n",
-	         program->file_name.filename().string().c_str(),
-	         static_cast<unsigned long long>(source_base));
+	for (auto plan = g_pending_plans.begin(); plan != g_pending_plans.end();) {
+		uint64_t source_base = 0;
+		if (!Matches(&*plan, *program, &source_base)) {
+			++plan;
+			continue;
+		}
+		::printf("Game cheat: matched %s with source base 0x%llx\n",
+		         program->file_name.filename().string().c_str(),
+		         static_cast<unsigned long long>(source_base));
 
-	std::string error;
-	if (!ApplyWrites(g_pending_plan.get(), *program, &error)) {
-		ReleaseCaves(&g_pending_plan->cave_pages);
-		g_pending_plan.reset();
-		::printf("Game cheat error: %s\n", error.c_str());
-		return false;
-	}
+		std::string error;
+		if (!ApplyWrites(&*plan, *program, &error)) {
+			::printf("Game cheat error: %s: %s\n", plan->file_name.c_str(), error.c_str());
+			ReleaseCaves(&plan->cave_pages);
+			g_pending_plans.clear();
+			return false;
+		}
 
-	for (const auto& name: g_pending_plan->mod_names) {
-		::printf("Successfully applied cheat: %s\n", name.c_str());
+		for (const auto& name: plan->mod_names) {
+			::printf("Successfully applied cheat: %s\n", name.c_str());
+		}
+		g_applied_cave_pages.insert(g_applied_cave_pages.end(), plan->cave_pages.begin(),
+		                            plan->cave_pages.end());
+		plan = g_pending_plans.erase(plan);
 	}
-	g_applied_cave_pages = std::move(g_pending_plan->cave_pages);
-	g_pending_plan.reset();
 	return true;
 }
 
 void Clear() {
-	if (g_pending_plan != nullptr) {
-		ReleaseCaves(&g_pending_plan->cave_pages);
+	for (auto& plan: g_pending_plans) {
+		ReleaseCaves(&plan.cave_pages);
 	}
-	g_pending_plan.reset();
+	g_pending_plans.clear();
 	ReleaseCaves(&g_applied_cave_pages);
 }
 

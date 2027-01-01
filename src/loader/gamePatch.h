@@ -12,7 +12,8 @@ struct Program;
 
 namespace GamePatch {
 
-bool Apply(const std::filesystem::path& plan_path, Program* main_program,
+// All files are read and compared before the first one is applied.
+bool Apply(const std::vector<std::filesystem::path>& plan_paths, Program* main_program,
            const std::vector<Program*>& programs);
 bool ApplyPending(Program* program);
 void Clear();
