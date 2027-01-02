@@ -20508,7 +20508,7 @@ public:
         (damaged_pixel ? damaged_pixel_regs.ps_regs.rsrc2.user_sgpr
                        : damaged_vertex_regs.gs_regs.rsrc2.user_sgpr) = HW::UserSgprInfo::SGPRS_MAX + 1;
         const auto resolve = [&](const HW::VertexShaderInfo &vs, const HW::PixelShaderInfo &ps, bool ps_active) {
-          return context.GetPipelineCache().GetGraphicsPrograms(vs, ps, registers.GetShaderRegisters(), registers,
+          return context.GetPipelineCache().GetCheckedGraphicsPrograms(vs, ps, registers.GetShaderRegisters(), registers,
                                                                 user_config, export_mapping, ps_active,
                                                                 native_vertex_info, pixel);
         };

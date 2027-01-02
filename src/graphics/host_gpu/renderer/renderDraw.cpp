@@ -1791,7 +1791,7 @@ static void RefreshShaderPrograms(PipelineCache& pipeline_cache, const HW::Conte
 			        .export_mapping;
 		}
 	}
-	state.programs = pipeline_cache.GetGraphicsPrograms(
+	state.programs = pipeline_cache.GetCheckedGraphicsPrograms(
 	    vertex_shader_info, pixel_shader_info, shader_regs, ctx, user_config, target_export_mapping,
 	    state.ps_active, state.vertex_info, state.ps_input_info, native_draw, ahead);
 }
@@ -2196,6 +2196,12 @@ void RenderExecutor::PrepareHairGlass(const CommandBuffer& buffer, const DrawRen
 	          m_graphics_bindings.pixel->shader_data.begin() + layout.hair_glass_dword);
 }
 
+void RenderExecutor::RecordHairGlass(CommandBuffer& buffer) {
+	if (m_hair_glass != nullptr) {
+		m_hair_glass->Record(buffer);
+	}
+}
+
 void RenderExecutor::OnGuestFlip() noexcept {
 	if (m_hair_glass != nullptr) {
 		m_hair_glass->OnGuestFlip();
@@ -2516,9 +2522,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		m_context.GetCommandScheduler().EndRendering();
 		ShaderWriteHazardBarrier(vk_buffer, shader_write_stages);
 	}
-	if (m_hair_glass != nullptr) {
-		m_hair_glass->Record(buffer);
-	}
+	RecordHairGlass(buffer);
 
 	LogDrawPhase(draw.Name(), "BeginRendering");
 	if (!draw.IsIndexed()) {

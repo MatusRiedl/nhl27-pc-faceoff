@@ -2,6 +2,19 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## v0.73.2
+
+With work by Bobic1983 and BustaCarl - CrossCrease.
+
+- 💇 **Optional: hair behind the rink glass gets the haze of the glass.** Without it, the soft edges of hair, beards and brows
+  look sharp and dark there. Off by default: **Hair behind glass** on the Graphics tab, under Advanced, or `KYTY_HAIR_GLASS=1`.
+  It takes 200 MB of video memory when the game renders at 1080p, 350 MB at 1440p and 790 MB at 4K. With less than 1 GB left it stays off.
+  NHL 27 01.003.001 only. If you see flickering glass, turn it off and tell us. By Bobic1983.
+- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged part is left
+  out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is damaged on some PCs
+  is still open. By BustaCarl - CrossCrease.
+- Your shaders are built again once. Press **Prepare shaders** before you play.
+
 ## v0.73.1
 
 With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
@@ -25,13 +38,6 @@ With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
   the Multiplayer tab. It works once, for five minutes. By BustaCarl - CrossCrease.
 - 🧩 **Mods tab: Music Manager is now part of NHL 27 Manager,** by mayorgergich, so its own card is gone. NHL 27 Manager takes over
   your settings the first time you open its Music mode.
-## Unreleased
-
-Crash fix by BustaCarl - CrossCrease:
-
-- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged
-  part is left out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is
-  damaged on some PCs is still open.
 
 ## v0.73.0
 
