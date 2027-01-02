@@ -509,9 +509,9 @@ private:
 	[[nodiscard]] bool        ResolveColorTargets(CommandBuffer& buffer,
 	                                              uint32_t render_target_slice_offset);
 	// KYTY_HAIR_GLASS: the shader data of a glass or hair pixel shader (hairGlassList.h).
-	// Not inlined, and without a branch at the call: ExecutePreparedDraw keeps its speed profile (PGO).
-	[[gnu::noinline]] void    PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state);
-	[[gnu::noinline]] void    RecordHairGlass(CommandBuffer& buffer);
+	// Not inlined, noexcept, and without a branch at the call: ExecutePreparedDraw keeps its speed profile (PGO).
+	[[gnu::noinline]] void    PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state) noexcept;
+	[[gnu::noinline]] void    RecordHairGlass(CommandBuffer& buffer) noexcept;
 	void                      BindImage(ImageId id, bool storage);
 	void                      BindRenderTarget(ImageId id);
 	void                      ResetBindings();

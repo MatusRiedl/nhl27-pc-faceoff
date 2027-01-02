@@ -2168,7 +2168,7 @@ bool RenderExecutor::CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo&
 	return true;
 }
 
-void RenderExecutor::PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state) {
+void RenderExecutor::PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state) noexcept {
 	const auto& layout = state.ps_input_info.stage.program->bindings;
 	if (layout.hair_glass_dword == ShaderRecompiler::IR::PushData::NoStart) {
 		return;
@@ -2196,7 +2196,7 @@ void RenderExecutor::PrepareHairGlass(const CommandBuffer& buffer, const DrawRen
 	          m_graphics_bindings.pixel->shader_data.begin() + layout.hair_glass_dword);
 }
 
-void RenderExecutor::RecordHairGlass(CommandBuffer& buffer) {
+void RenderExecutor::RecordHairGlass(CommandBuffer& buffer) noexcept {
 	if (m_hair_glass != nullptr) {
 		m_hair_glass->Record(buffer);
 	}
