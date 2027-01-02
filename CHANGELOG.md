@@ -2,6 +2,11 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🛡️ **The game no longer closes right after its first picture on PCs where Windows forces Control Flow Guard on**
+  (error 0xc0000409 in ntdll.dll). Nothing changes on other PCs. By BustaCarl - CrossCrease.
+
 ## v0.73.0
 
 With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.

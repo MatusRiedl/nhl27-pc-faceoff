@@ -1242,8 +1242,9 @@ static KYTY_SYSV_ABI void RunEntry(uint64_t addr, EntryParams* params, atexit_fu
 		             "pushq %%r15\n\t"
 		             "movq %%gs:0x08, %%r14\n\t"
 		             "movq %%gs:0x10, %%r15\n\t"
-		             "xorq %%rcx, %%rcx\n\t"
+		             "movq %[guest_stack_base], %%rcx\n\t"
 		             "movq %%rcx, %%gs:0x08\n\t"
+		             "xorq %%rcx, %%rcx\n\t"
 		             "movq %%rcx, %%gs:0x10\n\t"
 		             "movq %%rsp, %%r12\n\t"
 		             "movq %%rbp, %%r13\n\t"
@@ -1259,7 +1260,8 @@ static KYTY_SYSV_ABI void RunEntry(uint64_t addr, EntryParams* params, atexit_fu
 		             "popq %%r13\n\t"
 		             "popq %%r12\n\t"
 		             : [guest_rsp] "+r"(guest_rsp_reg), [guest_rbp] "+r"(guest_rbp_reg)
-		             : [func] "r"(func_reg), "D"(params), "S"(atexit_func)
+		             : [func] "r"(func_reg), "D"(params), "S"(atexit_func),
+		               [guest_stack_base] "m"(Common::HostException::g_guest_stack_base)
 		             : "cc", "memory", "rax", "rcx", "rdx", "r10", "r11", "xmm0", "xmm1", "xmm2",
 		               "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
 		               "xmm12", "xmm13", "xmm14", "xmm15");
@@ -1335,8 +1337,25 @@ struct MainEntryStackTestState {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	uintptr_t teb_stack_base  = UINTPTR_MAX;
 	uintptr_t teb_stack_limit = UINTPTR_MAX;
+	volatile char* read_only_page = nullptr;
 #endif
 };
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+static volatile char* g_main_entry_test_page = nullptr;
+
+// What the emulator does all the time: a write to a protected page is allowed and the thread goes on.
+static LONG CALLBACK MainEntryStackTestFilter(PEXCEPTION_POINTERS exception) {
+	const auto* record = exception->ExceptionRecord;
+	DWORD       old    = 0;
+	if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+	    record->ExceptionInformation[1] != reinterpret_cast<uintptr_t>(g_main_entry_test_page) ||
+	    VirtualProtect(const_cast<char*>(g_main_entry_test_page), 1, PAGE_READWRITE, &old) == 0) {
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+#endif
 
 static KYTY_SYSV_ABI void TestMainEntryStackCallback(EntryParams* params,
                                                      atexit_func_t /*atexit_func*/) {
@@ -1355,6 +1374,7 @@ static KYTY_SYSV_ABI void TestMainEntryStackCallback(EntryParams* params,
 	             : "=r"(state->teb_stack_base), "=r"(state->teb_stack_limit)
 	             :
 	             : "memory");
+	*state->read_only_page = 1;
 #endif
 	state->called = true;
 }
@@ -1381,6 +1401,10 @@ bool TestMainEntryUsesGuestStack() {
 	             : "=r"(original_teb_stack_base), "=r"(original_teb_stack_limit)
 	             :
 	             : "memory");
+	auto* page = static_cast<char*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY));
+	state.read_only_page   = page;
+	g_main_entry_test_page = page;
+	void* filter           = AddVectoredExceptionHandler(1, MainEntryStackTestFilter);
 #endif
 
 	RunEntry(reinterpret_cast<uint64_t>(TestMainEntryStackCallback), &params, nullptr,
@@ -1394,7 +1418,11 @@ bool TestMainEntryUsesGuestStack() {
 	             : "=r"(restored_teb_stack_base), "=r"(restored_teb_stack_limit)
 	             :
 	             : "memory");
-	const bool teb_ok = state.teb_stack_base == 0 && state.teb_stack_limit == 0 &&
+	RemoveVectoredExceptionHandler(filter);
+	const bool written = page[0] == 1;
+	VirtualFree(page, 0, MEM_RELEASE);
+	const bool teb_ok = written && state.teb_stack_base == Common::HostException::g_guest_stack_base &&
+	                    state.teb_stack_limit == 0 &&
 	                    restored_teb_stack_base == original_teb_stack_base &&
 	                    restored_teb_stack_limit == original_teb_stack_limit;
 #else
