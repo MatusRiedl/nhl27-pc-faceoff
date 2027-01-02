@@ -1,4 +1,4 @@
-// The guard for three places where the game reads through an empty pointer (loader/nhlEmptyEntryGuard.h).
+// The guard for four places where the game reads through an empty pointer (loader/nhlEmptyEntryGuard.h).
 // 1. The decision, with made-up registers and code. 2. Windows: the handler, with small functions at the game's
 // addresses that hold the same instructions.
 #include "common/common.h"
@@ -37,6 +37,13 @@ const Bytes PICTURE_NEXT = {0x48, 0x8b, 0xbb, 0xb8, 0x00, 0x00, 0x00, 0x48, 0x85
 const Bytes DESCRIPTOR   = {0xc4, 0xc2, 0x79, 0x2a, 0x03, 0xc4, 0xc2, 0x79, 0x2a, 0x4b, 0x10};
 const Bytes RELEASE      = {0x48, 0x8b, 0x40, 0x18, 0x48, 0x85, 0xc0, 0x75, 0xf4};
 const Bytes RELEASE_NEXT = {0x44, 0x89, 0xf0, 0x48, 0x83, 0xc4, 0x18, 0x5b};
+// The two loops of a drawing pass, with the load of the entry in front: mov rsi, [r8 + rdx * 8]; inc rdx (and rdx, rcx).
+const Bytes PASS_LOAD      = {0x49, 0x8b, 0x34, 0xd0, 0x48, 0xff, 0xc2};
+const Bytes PASS           = {0x48, 0x8b, 0x36, 0x48, 0x8b, 0x3c, 0xce, 0x49, 0x89, 0x7e, 0x08, 0x4c,
+                              0x89, 0x34, 0xce, 0x49, 0x83, 0xc6, 0x18, 0x49, 0x39, 0xd7, 0x75, 0xe1};
+const Bytes PASS_MAIN_LOAD = {0x49, 0x8b, 0x14, 0xc8, 0x48, 0xff, 0xc1};
+const Bytes PASS_MAIN      = {0x48, 0x8b, 0x12, 0x48, 0x8b, 0x32, 0x49, 0x89, 0x76, 0x08, 0x4c,
+                              0x89, 0x32, 0x49, 0x83, 0xc6, 0x18, 0x49, 0x39, 0xcf, 0x75, 0xe3};
 
 std::map<uint64_t, Bytes> g_code;
 
@@ -45,7 +52,9 @@ void GameCode() {
 	          {PICTURE_WAIT, PICTURE_NEXT},
 	          {DESCRIPTOR_PC, DESCRIPTOR},
 	          {RELEASE_PC, RELEASE},
-	          {RELEASE_END, RELEASE_NEXT}};
+	          {RELEASE_END, RELEASE_NEXT},
+	          {PASS_PC, PASS},
+	          {PASS_MAIN_PC, PASS_MAIN}};
 }
 
 bool FakeRead(uint64_t address, void* out, uint64_t size) {
@@ -73,6 +82,13 @@ void Decision() {
 	Registers release {RELEASE_PC, 0, 0, 1, 1};
 	Check(Resolve(&release, 0x18, FakeRead) == 2 && release.pc == RELEASE_END, "no object: the function's end");
 
+	Registers pass {PASS_PC, 1, 1, 1, 1, 0, 3};
+	Check(Resolve(&pass, 0, FakeRead) == 3 && pass.pc == PASS_NEXT && pass.rdx == 3, "no list: the next one");
+	Registers main {PASS_MAIN_PC, 1, 3, 1, 1, 1, 0};
+	Check(Resolve(&main, 0, FakeRead) == 3 && main.pc == PASS_MAIN_NEXT && main.rcx == 3, "no list, the other loop");
+
+	Check(Try({PASS_PC, 0, 0, 0, 0, 0x50, 0}, 0x50) == -1, "a list pointer that is wrong, not empty");
+	Check(Try({PASS_MAIN_PC, 0, 0, 0, 0, 0, 0x50}, 0x50) == -1, "the same in the other loop");
 	Check(Try({PICTURE_PC + 1, 0, 0, 0, 0}, 0) == -1, "another place");
 	Check(Try({PICTURE_PC, 0, 0, 0x50, 0}, 0x50) == -1, "an image pointer that is wrong, not empty");
 	Check(Try({DESCRIPTOR_PC, 0, 0, 0, 0x50}, 0x50) == -1, "an entry that is wrong, not empty");
@@ -85,7 +101,9 @@ void Decision() {
 	         {PICTURE_WAIT, {PICTURE_PC, 0, 0, 0, 0}, 0},
 	         {DESCRIPTOR_PC, {DESCRIPTOR_PC, 0, 0, 0, 0}, 0},
 	         {RELEASE_PC, {RELEASE_PC, 0, 0, 0, 0}, 0x18},
-	         {RELEASE_END, {RELEASE_PC, 0, 0, 0, 0}, 0x18}}) {
+	         {RELEASE_END, {RELEASE_PC, 0, 0, 0, 0}, 0x18},
+	         {PASS_PC, {PASS_PC, 0, 0, 0, 0}, 0},
+	         {PASS_MAIN_PC, {PASS_MAIN_PC, 0, 0, 0, 0}, 0}}) {
 		GameCode();
 		Check(Try(r, address) >= 0, "ours before the change");
 		g_code[at][2] ^= 1;
@@ -175,6 +193,54 @@ void Live() {
 	std::array<uint64_t, 4> first {0, 0, 0, reinterpret_cast<uint64_t>(last.data())};
 	Check(release(first.data()) == 5 && Count(2) == 0, "an object: no exception");
 	Check(release(nullptr) == 0 && Count(2) == 1, "none: the function's end, 0");
+
+	// The pass: every list gets this pass's node in front of its chain. rcx = lists, rdx = nodes, r8 = how many lists,
+	// r9 = number of the thread. push rsi, rdi, r14, r15; mov r14, rdx; mov r15, r8; mov r8, rcx; mov rcx, r9; and
+	// xor edx, edx (the other loop: xor ecx, ecx); jump to the loop. After it: pop r15, r14, rdi, rsi; ret.
+	const Bytes enter = {0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x49, 0x89, 0xd6, 0x4d, 0x89, 0xc7, 0x49, 0x89, 0xc8, 0x4c, 0x89, 0xc9};
+	const Bytes leave = {0x41, 0x5f, 0x41, 0x5e, 0x5f, 0x5e, 0xc3};
+	struct Node {
+		uint64_t pass, next, count;
+	};
+	int n = 0;
+	for (const auto& [pc, load, loop_code, zero, thread]:
+	     std::initializer_list<std::tuple<uint64_t, Bytes, Bytes, Bytes, uint64_t>> {
+	         {PASS_PC, PASS_LOAD, PASS, {0x31, 0xd2}, 2}, {PASS_MAIN_PC, PASS_MAIN_LOAD, PASS_MAIN, {0x31, 0xc9}, 0}}) {
+		// One loop after the other: the real ones are closer together than this test's way in and out.
+		Put(pc - 7, Join({load, loop_code, leave}));
+		Put(pc - 7 - 20, Join({enter, zero}));
+		const auto add = reinterpret_cast<void (*)(const void*, Node*, uint64_t, uint64_t)>(pc - 7 - 20);
+		std::array<std::array<uint64_t, 4>, 13> chains {};
+		std::array<const void*, 13>             fields {};
+		std::array<const void*, 13>             lists {};
+		for (size_t i = 0; i < lists.size(); i++) {
+			chains[i].fill(100 + i);
+			fields[i] = chains[i].data();
+			lists[i]  = &fields[i];
+		}
+		std::array<Node, 13> nodes {};
+		add(lists.data(), nodes.data(), lists.size(), thread);
+		Check(Count(3) == static_cast<uint64_t>(n), "a pass with every list: no exception");
+		bool good = true;
+		for (size_t i = 0; i < lists.size(); i++) {
+			good = good && chains[i][thread] == reinterpret_cast<uint64_t>(&nodes[i]) && nodes[i].next == 100 + i;
+			chains[i].fill(100 + i);
+		}
+		Check(good, "every list has the pass");
+		// The lists that were empty in both reports.
+		lists[2] = lists[3] = lists[7] = nullptr;
+		nodes                          = {};
+		add(lists.data(), nodes.data(), lists.size(), thread);
+		n += 3;
+		Check(Count(3) == static_cast<uint64_t>(n), "three empty entries: counted");
+		good = true;
+		for (size_t i = 0; i < lists.size(); i++) {
+			const bool there = lists[i] != nullptr;
+			good = good && chains[i][thread] == (there ? reinterpret_cast<uint64_t>(&nodes[i]) : 100 + i) &&
+			       nodes[i].next == (there ? 100 + i : 0);
+		}
+		Check(good, "the other ten lists have the pass, each with its own node");
+	}
 }
 
 #endif
@@ -184,7 +250,8 @@ void Live() {
 int main() {
 	Decision();
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	if (!Map(PICTURE_PC) || !Map(DESCRIPTOR_PC) || !Map(RELEASE_PC)) {
+	if (!Map(PICTURE_PC) || !Map(DESCRIPTOR_PC) || !Map(RELEASE_PC) ||
+	    !Map(PASS_PC)) {
 		std::printf("FAILED: the game's addresses are in use\n");
 		return 1;
 	}

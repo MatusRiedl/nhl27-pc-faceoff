@@ -59,6 +59,25 @@ int Resolve(Registers* r, uint64_t address, ReadFn read) {
 			r->pc = RELEASE_END;
 			return 2;
 		}
+		// Each loop: the fault, the rest of this entry, and from PASS_NEXT on the step to the next one.
+		case PASS_PC: {
+			static constexpr uint8_t loop[] = {0x48, 0x8b, 0x36, 0x48, 0x8b, 0x3c, 0xce, 0x49, 0x89, 0x7e, 0x08, 0x4c,
+			                                   0x89, 0x34, 0xce, 0x49, 0x83, 0xc6, 0x18, 0x49, 0x39, 0xd7, 0x75, 0xe1};
+			if (address != 0 || r->rsi != 0 || !Code(PASS_PC, loop, read)) {
+				return -1;
+			}
+			r->pc = PASS_NEXT;
+			return 3;
+		}
+		case PASS_MAIN_PC: {
+			static constexpr uint8_t loop[] = {0x48, 0x8b, 0x12, 0x48, 0x8b, 0x32, 0x49, 0x89, 0x76, 0x08, 0x4c,
+			                                   0x89, 0x32, 0x49, 0x83, 0xc6, 0x18, 0x49, 0x39, 0xcf, 0x75, 0xe3};
+			if (address != 0 || r->rdx != 0 || !Code(PASS_MAIN_PC, loop, read)) {
+				return -1;
+			}
+			r->pc = PASS_MAIN_NEXT;
+			return 3;
+		}
 		default: return -1;
 	}
 }
@@ -77,14 +96,15 @@ static bool ReadOwn(uint64_t address, void* out, uint64_t size) {
 
 static LONG WINAPI Filter(PEXCEPTION_POINTERS info) {
 	auto* c = info->ContextRecord;
-	if (c->Rip != PICTURE_PC && c->Rip != DESCRIPTOR_PC && c->Rip != RELEASE_PC) {
+	if (c->Rip != PICTURE_PC && c->Rip != DESCRIPTOR_PC && c->Rip != RELEASE_PC && c->Rip != PASS_PC &&
+	    c->Rip != PASS_MAIN_PC) {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 	const auto* record = info->ExceptionRecord;
 	if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->ExceptionInformation[0] != 0) {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
-	Registers r {c->Rip, c->Rax, c->Rcx, c->Rdi, c->R11};
+	Registers r {c->Rip, c->Rax, c->Rcx, c->Rdi, c->R11, c->Rsi, c->Rdx};
 	const int place = Resolve(&r, record->ExceptionInformation[1], ReadOwn);
 	if (place < 0) {
 		return EXCEPTION_CONTINUE_SEARCH;
@@ -94,7 +114,7 @@ static LONG WINAPI Filter(PEXCEPTION_POINTERS info) {
 	const uint64_t n = g_count[static_cast<size_t>(place)].fetch_add(1) + 1;
 	if (n <= 8 || (n & (n - 1)) == 0) {
 		static constexpr const char* names[PLACES] = {"picture without an image", "view entry without a resource",
-		                                              "release of a missing object"};
+		                                              "release of a missing object", "drawing pass without a list"};
 		std::printf("NHL27EMPTYENTRY: %s passed n=%llu\n", names[place], static_cast<unsigned long long>(n));
 		std::fflush(stdout);
 	}
