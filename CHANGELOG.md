@@ -20,11 +20,22 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🎮 **Radeon RX 570, 580 and 590: two more tries when the driver refuses a shader** (report 246 and the same ones). The game gets
   the same shader with other instructions. **Not tested on such a card yet,** so it may still not start there; the log then
   shows which tries the driver refused (NHL27PIPEREFUSED). Other cards are not affected. By BustaCarl - CrossCrease.
+
+## v0.73.2
+
+With work by Bobic1983 and BustaCarl - CrossCrease.
+
+- 💇 **Optional: hair behind the rink glass gets the haze of the glass.** Without it, the soft edges of hair, beards and brows
+  look sharp and dark there. Off by default: **Hair behind glass** on the Graphics tab, under Advanced, or `KYTY_HAIR_GLASS=1`.
+  It takes 200 MB of video memory when the game renders at 1080p, 350 MB at 1440p and 790 MB at 4K. With less than 1 GB left it stays off.
+  NHL 27 01.003.001 only. If you see flickering glass, turn it off and tell us. By Bobic1983.
+- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged part is left
+  out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is damaged on some PCs
+  is still open. By BustaCarl - CrossCrease.
 - 🛡️ **The game no longer closes right after its first picture on PCs where Windows forces Control Flow Guard on**
   (error 0xc0000409 in ntdll.dll). Nothing changes on other PCs. By BustaCarl - CrossCrease.
-- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged
-  part is left out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is
-  damaged on some PCs is still open. By BustaCarl - CrossCrease.
+- 🧱 **Rebuild shaders:** this version needs its shaders built again once. Faceoff asks you after the update, and one click does it:
+  it builds the shaders for this version, then deletes the old ones. The button on the Play page (before: "Prepare shaders") does the same.
 
 ## v0.73.1
 

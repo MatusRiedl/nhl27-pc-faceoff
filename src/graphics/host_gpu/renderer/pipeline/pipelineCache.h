@@ -270,6 +270,14 @@ public:
 	                    std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping,
 	                    bool pixel_active, std::array<ShaderVertexInputInfo, 3>& vertex_info,
 	                    ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw = {}, ProgramResolution* ahead = nullptr);
+	// GetGraphicsPrograms, without programs (the draw is skipped) when a shader register is damaged.
+	GraphicsPrograms
+	GetCheckedGraphicsPrograms(const HW::VertexShaderInfo& vertex_regs,
+	                    const HW::PixelShaderInfo& pixel_regs, const HW::ShaderRegisters& sh,
+	                    const HW::Context& context, const HW::UserConfig& user_config,
+	                    std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping,
+	                    bool pixel_active, std::array<ShaderVertexInputInfo, 3>& vertex_info,
+	                    ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw = {}, ProgramResolution* ahead = nullptr);
 	ShaderProgram GetComputeProgram(const HW::ComputeShaderInfo& regs,
 	                                const HW::ShaderRegisters&   sh,
 	                                ShaderComputeInputInfo&      input_info,

@@ -182,6 +182,7 @@ struct EmitterState {
 	uint32_t                   depth_variable                        = 0;
 	uint32_t                   object_primitive_id_variable          = 0;
 	uint32_t                   sample_mask_variable                  = 0;
+	HairGlassRole              hair_glass                            = HairGlassRole::None; // HairGlass.h
 	std::vector<InputBinding>  inputs;
 	std::vector<OutputBinding> outputs;
 	std::vector<uint32_t>      interface_variables;
@@ -392,6 +393,9 @@ uint32_t ConstantU32CompositeZero(EmitterState& state, uint32_t components);
 uint32_t DefineInterfaceVariable(EmitterState& state, uint32_t type, spv::StorageClass storage,
                                  const char* name);
 void     DefineModule(EmitterState& state);
+// KYTY_HAIR_GLASS (HairGlass.h): the role of the shader, and the code a live pixel runs after its exports.
+void     DefineHairGlass(EmitterState& state);
+void     EmitHairGlass(EmitterState& state);
 void     DefineTessellationInterfaces(EmitterState& state);
 void     DefineTessellationExecutionModes(EmitterState& state);
 void     DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,

@@ -33,6 +33,7 @@
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineRecord.h"
+#include "graphics/host_gpu/renderer/pipeline/programStore.h"
 #include "graphics/host_gpu/renderer/debug.h"
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -91,6 +92,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
@@ -14186,6 +14188,8 @@ public:
     std::printf("[gpu]     %-32s ok\n", name);
   }
 
+  #include "HairGlassTests.inc"
+
   // Cyberpunk 2077 clears a rect of an MSAA color target from compute, one sample per store.
   void CheckMsaaStorageClear() {
     constexpr const char *name = "MsaaStorageClear";
@@ -20504,7 +20508,7 @@ public:
         (damaged_pixel ? damaged_pixel_regs.ps_regs.rsrc2.user_sgpr
                        : damaged_vertex_regs.gs_regs.rsrc2.user_sgpr) = HW::UserSgprInfo::SGPRS_MAX + 1;
         const auto resolve = [&](const HW::VertexShaderInfo &vs, const HW::PixelShaderInfo &ps, bool ps_active) {
-          return context.GetPipelineCache().GetGraphicsPrograms(vs, ps, registers.GetShaderRegisters(), registers,
+          return context.GetPipelineCache().GetCheckedGraphicsPrograms(vs, ps, registers.GetShaderRegisters(), registers,
                                                                 user_config, export_mapping, ps_active,
                                                                 native_vertex_info, pixel);
         };
@@ -23249,6 +23253,8 @@ private:
     device_features.shaderInt64 = true;
     device_features.shaderFloat64 = available_features.shaderFloat64;
     device_features.fillModeNonSolid = m_rasterization_supported;
+    device_features.fragmentStoresAndAtomics = available_features.fragmentStoresAndAtomics;
+    device_features.dualSrcBlend = available_features.dualSrcBlend;
     device_features.tessellationShader = m_rasterization_supported;
     device_features.drawIndirectFirstInstance = m_rasterization_supported;
     device_features.multiDrawIndirect = m_rasterization_supported;
@@ -52895,6 +52901,16 @@ int main(int argc, char **argv) {
         }
       }
     }
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--hair-glass-only") == 0) {
+    VulkanHarness vulkan;
+    vulkan.CheckHairGlass();
+    return 0;
+  }
+  if (argc == 3 && std::strcmp(argv[1], "--hair-glass-store") == 0) {
+    VulkanHarness vulkan;
+    vulkan.CheckHairGlassStore(argv[2]);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--med3-nan-only") == 0) {

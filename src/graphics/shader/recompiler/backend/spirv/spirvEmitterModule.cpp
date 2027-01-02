@@ -327,6 +327,12 @@ void DefineDescriptors(EmitterState& state) {
 		bindings.dispatch_thread_dword = bindings.memory_offset_dword;
 		bindings.memory_offset_dword += 3u;
 	}
+	bindings.hair_glass_role  = state.hair_glass;
+	bindings.hair_glass_dword = IR::PushData::NoStart;
+	if (state.hair_glass != HairGlassRole::None) {
+		bindings.hair_glass_dword = bindings.memory_offset_dword;
+		bindings.memory_offset_dword += HairGlassLayout::DataDwords;
+	}
 	bindings.push_data_start_dword =
 	    IR::PushData::StartFor(bindings.push_data_start_dword, bindings.ShaderDataDwords());
 	counts[static_cast<size_t>(Kind::ShaderData)] =
@@ -631,7 +637,7 @@ void DefineInputs(EmitterState& state) {
 		add_builtin(IR::StageInputKind::DrawIndex, 1, "gl_DrawID");
 	}
 	if (state.program.stage == ShaderType::Pixel && state.input_info.pixel != nullptr &&
-	    state.input_info.pixel->pixel_quad_correct) {
+	    (state.input_info.pixel->pixel_quad_correct || state.hair_glass != HairGlassRole::None)) {
 		add_builtin(IR::StageInputKind::FragCoord, 4, "gl_FragCoord");
 	}
 	if (state.lane_count == 2) {
@@ -860,6 +866,7 @@ void DefineOutputs(EmitterState& state) {
 void DefineModule(EmitterState& state) {
 	state.interface_variables.reserve(state.program.info.inputs.size() +
 	                                  state.program.info.outputs.size());
+	DefineHairGlass(state);
 	DefineInputs(state);
 	DefineOutputs(state);
 	DefineTessellationInterfaces(state);
@@ -899,8 +906,10 @@ void DefineModule(EmitterState& state) {
 	if (state.program.info.buffer_u16) {
 		state.builder.RequireCapability(spv::CapabilityStorageBuffer16BitAccess);
 	}
-	if (state.program.info.uses_dma || state.program.info.native_draw ||
-	    state.program.info.uses_image_heap) {
+	const bool physical_addresses = state.program.info.uses_dma || state.program.info.native_draw ||
+	                                state.program.info.uses_image_heap ||
+	                                state.hair_glass != HairGlassRole::None;
+	if (physical_addresses) {
 		state.builder.RequireCapability(spv::CapabilityInt64);
 		state.builder.RequireCapability(spv::CapabilityPhysicalStorageBufferAddresses);
 		state.builder.RequireExtension("SPV_KHR_physical_storage_buffer");
@@ -968,8 +977,7 @@ void DefineModule(EmitterState& state) {
 		state.builder.RequireExtension("SPV_KHR_fragment_shader_barycentric");
 	}
 	state.builder.RequireExtension("SPV_KHR_float_controls");
-	state.builder.AddMemoryModel((state.program.info.uses_dma || state.program.info.native_draw ||
-	                                state.program.info.uses_image_heap)
+	state.builder.AddMemoryModel(physical_addresses
 	                                 ? spv::AddressingModelPhysicalStorageBuffer64
 	                                 : spv::AddressingModelLogical,
 	                             spv::MemoryModelGLSL450);
@@ -1029,7 +1037,9 @@ void DefineModule(EmitterState& state) {
 		if (state.depth_variable != 0) {
 			state.builder.AddExecutionMode(state.main_func, spv::ExecutionModeDepthReplacing);
 		}
-		if (state.input_info.pixel->ps_early_z && !state.input_info.pixel->ps_pixel_kill_enable &&
+		// The glass appends only what the depth test shows: hidden panes would fill the list.
+		if ((state.input_info.pixel->ps_early_z || state.hair_glass == HairGlassRole::Glass) &&
+		    !state.input_info.pixel->ps_pixel_kill_enable &&
 		    !state.input_info.pixel->ps_depth_export_enable &&
 		    !state.input_info.pixel->ps_sample_mask_export_enable) {
 			state.builder.AddExecutionMode(state.main_func, spv::ExecutionModeEarlyFragmentTests);

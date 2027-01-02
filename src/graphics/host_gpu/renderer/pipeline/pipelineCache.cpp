@@ -3765,20 +3765,15 @@ void PipelineCache::RecordGraphicsPipeline(const GraphicsPipelineKey&           
 
 }
 
-PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
+// Its own function: a new branch in GetGraphicsPrograms would cost that function its speed profile (PGO).
+PipelineCache::GraphicsPrograms PipelineCache::GetCheckedGraphicsPrograms(
     const HW::VertexShaderInfo& vertex_regs, const HW::PixelShaderInfo& pixel_regs,
     const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
     std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
-    std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw, ProgramResolution* ahead) {
-	AwaitStartup("first graphics programs");
-	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_graphics_programs_ns,
-	                                 FrameBreakdown::DetailEnabled());
-	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
-	if (ahead != nullptr && tess_active) {
-		ahead->reads.Fail();
-		return {};
-	}
+    std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info,
+    const NativeDrawShaderInfo& native_draw, ProgramResolution* ahead) {
 	// A damaged register (NHL27SHDAMAGE): without programs the draw is skipped (report 437).
+	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
 	if (const char* stage = DamagedUserSgprStage(vertex_regs, pixel_regs, tess_active, pixel_active)) [[unlikely]] {
 		if (ahead != nullptr) {
 			// The execution thread skips the draw and writes the line.
@@ -3793,6 +3788,23 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			            pixel_regs.ps_regs.rsrc2.user_sgpr, pixel_regs.ps_regs.data_addr);
 			std::fflush(stdout);
 		}
+		return {};
+	}
+	return GetGraphicsPrograms(vertex_regs, pixel_regs, sh, context, user_config, target_export_mapping, pixel_active,
+	                           vertex_info, pixel_info, native_draw, ahead);
+}
+
+PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
+    const HW::VertexShaderInfo& vertex_regs, const HW::PixelShaderInfo& pixel_regs,
+    const HW::ShaderRegisters& sh, const HW::Context& context, const HW::UserConfig& user_config,
+    std::span<const Prospero::ColorComponentMapping, 8> target_export_mapping, bool pixel_active,
+    std::array<ShaderVertexInputInfo, 3>& vertex_info, ShaderPixelInputInfo& pixel_info, const NativeDrawShaderInfo& native_draw, ProgramResolution* ahead) {
+	AwaitStartup("first graphics programs");
+	FrameBreakdown::Timer prep_timer(FrameBreakdown::g_counters.prep_graphics_programs_ns,
+	                                 FrameBreakdown::DetailEnabled());
+	const bool tess_active = user_config.GetPrimType() == Prospero::PrimitiveType::kPatch;
+	if (ahead != nullptr && tess_active) {
+		ahead->reads.Fail();
 		return {};
 	}
 	// Ahead of execution, the vertex fetch tables are read through the resolution's log.

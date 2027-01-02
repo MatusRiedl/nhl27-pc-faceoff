@@ -24,6 +24,7 @@
 #include "graphics/host_gpu/renderer/depthAliasLog.h"
 #include "graphics/host_gpu/renderer/frameBreakdown.h"
 #include "graphics/host_gpu/renderer/frameDump.h"
+#include "graphics/host_gpu/renderer/hairGlassList.h"
 #include "graphics/presentation/fsr/frameGen.h"
 #include <xmmintrin.h>
 #include <chrono>
@@ -1790,7 +1791,7 @@ static void RefreshShaderPrograms(PipelineCache& pipeline_cache, const HW::Conte
 			        .export_mapping;
 		}
 	}
-	state.programs = pipeline_cache.GetGraphicsPrograms(
+	state.programs = pipeline_cache.GetCheckedGraphicsPrograms(
 	    vertex_shader_info, pixel_shader_info, shader_regs, ctx, user_config, target_export_mapping,
 	    state.ps_active, state.vertex_info, state.ps_input_info, native_draw, ahead);
 }
@@ -2167,6 +2168,46 @@ bool RenderExecutor::CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo&
 	return true;
 }
 
+void RenderExecutor::PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state) noexcept {
+	const auto& layout = state.ps_input_info.stage.program->bindings;
+	if (layout.hair_glass_dword == ShaderRecompiler::IR::PushData::NoStart) {
+		return;
+	}
+	HairGlassList::ShaderData data {};
+	if (state.color_count != 0 && state.colors[0].target_slot == 0) {
+		// The formulas of HairGlass.h hold for these blends only.
+		const auto& target      = state.colors[0];
+		const auto& blend       = buffer.GetRegisters().GetBlendControl(0);
+		const auto  destination = state.ps_input_info.dual_source_blending
+		                              ? Prospero::BlendFactor::kSrc1Color
+		                              : Prospero::BlendFactor::kOneMinusSrcAlpha;
+		if (blend.enable && blend.color_comb_fcn == static_cast<uint8_t>(Prospero::BlendOp::kAdd) &&
+		    blend.color_srcblend == static_cast<uint8_t>(Prospero::BlendFactor::kOne) &&
+		    blend.color_destblend == static_cast<uint8_t>(destination)) {
+			if (m_hair_glass == nullptr) {
+				m_hair_glass = std::make_shared<HairGlassList>(m_context.GetGraphics(),
+				                                               m_context.GetCommandScheduler());
+			}
+			data = m_hair_glass->Prepare(layout.hair_glass_role, target.desc.info.data.address,
+			                             target.Extent());
+		}
+	}
+	std::copy(data.begin(), data.end(),
+	          m_graphics_bindings.pixel->shader_data.begin() + layout.hair_glass_dword);
+}
+
+void RenderExecutor::RecordHairGlass(CommandBuffer& buffer) noexcept {
+	if (m_hair_glass != nullptr) {
+		m_hair_glass->Record(buffer);
+	}
+}
+
+void RenderExecutor::OnGuestFlip() noexcept {
+	if (m_hair_glass != nullptr) {
+		m_hair_glass->OnGuestFlip();
+	}
+}
+
 void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buffer,
                                          const DrawCallInfo& draw, DrawRenderState& state,
                                          vk::PrimitiveTopology topology, const DrawEmitInfo& emit,
@@ -2233,6 +2274,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			if (!bindings.pixel) bindings.pixel.emplace();
 			PrepareBindings(state.ps_input_info.stage, *bindings.pixel);
 			descriptor_stages[stage_count++] = &*bindings.pixel;
+			PrepareHairGlass(buffer, state);
 		}
 	}
 	const auto stages = std::span {descriptor_stages.data(), stage_count};
@@ -2480,6 +2522,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		m_context.GetCommandScheduler().EndRendering();
 		ShaderWriteHazardBarrier(vk_buffer, shader_write_stages);
 	}
+	RecordHairGlass(buffer);
 
 	LogDrawPhase(draw.Name(), "BeginRendering");
 	if (!draw.IsIndexed()) {
