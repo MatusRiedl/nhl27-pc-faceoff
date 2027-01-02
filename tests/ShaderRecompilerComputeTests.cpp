@@ -50948,6 +50948,13 @@ void CheckPm4DamagedShaderTable(RenderContext &renderer) {
           use() && processor.GetShCtx().GetVs().es_regs.data_addr ==
                        0x50025e500ull,
           "a table that was filled again was still skipped");
+  // A register number that does not exist, not only an empty one (report 497): the good entries are still used.
+  registers[0] = 0xbbd55acau;
+  registers[1] = 0x1165b2b8u;
+  registers[17] = 0x05000304u;
+  Require("Pm4DamagedShaderTable", "a register that does not exist",
+          use() && ps_address() == 0x500030400ull,
+          "the entries after the damaged one were not used");
   // More damaged tables than the emulator waits for: they are skipped too.
   registers[0] = 0u;
   registers[2] = 0u;
@@ -50999,6 +51006,13 @@ void CheckPm4ZeroedCommands(RenderContext &renderer) {
   commands.insert(commands.end(), {KYTY_PM4(3, Pm4::IT_SET_SH_REG, Pm4::R_ZERO), 0u, 0x05000304u});
   program(commands, 0x05000204u);
   Require("Pm4ZeroedCommands", "a command without its register", run(commands) == 0x500020400ull,
+          "the packet after the damaged one was not used");
+  // The same with a register number that does not exist (report 480).
+  commands.clear();
+  program(commands, 0x05000104u);
+  commands.insert(commands.end(), {KYTY_PM4(3, Pm4::IT_SET_SH_REG, Pm4::R_ZERO), 0x1165b2b8u, 0x05000304u});
+  program(commands, 0x05000204u);
+  Require("Pm4ZeroedCommands", "a command with a wrong register", run(commands) == 0x500020400ull,
           "the packet after the damaged one was not used");
   commands.clear();
   program(commands, 0x05000104u);

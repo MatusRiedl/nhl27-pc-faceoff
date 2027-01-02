@@ -875,6 +875,19 @@ add_executable(stream_guard_tests EXCLUDE_FROM_ALL
 target_link_libraries(stream_guard_tests common)
 target_include_directories(stream_guard_tests PRIVATE ${inc_headers})
 
+add_executable(empty_entry_guard_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/EmptyEntryGuardTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/nhlEmptyEntryGuard.cpp"
+)
+target_link_libraries(empty_entry_guard_tests common)
+target_include_directories(empty_entry_guard_tests PRIVATE ${inc_headers})
+
+add_executable(plain_bitfields_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/PlainBitfieldsTests.cpp"
+)
+target_link_libraries(plain_bitfields_tests PRIVATE SPIRV-Tools-static)
+target_include_directories(plain_bitfields_tests PRIVATE ${inc_headers})
+
 add_executable(crosscrease_online_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/CrossCreaseOnlineTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/crosscreaseOnline.cpp"

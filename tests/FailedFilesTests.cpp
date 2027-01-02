@@ -160,6 +160,8 @@ int main() {
 		};
 		Check(missing({}).empty(), "a complete folder");
 		Check(missing({"sce_module/libc.prx"}) == std::vector<std::string_view> {"sce_module/libc.prx"}, "no libc.prx");
+		Check(missing({"Scripts/BootIni/MemoryInit.ini"}) == std::vector<std::string_view> {"Scripts/BootIni/MemoryInit.ini"},
+		      "no MemoryInit.ini");
 		Check(missing({"Data/initfs_Ps5"}).empty(), "the file in Patch is enough");
 		Check(missing({"Data/layout.toc"}) == std::vector<std::string_view> {"Data/layout.toc"},
 		      "layout.toc only in Patch: the game crashes while it loads");

@@ -1038,6 +1038,10 @@ struct PipelineCache::ProgramCache {
 
 		const auto module = CompileSPV(result.spirv, graphics.device);
 		EXIT_IF(module == nullptr);
+		const auto  spirv_bytes = static_cast<uint32_t>(result.spirv.size() * sizeof(uint32_t));
+		const auto* kept        = options.stage == ShaderType::Pixel && KeepPixelSpirv(graphics)
+		                              ? new std::vector<uint32_t>(result.spirv)
+		                              : nullptr;
 		if (options.dump_ir) {
 			LOGF("%s SPIR-V words=%" PRIu64 " wave_size=%u\n", options.dump_label,
 			     static_cast<uint64_t>(result.spirv.size()), options.wave_size);
@@ -1048,7 +1052,8 @@ struct PipelineCache::ProgramCache {
 		    .program        = std::move(result.program).TakeCompiledInfo(),
 		    .handle         = {.id          = next_shader_id.fetch_add(1) + 1,
 		                       .module      = module,
-		                       .spirv_bytes = static_cast<uint32_t>(result.spirv.size() * sizeof(uint32_t))},
+		                       .spirv_bytes = spirv_bytes,
+		                       .spirv       = kept},
 		};
 	}
 
@@ -1852,6 +1857,7 @@ struct PipelineCache::ProgramCache {
 			(void)key;
 			for (const auto& permutation: entry.permutations) {
 				graphics.device.destroyShaderModule(permutation.handle.module, nullptr);
+				delete permutation.handle.spirv;
 			}
 		}
 	}
@@ -2251,6 +2257,7 @@ struct PipelineCache::ProgramCache {
 			});
 			if (known) {
 				graphics.device.destroyShaderModule(permutation->handle.module, nullptr);
+				delete permutation->handle.spirv;
 			} else {
 				if (store != nullptr && !job.stored) {
 					stored_specialization = permutation->specialization;

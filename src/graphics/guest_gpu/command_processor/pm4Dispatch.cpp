@@ -1,5 +1,8 @@
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 
+#include <atomic>
+#include <cstdio>
+
 namespace Libs::Graphics {
 
 hw_ctx_indirect_func_t g_hw_ctx_indirect_func[Pm4::CX_NUM] = {};
@@ -99,7 +102,7 @@ constexpr auto MakeContextDispatchTable() {
 }
 
 constexpr auto MakeShaderDispatchTable() {
-	std::array<hw_sh_parser_func_t, Pm4::SH_NUM> g_hw_sh_func {};
+	std::array<hw_sh_parser_func_t, Pm4::SH_NUM + 1> g_hw_sh_func {};
 
 	for (uint32_t slot = 0; slot < 32; slot++) {
 		g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_PS_0 + slot * 1] = HwShSetPsUserSgpr;
@@ -149,6 +152,7 @@ constexpr auto MakeShaderDispatchTable() {
 	g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_ADDR_HI_HS] = HwShSetRegisters;
 
 	g_hw_sh_func[0] = HwShSkipMissingRegister;
+	g_hw_sh_func[Pm4::SH_NUM] = HwShSkipMissingRegister;
 
 	return g_hw_sh_func;
 }
@@ -244,7 +248,16 @@ constexpr auto MakeCustomOpcodeDispatchTable() {
 
 constinit const std::array<hw_ctx_parser_func_t, Pm4::CX_NUM> g_hw_ctx_func =
     MakeContextDispatchTable();
-constinit const std::array<hw_sh_parser_func_t, Pm4::SH_NUM> g_hw_sh_func =
+int HwShNoSuchRegister(uint32_t cmd_offset) {
+	static std::atomic<uint32_t> count {0};
+	if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
+		std::printf("NHL27SHDAMAGE: shader register %08x does not exist (count %u)\n", cmd_offset, n);
+		std::fflush(stdout);
+	}
+	return 0;
+}
+
+constinit const std::array<hw_sh_parser_func_t, Pm4::SH_NUM + 1> g_hw_sh_func =
     MakeShaderDispatchTable();
 constinit const std::array<hw_uc_parser_func_t, Pm4::UC_NUM> g_hw_uc_func =
     MakeUconfigDispatchTable();

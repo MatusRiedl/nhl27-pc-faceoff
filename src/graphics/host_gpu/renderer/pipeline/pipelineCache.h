@@ -221,9 +221,14 @@ struct ShaderProgram {
 	uint64_t         id     = 0;
 	vk::ShaderModule module = nullptr;
 	uint32_t         spirv_bytes = 0; // the size of the module's code
+	// The module's code, owned with the module: only for pixel shaders of cards that may refuse one (KeepPixelSpirv).
+	const std::vector<uint32_t>* spirv = nullptr;
 
 	explicit operator bool() const { return id != 0 && module != nullptr; }
 };
+
+// Whether the code of pixel shaders is kept, to try other instructions when the driver refuses one.
+[[nodiscard]] bool KeepPixelSpirv(const GraphicContext& graphics);
 
 // The owning renderer serializes access, including saves while the GPU is running.
 namespace PipelineRecord { class RecordFile; struct Records; }

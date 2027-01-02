@@ -12,21 +12,23 @@ namespace Loader {
 // crashed 2 to 4 s after the start (16 reports), without the two main files of Data it ended itself (20), without the
 // first data archive it crashed while it loaded (2). The game looks in Patch too, so a file with an or_path counts as
 // missing only when neither folder has it. Data/layout.toc has none: with only the one in Patch the game crashed while
-// it loaded (report 404). No other file belongs here without such proof: a wrong entry would stop a game that works.
+// it loaded (report 404). Scripts/BootIni/MemoryInit.ini was not there in 54 reports, which all ended in the first
+// seconds, and a full copy without only that file crashed at once. No other file belongs here without such proof: a wrong entry would stop a game that works.
 struct GameFile {
 	std::string_view path;
 	std::string_view or_path; // empty: no other place
 };
 
-inline constexpr std::array<GameFile, 4> NHL27_FILES {{
+inline constexpr std::array<GameFile, 5> NHL27_FILES {{
     {"sce_module/libc.prx", ""},
+    {"Scripts/BootIni/MemoryInit.ini", ""},
     {"Data/layout.toc", ""},
     {"Data/initfs_Ps5", "Patch/initfs_Ps5"},
     {"Data/Ps5/superbundlelayout/nhl_installpackage_00/cas_01.cas",
      "Patch/Ps5/superbundlelayout/nhl_installpackage_00/cas_01.cas"},
 }};
 
-// exists(path): whether the game folder has the file (path relative to it).
+// exists(path): whether the game folder has the file, not empty and readable (path relative to it).
 template <class Exists>
 [[nodiscard]] std::vector<std::string_view> MissingGameFiles(Exists&& exists) {
 	std::vector<std::string_view> missing;

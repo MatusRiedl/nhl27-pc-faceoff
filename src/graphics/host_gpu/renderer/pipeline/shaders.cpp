@@ -19,6 +19,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/recompiler/BufferFormat.h"
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
+#include "graphics/shader/plainBitfields.h"
 #include "graphics/shader/rectListShader.h"
 #include "graphics/shader/shader.h"
 
@@ -417,16 +418,21 @@ static void DebugPipelineDelay(bool compute) {
 }
 
 // A driver may refuse a pipeline without a reason: an RX 580 answers ErrorUnknown for one shader pair as soon as play
-// starts (crash reports 246, 247, 269-271). It is asked again without its cache (the data in it may be bad) and then
-// without optimizations (another path through its compiler). Leaving the draws out instead is no way: that shader
+// starts (crash reports 246, 247, 269-271). It is asked again without its cache (the data in it may be bad), then
+// without optimizations (another path through its compiler), which did not help on an RX 570 and an RX 590. Then it
+// gets the same pixel shader with other instructions (PlainBitfields). Leaving the draws out instead is no way: that shader
 // makes most of the picture, and the game went on with a black screen. So when the driver still refuses, the game
 // ends with a message that names the shader. A lost device and a full memory are not refusals.
 // KYTY_DBG_PIPELINE_REFUSE=<PS hash>[:<tries>] (test only): the first tries (all, without a number) are refused.
 [[gnu::noinline]] static vk::Result CreateRefusedPipeline(GraphicContext& graphics, vk::Result result,
+                                                          const std::vector<uint32_t>* ps_spirv,
                                                           vk::GraphicsPipelineCreateInfo info, uint64_t vs_hash,
                                                           uint64_t ps_hash, uint32_t ps_bytes, uint32_t refuse_tries,
                                                           vk::Pipeline* pipeline) {
-	static const char* const names[] = {"without the driver cache", "without optimizations"};
+	static const char* const names[] = {"without the driver cache", "without optimizations",
+	                                    "without signed bit fields", "without bit fields"};
+	const auto                                       given_flags = info.flags;
+	std::array<vk::PipelineShaderStageCreateInfo, 4> stages {};
 	const auto               refusal = [](vk::Result value) {
 		return value != vk::Result::eSuccess && value != vk::Result::eErrorDeviceLost &&
 		       value != vk::Result::eErrorOutOfHostMemory && value != vk::Result::eErrorOutOfDeviceMemory;
@@ -436,24 +442,47 @@ static void DebugPipelineDelay(bool compute) {
 		if (way == 1) {
 			info.flags |= vk::PipelineCreateFlagBits::eDisableOptimization;
 		}
+		vk::ShaderModule plain = nullptr;
+		if (way >= 2) {
+			const auto code = ps_spirv != nullptr ? PlainBitfields(*ps_spirv, way == 3) : std::vector<uint32_t> {};
+			if (code.empty()) {
+				continue;
+			}
+			plain = CompileSPV(code, graphics.device);
+			EXIT_IF(info.stageCount == 0 || info.stageCount > stages.size());
+			std::copy_n(info.pStages, info.stageCount, stages.begin());
+			EXIT_IF(stages[info.stageCount - 1].stage != vk::ShaderStageFlagBits::eFragment);
+			stages[info.stageCount - 1].module = plain;
+			info.pStages                       = stages.data();
+			info.flags                         = given_flags;
+		}
 		*pipeline = nullptr;
 		result    = way + 1u < refuse_tries
 		                ? vk::Result::eErrorUnknown
 		                : graphics.device.createGraphicsPipelines(nullptr, 1, &info, nullptr, pipeline);
+		if (plain != nullptr) {
+			graphics.device.destroyShaderModule(plain, nullptr);
+		}
 		std::printf("NHL27PIPEREFUSED VS 0x%016llx PS 0x%016llx ps_bytes=%u refused=%s, %s: %s\n",
 		            static_cast<unsigned long long>(vs_hash), static_cast<unsigned long long>(ps_hash), ps_bytes,
 		            vk::to_string(refused).c_str(), names[way], vk::to_string(result).c_str());
 		std::fflush(stdout);
 	}
 	if (refusal(result)) {
-		EXIT("The graphics driver refused a shader the game needs (%s), also without its cache and without "
-		     "optimizations.\nVS 0x%016llx PS 0x%016llx, %u bytes.\n"
+		EXIT("The graphics driver refused a shader the game needs (%s), also without its cache, without "
+		     "optimizations and with other instructions.\nVS 0x%016llx PS 0x%016llx, %u bytes.\n"
 		     "Install the newest driver for this graphics card. If the message comes back, the card cannot run the "
 		     "game with this version.\n",
 		     vk::to_string(result).c_str(), static_cast<unsigned long long>(vs_hash),
 		     static_cast<unsigned long long>(ps_hash), ps_bytes);
 	}
 	return result;
+}
+
+// Cards without 16-bit floats and with AMD's own shader compiler (RX 570, 580, 590): the only ones that refused a shader.
+bool KeepPixelSpirv(const GraphicContext& graphics) {
+	static const bool test = std::getenv("KYTY_DBG_PIPELINE_REFUSE") != nullptr;
+	return test || (graphics.amd_shader_compiler && !g_shader_native_fp16.load(std::memory_order_relaxed));
 }
 
 // KYTY_DBG_PIPELINE_REFUSE: how many of the tries for this pixel shader are refused (0: none).
@@ -467,7 +496,7 @@ static void DebugPipelineDelay(bool compute) {
 	if (hash != ps_hash) {
 		return 0;
 	}
-	return *end == ':' ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)), 3u) : 3u;
+	return *end == ':' ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)), 5u) : 5u;
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
@@ -831,7 +860,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	             : graphics.device.createGraphicsPipelines(stats ? nullptr : driver_cache, 1, &pipeline_info,
 	                                                       nullptr, &pipeline.pipeline);
 	if (result != vk::Result::eSuccess) {
-		result = CreateRefusedPipeline(graphics, result, pipeline_info, stats_vs, stats_ps, ps_bytes, refuse_tries,
+		result = CreateRefusedPipeline(graphics, result, pixel_program.spirv, pipeline_info, stats_vs, stats_ps, ps_bytes, refuse_tries,
 		                               &pipeline.pipeline);
 	}
 	if (stats && result == vk::Result::eSuccess) {

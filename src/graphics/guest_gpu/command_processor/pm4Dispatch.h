@@ -24,7 +24,10 @@ using hw_sh_indirect_func_t  = void (*)(CommandProcessor&, uint32_t, uint32_t);
 
 extern const std::array<hw_ctx_parser_func_t, Pm4::CX_NUM> g_hw_ctx_func;
 extern hw_ctx_indirect_func_t                              g_hw_ctx_indirect_func[Pm4::CX_NUM];
-extern const std::array<hw_sh_parser_func_t, Pm4::SH_NUM>  g_hw_sh_func;
+extern const std::array<hw_sh_parser_func_t, Pm4::SH_NUM + 1> g_hw_sh_func; // the last one: no such register
+// Logs the number of a shader register that does not exist, and returns 0. Not in pm4Handlers.cpp on purpose: where the
+// compiler sees it, CpOpSetShaderReg gets other branches and loses its profile.
+int HwShNoSuchRegister(uint32_t cmd_offset);
 extern hw_sh_indirect_func_t                               g_hw_sh_indirect_func[Pm4::SH_NUM];
 extern const std::array<hw_uc_parser_func_t, Pm4::UC_NUM>  g_hw_uc_func;
 extern hw_uc_indirect_func_t                               g_hw_uc_indirect_func[Pm4::UC_NUM];
