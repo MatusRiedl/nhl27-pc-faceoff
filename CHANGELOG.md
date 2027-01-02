@@ -2,6 +2,12 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🛠️ **Two more kinds of damaged graphics commands no longer end the game.** A command, or an entry in a table, for a
+  register that does not exist is left out with a line in the log (NHL27SHDAMAGE). Until now the game closed (reports 480 and 497). Why they are damaged is
+  still open. By BustaCarl - CrossCrease.
+
 ## v0.73.1
 
 With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.

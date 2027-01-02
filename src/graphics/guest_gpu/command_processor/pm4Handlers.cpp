@@ -1168,8 +1168,9 @@ KYTY_HW_SH_PARSER(HwShSkipMissingRegister) {
 	}
 	static std::atomic<uint32_t> count {0};
 	if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
-		std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) value=%08x left=%u\n",
-		            cmd_id, n, buffer[0], dw);
+		std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) offset=%08x "
+		            "value=%08x left=%u\n",
+		            cmd_id, n, cmd_offset, buffer[0], dw);
 		std::fflush(stdout);
 	}
 	return num_values;
@@ -2295,13 +2296,8 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 			continue;
 		}
 
-		if (cmd_offset >= Pm4::SH_NUM) {
-			EXIT("unsupported indirect SH register offset 0x%08" PRIx32 " (raw 0x%08" PRIx32
-			     "), value = 0x%08" PRIx32 "\n",
-			     cmd_offset, raw_cmd_offset, value);
-		}
-
-		auto pfunc = g_hw_sh_indirect_func[cmd_offset];
+		// A register number that does not exist is a damaged entry too (report 497), not only one without a handler.
+		auto pfunc = cmd_offset < Pm4::SH_NUM ? g_hw_sh_indirect_func[cmd_offset] : nullptr;
 
 		if (pfunc == nullptr) {
 			const auto* table = indirect_buffer - static_cast<size_t>(i) * 2u;
@@ -2681,7 +2677,11 @@ KYTY_CP_OP_PARSER(CpOpSetShaderReg) {
 		return 2;
 	}
 
-	EXIT_NOT_IMPLEMENTED(cmd_offset >= Pm4::SH_NUM);
+	// A register number that does not exist: damaged like the commands whose number is 0 (report 480 had eight of those
+	// right before it).
+	if (cmd_offset >= Pm4::SH_NUM) {
+		return HwShSkipMissingRegister(cp, cmd_id, cmd_offset, buffer + 1, dw) + 1u;
+	}
 
 	auto pfunc = g_hw_sh_func[cmd_offset];
 
