@@ -5128,6 +5128,49 @@ void TestTlsStubsPreserveFlags() {
 }
 #endif
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// Runs the game stack tests again in a process for which Windows enforces Control Flow Guard, as exploit protection does.
+// Without the stack base of HostException::g_guest_stack_base it ends with 0xc0000409.
+void TestGuestStacksWithControlFlowGuard() {
+	const char* test = "GuestStacksWithControlFlowGuard";
+	SIZE_T      size = 0;
+	InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+	std::vector<uint8_t> memory(size);
+	auto*                list   = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(memory.data());
+	DWORD64              policy = 1ull << 40u; // CONTROL_FLOW_GUARD_ALWAYS_ON
+	Check(test, InitializeProcThreadAttributeList(list, 1, 0, &size) != 0 &&
+	                UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy),
+	                                          nullptr, nullptr) != 0,
+	      "could not ask for Control Flow Guard");
+	wchar_t exe[1024] {};
+	GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
+	std::wstring        command = L"\"" + std::wstring(exe) + L"\" --guest-stacks-only";
+	STARTUPINFOEXW      start {};
+	PROCESS_INFORMATION child {};
+	start.StartupInfo.cb  = sizeof(start);
+	start.lpAttributeList = list;
+	const bool started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT, nullptr,
+	                                    nullptr, &start.StartupInfo, &child) != 0;
+	Check(test, started, "the second process did not start");
+	if (started) {
+		PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY guard {};
+		GetProcessMitigationPolicy(child.hProcess, ProcessControlFlowGuardPolicy, &guard, sizeof(guard));
+		DWORD code = 1;
+		if (WaitForSingleObject(child.hProcess, 60000) != WAIT_OBJECT_0) {
+			TerminateProcess(child.hProcess, 1);
+		}
+		GetExitCodeProcess(child.hProcess, &code);
+		Check(test, guard.EnableControlFlowGuard != 0, "Control Flow Guard is not on in the second process");
+		Check(test, code == 0, "a thread on a game stack did not survive a handled fault with Control Flow Guard");
+		CloseHandle(child.hThread);
+		CloseHandle(child.hProcess);
+	}
+	DeleteProcThreadAttributeList(list);
+
+	std::printf("[host]    %-48s ok\n", test);
+}
+#endif
+
 int main(int argc, char** argv) {
 	InitSubsystems();
 	if (argc == 2 && std::strcmp(argv[1], "--merge-bench") == 0) {
@@ -5199,6 +5242,14 @@ int main(int argc, char** argv) {
 		return g_failed_tests == 0 ? 0 : 1;
 	}
 #endif
+	if (argc == 2 && std::strcmp(argv[1], "--guest-stacks-only") == 0) {
+#if defined(__x86_64__) || defined(_M_X64)
+		RunTest(TestSmallFiberStacksAndMigration);
+#endif
+		RunTest(TestGuestStackUsesPrivateOwnerMemoryAndCache);
+		RunTest(TestMainEntryUsesGuestStackAndDisablesHostChecks);
+		return g_failed_tests == 0 ? 0 : 1;
+	}
 	if (argc == 2 && std::strcmp(argv[1], "--red-zone-patcher-only") == 0) {
 		RunTest(TestWindowsGuestRedZoneStaticPatcher);
 		return g_failed_tests == 0 ? 0 : 1;
@@ -5235,6 +5286,9 @@ int main(int argc, char** argv) {
 	RunTest(TestSmallerFlexibleMapReusesReleasedHole);
 	RunTest(TestGuestStackUsesPrivateOwnerMemoryAndCache);
 	RunTest(TestMainEntryUsesGuestStackAndDisablesHostChecks);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	RunTest(TestGuestStacksWithControlFlowGuard);
+#endif
 	RunTest(TestFragmentedBackingUnmapRollback);
 	RunTest(TestRuntimeMemoryOwnerLifecycle);
 	RunTest(TestFlexibleMapQueryAndWholeMunmap);

@@ -20,6 +20,8 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🎮 **Radeon RX 570, 580 and 590: two more tries when the driver refuses a shader** (report 246 and the same ones). The game gets
   the same shader with other instructions. **Not tested on such a card yet,** so it may still not start there; the log then
   shows which tries the driver refused (NHL27PIPEREFUSED). Other cards are not affected. By BustaCarl - CrossCrease.
+- 🛡️ **The game no longer closes right after its first picture on PCs where Windows forces Control Flow Guard on**
+  (error 0xc0000409 in ntdll.dll). Nothing changes on other PCs. By BustaCarl - CrossCrease.
 
 ## v0.73.1
 

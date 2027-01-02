@@ -93,6 +93,17 @@ uint64_t LastEntryTimeNs() noexcept {
 
 static thread_local uint64_t g_last_entry_ns = 0;
 
+const uintptr_t g_guest_stack_base = [] {
+	PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY policy {};
+	if (GetProcessMitigationPolicy(GetCurrentProcess(), ProcessControlFlowGuardPolicy, &policy, sizeof(policy)) == 0 ||
+	    policy.EnableControlFlowGuard == 0) {
+		return uintptr_t {0};
+	}
+	SYSTEM_INFO info {};
+	GetSystemInfo(&info);
+	return reinterpret_cast<uintptr_t>(info.lpMaximumApplicationAddress);
+}();
+
 uint64_t LastEntryTimeNs() noexcept {
 	return g_last_entry_ns;
 }
@@ -332,6 +343,10 @@ bool InstallHandler(Handler handler) {
 		g_install_state.store(0, std::memory_order_release);
 		printf("AddVectoredExceptionHandler() failed\n");
 		return false;
+	}
+	if (g_guest_stack_base != 0) {
+		printf("NHL27CFGUARD: Windows enforces Control Flow Guard here, game stacks are allowed\n");
+		std::fflush(stdout);
 	}
 #elif defined(__APPLE__)
 	struct sigaction sa {};
