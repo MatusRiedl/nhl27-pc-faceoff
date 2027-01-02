@@ -58,12 +58,22 @@ void Print(double seconds) {
 	std::fflush(stdout);
 }
 
+// KYTY_UPLOAD_TRACE=3 also prints one line for each full-size picture loaded from game memory (at most 4000 lines):
+// a finished 3D picture loaded again after the game reused its memory shows as tiled noise.
+bool EachLarge() {
+	static const bool each = [] {
+		const char* v = std::getenv("KYTY_UPLOAD_TRACE");
+		return v != nullptr && v[0] == '3';
+	}();
+	return each;
+}
+
 } // namespace
 
 bool Enabled() {
 	static const bool enabled = [] {
 		const char* v = std::getenv("KYTY_UPLOAD_TRACE");
-		return v != nullptr && (v[0] == '1' || v[0] == '2');
+		return v != nullptr && v[0] >= '1' && v[0] <= '3';
 	}();
 	return enabled;
 }
@@ -73,6 +83,17 @@ void Note(const Upload& upload) {
 	std::lock_guard lock(g_mutex);
 	if (g_start == std::chrono::steady_clock::time_point {}) {
 		g_start = now;
+	}
+	static uint32_t lines = 0;
+	if (EachLarge() && upload.width >= 1280 && upload.height >= 700 && lines < 4000) {
+		lines++;
+		const auto wall = std::chrono::system_clock::now().time_since_epoch();
+		std::printf("NHL27UPLOADBIG ms=%lld addr=0x%llx %ux%u fmt=%u bind=%u buffer=%u cpu=%u by=%c size=%llu writer=%llu\n",
+		            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(wall).count()),
+		            static_cast<unsigned long long>(upload.address), upload.width, upload.height, upload.format,
+		            upload.binding, upload.buffer_modified ? 1u : 0u, upload.cpu_dirty ? 1u : 0u, upload.by,
+		            static_cast<unsigned long long>(upload.bytes), static_cast<unsigned long long>(upload.writer_size));
+		std::fflush(stdout);
 	}
 	// Two images can share an address with another size or format.
 	const auto key = upload.address ^ (static_cast<uint64_t>(upload.width) << 40u) ^
