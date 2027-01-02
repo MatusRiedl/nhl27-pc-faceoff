@@ -3,6 +3,7 @@
 #include "common/archive.h"
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/nhlHeadList.h"
 #include "common/pakOverlay.h"
 #include "common/platform/sysFileIO.h"
 #include "common/platform/sysTimer.h"
@@ -67,6 +68,7 @@ struct File::FilePrivate {
 	sys_file_t*                  f;
 	std::unique_ptr<ArchiveFile> archive;
 	std::unique_ptr<PakFile>     pak; // a file served from the game's pak overlay (read only)
+	bool                         nhl_menu = false; // NhlHeadList may change what is read
 };
 
 File::File(): m_p(std::make_unique<FilePrivate>()) {
@@ -125,7 +127,10 @@ bool File::Open(const std::filesystem::path& name, Mode mode) {
 	}
 
 	switch (mode) {
-		case Mode::Read: m_p->f = SysFileOpenR(name); break;
+		case Mode::Read:
+			m_p->f        = SysFileOpenR(name);
+			m_p->nhl_menu = NhlHeadList::IsMenuFile(name);
+			break;
 		case Mode::Write: m_p->f = SysFileOpenW(name); break;
 		case Mode::ReadWrite:
 		case Mode::WriteRead: m_p->f = SysFileOpenRw(name); break;
@@ -135,7 +140,8 @@ bool File::Open(const std::filesystem::path& name, Mode mode) {
 		Close();
 		// Not on disk: the game's pak overlay may hold it.
 		if (mode == Mode::Read) {
-			m_p->pak = PakOverlay::Open(name);
+			m_p->pak      = PakOverlay::Open(name);
+			m_p->nhl_menu = m_p->pak != nullptr && NhlHeadList::IsMenuFile(name);
 			return m_p->pak != nullptr;
 		}
 		return false;
@@ -171,6 +177,7 @@ bool File::CreateInMem() {
 }
 
 void File::Close() {
+	m_p->nhl_menu = false;
 	m_p->archive.reset();
 	m_p->pak.reset();
 	if (m_p->f != nullptr) {
@@ -281,6 +288,21 @@ void File::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 
 	if (m_p->archive != nullptr) {
 		m_p->archive->Read(data, size, bytes_read);
+		return;
+	}
+
+	if (m_p->nhl_menu) {
+		const auto offset = Tell();
+		uint32_t   got    = 0;
+		if (m_p->pak != nullptr) {
+			m_p->pak->Read(data, size, &got);
+		} else {
+			SysFileRead(data, size, *m_p->f, &got);
+		}
+		NhlHeadList::PatchRead(m_file_name, offset, data, got);
+		if (bytes_read != nullptr) {
+			*bytes_read = got;
+		}
 		return;
 	}
 

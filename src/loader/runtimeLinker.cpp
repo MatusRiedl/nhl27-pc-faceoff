@@ -18,6 +18,7 @@
 #include "common/threads.h"
 #include "common/virtualMemory.h"
 #include "common/experiments.h"
+#include "common/nhlHeadList.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/renderer/cache/bufferCache.h"
 #include "graphics/host_gpu/pageManager.h"
@@ -610,7 +611,35 @@ struct NhlCodeLink {
 	uint32_t target;
 };
 
-// Puts code of our own in a page behind the game's modules and lets the 7-byte instruction at eboot+site jump there.
+int32_t NhlDistance(uint64_t from, uint64_t to) {
+	return static_cast<int32_t>(to - from);
+}
+
+constexpr uint64_t NhlCodePageSize = 0x4000;
+
+// Puts code of our own in a page behind the game's modules, in reach of a 32-bit jump, and fills in its links.
+// Returns the address of the page, or 0.
+uint64_t NhlPlaceCode(uint64_t eboot_base, std::span<const uint8_t> code, std::span<const NhlCodeLink> links, const char* what,
+                      const char* page_name) {
+	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
+	    eboot_base + 0x40000000u, NhlCodePageSize, Common::VirtualMemory::Mode::ExecuteReadWrite, page_name);
+	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
+		if (page != 0) {
+			Libs::LibKernel::Memory::FreeGuestMemory(page, NhlCodePageSize);
+		}
+		::printf("%s: not patched: no memory near the game's code\n", what);
+		return 0;
+	}
+	std::memcpy(reinterpret_cast<void*>(page), code.data(), code.size());
+	for (const auto& link: links) {
+		const int32_t value = NhlDistance(page + link.at + sizeof(int32_t), eboot_base + link.target);
+		std::memcpy(reinterpret_cast<void*>(page + link.at), &value, sizeof(value));
+	}
+	Common::VirtualMemory::FlushInstructionCache(page, code.size());
+	return page;
+}
+
+// Puts code of our own behind the game's modules and lets the 7-byte instruction at eboot+site jump there.
 // `code` holds that instruction too and ends with the jump back. `expected` are the game's bytes around the
 // place, with the instruction at byte NhlSiteInExpected; if they differ, nothing changes.
 constexpr size_t NhlSiteInExpected = 16;
@@ -618,10 +647,9 @@ constexpr size_t NhlSiteSize       = 7;
 
 bool NhlInsertCode(uint64_t eboot_base, uint64_t site, std::span<const uint8_t> expected, std::span<const uint8_t> code,
                    std::span<const NhlCodeLink> links, const char* what, const char* page_name) {
-	constexpr uint64_t PageSize     = 0x4000;
-	const uint64_t     address      = eboot_base + site;
-	const uint64_t     compared     = address - NhlSiteInExpected;
-	const auto         offset_print = static_cast<unsigned long long>(site);
+	const uint64_t address      = eboot_base + site;
+	const uint64_t compared     = address - NhlSiteInExpected;
+	const auto     offset_print = static_cast<unsigned long long>(site);
 	if (!Common::VirtualMemory::IsReadable(compared, expected.size())) {
 		::printf("%s: not patched: eboot+0x%llx is not readable\n", what, offset_print);
 		return false;
@@ -630,29 +658,15 @@ bool NhlInsertCode(uint64_t eboot_base, uint64_t site, std::span<const uint8_t> 
 		::printf("%s: not patched: the bytes at eboot+0x%llx differ (other game version?)\n", what, offset_print);
 		return false;
 	}
-	// In reach of a 32-bit jump.
-	const uint64_t page = Libs::LibKernel::Memory::AllocateRuntimeMemory(
-	    eboot_base + 0x40000000u, PageSize, Common::VirtualMemory::Mode::ExecuteReadWrite, page_name);
-	if (page == 0 || page < eboot_base || page - eboot_base > 0x7fff0000u) {
-		if (page != 0) {
-			Libs::LibKernel::Memory::FreeGuestMemory(page, PageSize);
-		}
-		::printf("%s: not patched: no memory near the game's code\n", what);
+	const uint64_t page = NhlPlaceCode(eboot_base, code, links, what, page_name);
+	if (page == 0) {
 		return false;
 	}
-	const auto distance = [](uint64_t from, uint64_t to) { return static_cast<int32_t>(to - from); };
-	std::memcpy(reinterpret_cast<void*>(page), code.data(), code.size());
-	for (const auto& link: links) {
-		const int32_t value = distance(page + link.at + sizeof(int32_t), eboot_base + link.target);
-		std::memcpy(reinterpret_cast<void*>(page + link.at), &value, sizeof(value));
-	}
-	Common::VirtualMemory::FlushInstructionCache(page, code.size());
-
 	uint8_t       jump[NhlSiteSize] = {0xe9, 0, 0, 0, 0, 0x66, 0x90}; // jmp page; nop
-	const int32_t value             = distance(address + 5, page);
+	const int32_t value             = NhlDistance(address + 5, page);
 	std::memcpy(jump + 1, &value, sizeof(value));
 	if (!NhlWriteCode(address, jump, sizeof(jump), what)) {
-		Libs::LibKernel::Memory::FreeGuestMemory(page, PageSize);
+		Libs::LibKernel::Memory::FreeGuestMemory(page, NhlCodePageSize);
 		return false;
 	}
 	return true;
@@ -853,6 +867,360 @@ void NhlPatchGoalieAverages(uint64_t eboot_base) {
 	if (NhlInsertCode(eboot_base, Site, Expected, Code, Links, "NHL27GOALIE", "nhl_goalie_averages")) {
 		::printf("NHL27GOALIE: the goalie list works out save percentage and goals-against average from the sums\n");
 	}
+}
+
+// The game's own player editor in Franchise Mode (off by default, KYTY_NHL_FRANCHISE_PLAYER_EDITOR=1 turns it on; NHL 27
+// PPSA34063 v01.003.001, other versions are left alone because the bytes are checked first). The game has this editor in
+// Franchise Mode, but most of it is locked there. Seven parts that belong together:
+// - Unlock: the editor has two developer switches, "Force all objects to be enabled" and "... unlocked", both off. When the
+//   editor loads and when it opens, the game looks up its mode (eboot+0x41f8230). Both switches are now set there: on in
+//   the modes LEAGUE_EDITPLAYER_GOALIE and LEAGUE_EDITPLAYER_SKATER of Franchise Mode, off in every other mode, as the
+//   game has them. Only code of the editor reads them.
+// - Changed values stay: at the end of a season the game keeps each value between two limits, and it computes some values
+//   again from a base value. The editor wrote only the value itself. Base value and limits now follow it.
+// - No crash when a goalie gets a new name: the list of names for the commentary does not exist for goalies, and the
+//   game read from address 7. A missing list now counts as empty.
+// - The date of birth is saved: in Franchise Mode the editor hands only height and weight to the bio of the player when it
+//   saves. The bio takes the date as well, so it is handed over too. Month and day are counted from 0 there, as they are
+//   stored: the game adds 1 to each when it reads them and does not take it off when it writes them.
+// - Nobody becomes a rookie again: after saving, the game can give an edited player under 26 (on 16 September 2026)
+//   the status of a rookie, unless the year of birth is locked, as it is in Franchise Mode. It is not locked any more, so
+//   this step is now skipped there in another way.
+// - All heads: the editor lists only the player's own head and a grey bust, see common/nhlHeadList.cpp.
+// - Seven tiles without a page in Franchise Mode stay grey. Who opened one could not get back.
+// Changed players are saved in the franchise and stay as they are when the setting is off again. Nothing happens in an
+// online start.
+void NhlPatchFranchisePlayerEditor(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_FRANCHISE_PLAYER_EDITOR");
+	if (env == nullptr || env[0] != '1' || eboot_base == 0) {
+		return;
+	}
+	if (NhlOnlineStart()) {
+		::printf("NHL27EDITOR: not patched: online start\n");
+		return;
+	}
+	// An instruction of the game that becomes a call (0xe8) or jump (0xe9) to Code + target, filled up with NOPs.
+	// `expected` are the game's bytes around it, with the instruction at byte PlaceInExpected.
+	constexpr size_t PlaceInExpected = 8;
+	struct Place {
+		uint32_t offset;
+		uint8_t  size;
+		uint8_t  opcode;
+		uint32_t target;
+		uint8_t  expected[24];
+	};
+	static constexpr uint8_t Code[0x3e0] = {
+	    // +0x0: set while the editor of a franchise save takes over its changes
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    // +0x10: the editor takes over its changes
+	    0x48, 0x8b, 0x05, 0x00, 0x00, 0x00, 0x00,              // mov rax, ForceEnable
+	    0x8a, 0x40, 0x29,                                      // mov al, byte ptr [rax + 0x29]
+	    0x88, 0x05, 0xe0, 0xff, 0xff, 0xff,                    // mov byte ptr [+0x0], al
+	    0x48, 0x8b, 0x07,                                      // mov rax, qword ptr [rdi]
+	    0x48, 0x83, 0xec, 0x08,                                // sub rsp, 8
+	    0xff, 0x50, 0x08,                                      // call qword ptr [rax + 8]
+	    0x48, 0x83, 0xc4, 0x08,                                // add rsp, 8
+	    0xc6, 0x05, 0xcb, 0xff, 0xff, 0xff, 0x00,              // mov byte ptr [+0x0], 0
+	    0xc3,                                                  // ret
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    // +0x80: a player value is set: rdi = values, esi = field, dl = new value
+	    0x80, 0x3d, 0x79, 0xff, 0xff, 0xff, 0x00,              // cmp byte ptr [+0x0], 0
+	    0x0f, 0x84, 0x7b, 0x01, 0x00, 0x00,                    // je +0x208
+	    0x51,                                                  // push rcx
+	    0x41, 0x50,                                            // push r8
+	    0x41, 0x51,                                            // push r9
+	    0x89, 0xf0,                                            // mov eax, esi
+	    0x66, 0x83, 0xbf, 0xad, 0x00, 0x00, 0x00, 0xff,        // cmp word ptr [rdi + 0xad], -1
+	    0x74, 0x58,                                            // je +0xf6
+	    0x0f, 0xb6, 0x4f, 0xf0,                                // movzx ecx, byte ptr [rdi - 0x10]
+	    0x83, 0xf9, 0x03,                                      // cmp ecx, 3
+	    0x0f, 0x87, 0x58, 0x01, 0x00, 0x00,                    // ja +0x203
+	    0x83, 0xf8, 0x56,                                      // cmp eax, 0x56
+	    0x0f, 0x84, 0x0d, 0x01, 0x00, 0x00,                    // je +0x1c1
+	    0x8d, 0x48, 0xfe,                                      // lea ecx, [rax - 2]
+	    0x83, 0xf9, 0x03,                                      // cmp ecx, 3
+	    0x0f, 0x86, 0x91, 0x00, 0x00, 0x00,                    // jbe +0x151
+	    0x83, 0xf8, 0x07,                                      // cmp eax, 7
+	    0x0f, 0x82, 0x3a, 0x01, 0x00, 0x00,                    // jb +0x203
+	    0x83, 0xf8, 0x09,                                      // cmp eax, 9
+	    0x0f, 0x86, 0x8d, 0x00, 0x00, 0x00,                    // jbe +0x15f
+	    0x83, 0xf8, 0x0b,                                      // cmp eax, 0xb
+	    0x0f, 0x84, 0x84, 0x00, 0x00, 0x00,                    // je +0x15f
+	    0x8d, 0x48, 0xa2,                                      // lea ecx, [rax - 0x5e]
+	    0x83, 0xf9, 0x11,                                      // cmp ecx, 0x11
+	    0x76, 0x05,                                            // jbe +0xe8
+	    0xe9, 0x1b, 0x01, 0x00, 0x00,                          // jmp +0x203
+	    0x41, 0xb8, 0x4f, 0x00, 0x00, 0x00,                    // mov r8d, 0x4f
+	    0x41, 0xbb, 0x3d, 0x00, 0x00, 0x00,                    // mov r11d, 0x3d
+	    0xeb, 0x75,                                            // jmp +0x16b
+	    0x83, 0xf8, 0x56,                                      // cmp eax, 0x56
+	    0x0f, 0x84, 0xc2, 0x00, 0x00, 0x00,                    // je +0x1c1
+	    0x8d, 0x48, 0xfe,                                      // lea ecx, [rax - 2]
+	    0x83, 0xf9, 0x03,                                      // cmp ecx, 3
+	    0x76, 0x4a,                                            // jbe +0x151
+	    0x83, 0xf8, 0x07,                                      // cmp eax, 7
+	    0x0f, 0x82, 0xf3, 0x00, 0x00, 0x00,                    // jb +0x203
+	    0x83, 0xf8, 0x0b,                                      // cmp eax, 0xb
+	    0x76, 0x4a,                                            // jbe +0x15f
+	    0x83, 0xf8, 0x5e,                                      // cmp eax, 0x5e
+	    0x0f, 0x82, 0xe5, 0x00, 0x00, 0x00,                    // jb +0x203
+	    0x83, 0xf8, 0x62,                                      // cmp eax, 0x62
+	    0x76, 0x20,                                            // jbe +0x143
+	    0x83, 0xf8, 0x63,                                      // cmp eax, 0x63
+	    0x0f, 0x84, 0xd7, 0x00, 0x00, 0x00,                    // je +0x203
+	    0x83, 0xf8, 0x6b,                                      // cmp eax, 0x6b
+	    0x0f, 0x87, 0xce, 0x00, 0x00, 0x00,                    // ja +0x203
+	    0x41, 0xb8, 0x35, 0x00, 0x00, 0x00,                    // mov r8d, 0x35
+	    0x41, 0xbb, 0x27, 0x00, 0x00, 0x00,                    // mov r11d, 0x27
+	    0xeb, 0x28,                                            // jmp +0x16b
+	    0x41, 0xb8, 0x36, 0x00, 0x00, 0x00,                    // mov r8d, 0x36
+	    0x41, 0xbb, 0x27, 0x00, 0x00, 0x00,                    // mov r11d, 0x27
+	    0xeb, 0x1a,                                            // jmp +0x16b
+	    0x41, 0xb8, 0x2b, 0x00, 0x00, 0x00,                    // mov r8d, 0x2b
+	    0x41, 0xbb, 0x21, 0x00, 0x00, 0x00,                    // mov r11d, 0x21
+	    0xeb, 0x0c,                                            // jmp +0x16b
+	    0x41, 0xb8, 0x2a, 0x00, 0x00, 0x00,                    // mov r8d, 0x2a
+	    0x41, 0xbb, 0x21, 0x00, 0x00, 0x00,                    // mov r11d, 0x21
+	    0x44, 0x0f, 0xb6, 0x14, 0x07,                          // movzx r10d, byte ptr [rdi + rax]
+	    0x44, 0x0f, 0xb6, 0xca,                                // movzx r9d, dl
+	    0x45, 0x29, 0xd1,                                      // sub r9d, r10d
+	    0x0f, 0x84, 0x86, 0x00, 0x00, 0x00,                    // je +0x203
+	    0x49, 0x01, 0xc0,                                      // add r8, rax
+	    0x42, 0x0f, 0xb6, 0x0c, 0x07,                          // movzx ecx, byte ptr [rdi + r8]
+	    0x44, 0x89, 0xd0,                                      // mov eax, r10d
+	    0x29, 0xc8,                                            // sub eax, ecx
+	    0x83, 0xf8, 0x0f,                                      // cmp eax, 0xf
+	    0x7f, 0x74,                                            // jg +0x203
+	    0x83, 0xf8, 0xf1,                                      // cmp eax, -0xf
+	    0x7c, 0x6f,                                            // jl +0x203
+	    0x44, 0x01, 0xc9,                                      // add ecx, r9d
+	    0x85, 0xc9,                                            // test ecx, ecx
+	    0x79, 0x02,                                            // jns +0x19d
+	    0x31, 0xc9,                                            // xor ecx, ecx
+	    0x83, 0xf9, 0x63,                                      // cmp ecx, 0x63
+	    0x7e, 0x05,                                            // jle +0x1a7
+	    0xb9, 0x63, 0x00, 0x00, 0x00,                          // mov ecx, 0x63
+	    0x42, 0x88, 0x0c, 0x07,                                // mov byte ptr [rdi + r8], cl
+	    0x4d, 0x29, 0xd8,                                      // sub r8, r11
+	    0x0f, 0xb6, 0xca,                                      // movzx ecx, dl
+	    0x83, 0xf9, 0x63,                                      // cmp ecx, 0x63
+	    0x7e, 0x05,                                            // jle +0x1bb
+	    0xb9, 0x63, 0x00, 0x00, 0x00,                          // mov ecx, 0x63
+	    0x42, 0x88, 0x0c, 0x07,                                // mov byte ptr [rdi + r8], cl
+	    0xeb, 0x42,                                            // jmp +0x203
+	    0x44, 0x0f, 0xb6, 0x57, 0x56,                          // movzx r10d, byte ptr [rdi + 0x56]
+	    0x44, 0x0f, 0xb6, 0xca,                                // movzx r9d, dl
+	    0x45, 0x29, 0xd1,                                      // sub r9d, r10d
+	    0x74, 0x34,                                            // je +0x203
+	    0x0f, 0xb6, 0x4f, 0x07,                                // movzx ecx, byte ptr [rdi + 7]
+	    0x44, 0x01, 0xc9,                                      // add ecx, r9d
+	    0x85, 0xc9,                                            // test ecx, ecx
+	    0x79, 0x02,                                            // jns +0x1dc
+	    0x31, 0xc9,                                            // xor ecx, ecx
+	    0x83, 0xf9, 0x63,                                      // cmp ecx, 0x63
+	    0x7e, 0x05,                                            // jle +0x1e6
+	    0xb9, 0x63, 0x00, 0x00, 0x00,                          // mov ecx, 0x63
+	    0x88, 0x4f, 0x07,                                      // mov byte ptr [rdi + 7], cl
+	    0x0f, 0xb6, 0x4f, 0x31,                                // movzx ecx, byte ptr [rdi + 0x31]
+	    0x44, 0x01, 0xc9,                                      // add ecx, r9d
+	    0x85, 0xc9,                                            // test ecx, ecx
+	    0x79, 0x02,                                            // jns +0x1f6
+	    0x31, 0xc9,                                            // xor ecx, ecx
+	    0x83, 0xf9, 0x63,                                      // cmp ecx, 0x63
+	    0x7e, 0x05,                                            // jle +0x200
+	    0xb9, 0x63, 0x00, 0x00, 0x00,                          // mov ecx, 0x63
+	    0x88, 0x4f, 0x31,                                      // mov byte ptr [rdi + 0x31], cl
+	    0x41, 0x59,                                            // pop r9
+	    0x41, 0x58,                                            // pop r8
+	    0x59,                                                  // pop rcx
+	    0x89, 0xf0,                                            // mov eax, esi
+	    0x88, 0x14, 0x07,                                      // mov byte ptr [rdi + rax], dl
+	    0xc3,                                                  // ret
+	    0x00, 0x00,
+	    // +0x210: editor mode: unlock in the two modes of Franchise Mode only
+	    0x48, 0x83, 0xec, 0x08,                                // sub rsp, 8
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // call GetEditorMode
+	    0x8d, 0x48, 0xed,                                      // lea ecx, [rax - 0x13]
+	    0x83, 0xf9, 0x02,                                      // cmp ecx, 2
+	    0x0f, 0x92, 0xc1,                                      // setb cl
+	    0x48, 0x8b, 0x15, 0x00, 0x00, 0x00, 0x00,              // mov rdx, ForceEnable
+	    0x88, 0x4a, 0x29,                                      // mov byte ptr [rdx + 0x29], cl
+	    0x48, 0x8b, 0x15, 0x00, 0x00, 0x00, 0x00,              // mov rdx, ForceUnlock
+	    0x88, 0x4a, 0x29,                                      // mov byte ptr [rdx + 0x29], cl
+	    0x48, 0x83, 0xc4, 0x08,                                // add rsp, 8
+	    0xc3,                                                  // ret
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    0x00, 0x00, 0x00, 0x00, 0x00,
+	    // +0x250: name of the commentary: a missing list counts as empty
+	    0x48, 0x8b, 0x46, 0x10,                                // mov rax, qword ptr [rsi + 0x10]
+	    0x48, 0x85, 0xc0,                                      // test rax, rax
+	    0x75, 0x04,                                            // jne +0x25d
+	    0x48, 0x8b, 0x46, 0x08,                                // mov rax, qword ptr [rsi + 8]
+	    0xc5, 0xf8, 0x57, 0xc0,                                // vxorps xmm0, xmm0, xmm0
+	    0xc5, 0xf8, 0x11, 0x03,                                // vmovups xmmword ptr [rbx], xmm0
+	    0x48, 0xc7, 0x43, 0x10, 0x00, 0x00, 0x00, 0x00,        // mov qword ptr [rbx + 0x10], 0
+	    0x48, 0x89, 0x43, 0x18,                                // mov qword ptr [rbx + 0x18], rax
+	    0xc7, 0x43, 0x20, 0x00, 0x00, 0x00, 0x00,              // mov dword ptr [rbx + 0x20], 0
+	    0x48, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00,              // lea rax, eboot+0xd82f8ab
+	    0x48, 0x89, 0x43, 0x28,                                // mov qword ptr [rbx + 0x28], rax
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          // jmp back
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	    // +0x290: state of a tile: the tiles without a page stay grey
+	    0x8b, 0x8b, 0xa4, 0x00, 0x00, 0x00,                    // mov ecx, dword ptr [rbx + 0xa4]
+	    0x81, 0xf9, 0xe6, 0x55, 0x0f, 0x00,                    // cmp ecx, 0xf55e6
+	    0x74, 0x3d,                                            // je +0x2db
+	    0x81, 0xf9, 0xdd, 0x55, 0x0f, 0x00,                    // cmp ecx, 0xf55dd
+	    0x74, 0x35,                                            // je +0x2db
+	    0x81, 0xf9, 0xc3, 0x59, 0x0f, 0x00,                    // cmp ecx, 0xf59c3
+	    0x74, 0x2d,                                            // je +0x2db
+	    0x81, 0xf9, 0xc4, 0x59, 0x0f, 0x00,                    // cmp ecx, 0xf59c4
+	    0x74, 0x25,                                            // je +0x2db
+	    0x81, 0xf9, 0xc5, 0x3e, 0x0f, 0x00,                    // cmp ecx, 0xf3ec5
+	    0x74, 0x1d,                                            // je +0x2db
+	    0x81, 0xf9, 0xce, 0x3e, 0x0f, 0x00,                    // cmp ecx, 0xf3ece
+	    0x74, 0x15,                                            // je +0x2db
+	    0x81, 0xf9, 0xd2, 0x3e, 0x0f, 0x00,                    // cmp ecx, 0xf3ed2
+	    0x74, 0x0d,                                            // je +0x2db
+	    0x49, 0x8b, 0x4f, 0x40,                                // mov rcx, qword ptr [r15 + 0x40]
+	    0x80, 0x79, 0x29, 0x00,                                // cmp byte ptr [rcx + 0x29], 0
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          // jmp back
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          // jmp keep "Disabled"
+	    // +0x2e0: save: the date of birth is handed over as well, rdi = bio, xmm0 = height, r13d = mode
+	    0x53,                                                  // push rbx
+	    0x41, 0x56,                                            // push r14
+	    0x41, 0x57,                                            // push r15
+	    0x49, 0x89, 0xff,                                      // mov r15, rdi
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // call SetFloat
+	    0x41, 0x8d, 0x45, 0xed,                                // lea eax, [r13 - 0x13]
+	    0x83, 0xf8, 0x02,                                      // cmp eax, 2
+	    0x73, 0x61,                                            // jae +0x357
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              // lea rsi, "BirthYearSelectable"
+	    0xe8, 0x5b, 0x00, 0x00, 0x00,                          // call +0x35d
+	    0x8d, 0x48, 0xff,                                      // lea ecx, [rax - 1]
+	    0x81, 0xf9, 0xc8, 0x00, 0x00, 0x00,                    // cmp ecx, 0xc8
+	    0x73, 0x4a,                                            // jae +0x357
+	    0x41, 0x89, 0xc6,                                      // mov r14d, eax
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              // lea rsi, "BirthMonthSelectable"
+	    0xe8, 0x41, 0x00, 0x00, 0x00,                          // call +0x35d
+	    0x83, 0xf8, 0x0c,                                      // cmp eax, 0xc
+	    0x73, 0x36,                                            // jae +0x357
+	    0x89, 0xc3,                                            // mov ebx, eax
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              // lea rsi, "BirthDaySelectable"
+	    0xe8, 0x2e, 0x00, 0x00, 0x00,                          // call +0x35d
+	    0x83, 0xf8, 0x1f,                                      // cmp eax, 0x1f
+	    0x73, 0x23,                                            // jae +0x357
+	    0x45, 0x69, 0xf6, 0x10, 0x27, 0x00, 0x00,              // imul r14d, r14d, 0x2710
+	    0x6b, 0xdb, 0x64,                                      // imul ebx, ebx, 0x64
+	    0x44, 0x01, 0xf3,                                      // add ebx, r14d
+	    0x8d, 0x94, 0x18, 0xc0, 0xea, 0x21, 0x01,              // lea edx, [rax + rbx + 0x121eac0]
+	    0x4c, 0x89, 0xff,                                      // mov rdi, r15
+	    0x48, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00,              // lea rsi, "BirthDate"
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // call SetInt
+	    0x41, 0x5f,                                            // pop r15
+	    0x41, 0x5e,                                            // pop r14
+	    0x5b,                                                  // pop rbx
+	    0xc3,                                                  // ret
+	    // +0x35d: number of the chosen entry, rsi = list, -1 = no such list
+	    0x48, 0x83, 0xec, 0x08,                                // sub rsp, 8
+	    0x44, 0x89, 0xef,                                      // mov edi, r13d
+	    0x48, 0x8d, 0x55, 0x98,                                // lea rdx, [rbp - 0x68]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // call AddProSkaterOrProGoalie
+	    0x48, 0x8d, 0x75, 0x98,                                // lea rsi, [rbp - 0x68]
+	    0x80, 0x7d, 0xa7, 0x00,                                // cmp byte ptr [rbp - 0x59], 0
+	    0x79, 0x04,                                            // jns +0x37b
+	    0x48, 0x8b, 0x75, 0x98,                                // mov rsi, qword ptr [rbp - 0x68]
+	    0x48, 0x8b, 0x85, 0x50, 0xff, 0xff, 0xff,              // mov rax, qword ptr [rbp - 0xb0]
+	    0x48, 0x8b, 0xb8, 0xa0, 0x00, 0x00, 0x00,              // mov rdi, qword ptr [rax + 0xa0]
+	    0xe8, 0x00, 0x00, 0x00, 0x00,                          // call FindSelectable
+	    0x48, 0x85, 0xc0,                                      // test rax, rax
+	    0x74, 0x20,                                            // je +0x3b3
+	    0x48, 0x8b, 0x80, 0x40, 0x02, 0x00, 0x00,              // mov rax, qword ptr [rax + 0x240]
+	    0x48, 0x85, 0xc0,                                      // test rax, rax
+	    0x74, 0x14,                                            // je +0x3b3
+	    0x48, 0x8b, 0x80, 0x30, 0x03, 0x00, 0x00,              // mov rax, qword ptr [rax + 0x330]
+	    0x48, 0x85, 0xc0,                                      // test rax, rax
+	    0x74, 0x08,                                            // je +0x3b3
+	    0x8b, 0x40, 0x1c,                                      // mov eax, dword ptr [rax + 0x1c]
+	    0x48, 0x83, 0xc4, 0x08,                                // add rsp, 8
+	    0xc3,                                                  // ret
+	    0x83, 0xc8, 0xff,                                      // or eax, 0xffffffff
+	    0x48, 0x83, 0xc4, 0x08,                                // add rsp, 8
+	    0xc3,                                                  // ret
+	    // +0x3bb: after saving: new rookie status? r14 = flow, returns "no answer" in Franchise Mode
+	    0x49, 0x8b, 0x86, 0xa0, 0x00, 0x00, 0x00,              // mov rax, qword ptr [r14 + 0xa0]
+	    0x8b, 0x80, 0x88, 0x00, 0x00, 0x00,                    // mov eax, dword ptr [rax + 0x88]
+	    0x83, 0xe8, 0x13,                                      // sub eax, 0x13
+	    0x83, 0xf8, 0x02,                                      // cmp eax, 2
+	    0x73, 0x03,                                            // jae +0x3d3
+	    0x31, 0xc0,                                            // xor eax, eax
+	    0xc3,                                                  // ret
+	    0xe9, 0x00, 0x00, 0x00, 0x00,                          // jmp Has
+	    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	};
+	static constexpr NhlCodeLink Links[] = {
+	    {0x13, 0xfa40608}, {0x215, 0x41f8230}, {0x225, 0xfa40608}, {0x22f, 0xfa40650},
+	    {0x27b, 0xd82f8ab}, {0x284, 0x41e0660}, {0x2d7, 0x41c0931}, {0x2dc, 0x41c0933},
+	    {0x2e9, 0x3667d20}, {0x2f9, 0xdbc516b}, {0x313, 0xd9de85a}, {0x326, 0xd865a8a},
+	    {0x34e, 0xdd4bcd2}, {0x353, 0x3667c10}, {0x369, 0x42caf10}, {0x38a, 0x422ce80},
+	    {0x3d4, 0x15ab9b0},
+	};
+	static constexpr Place Places[] = {
+	    {0x41e064e, 6, 0xe9, 0x250,
+	     {0x8b, 0x52, 0x10, 0x48, 0x85, 0xd2, 0x75, 0xc2, 0x89, 0xfa, 0x48, 0x8b,
+	      0x14, 0xd0, 0x48, 0x8b, 0x52, 0x08, 0x48, 0x89, 0xdf, 0xe8, 0xb0, 0x1a}},
+	    {0x41c0929, 8, 0xe9, 0x290,
+	     {0x82, 0x08, 0x00, 0x83, 0xf8, 0x02, 0x75, 0x0a, 0x49, 0x8b, 0x4f, 0x40,
+	      0x80, 0x79, 0x29, 0x00, 0x75, 0xcf, 0x83, 0xf8, 0x08, 0x72, 0xb8, 0x83}},
+	    {0x4228eaa, 6, 0xe8, 0x10,
+	     {0xff, 0x48, 0x8d, 0x8d, 0x30, 0xff, 0xff, 0xff, 0x48, 0x8b, 0x07, 0xff,
+	      0x50, 0x08, 0x48, 0x8b, 0xb5, 0x00, 0xff, 0xff, 0xff, 0x48, 0x85, 0xf6}},
+	    {0x4342f65, 6, 0xe9, 0x80,
+	     {0xc3, 0x89, 0x97, 0xe8, 0x00, 0x00, 0x00, 0xc3, 0x89, 0xf0, 0x88, 0x14,
+	      0x07, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48, 0x8d, 0x0d, 0x71, 0xd2}},
+	    {0x43367ea, 6, 0xe9, 0x80,
+	     {0xc3, 0x89, 0x97, 0xbc, 0x00, 0x00, 0x00, 0xc3, 0x89, 0xf0, 0x88, 0x14,
+	      0x07, 0xc3, 0x48, 0x8d, 0x0d, 0xb1, 0x99, 0x4c, 0x0a, 0x48, 0x89, 0xf0}},
+	    {0x55c4132, 5, 0xe8, 0x2e0,
+	     {0x03, 0x00, 0x00, 0xc5, 0x82, 0x2a, 0x40, 0x1c, 0xe8, 0xe9, 0x3b, 0x0a,
+	      0xfe, 0x48, 0x8d, 0x35, 0xb5, 0xf6, 0x7a, 0x08, 0x44, 0x89, 0xef, 0x4c}},
+	    {0x55c6fb1, 5, 0xe8, 0x3bb,
+	     {0x35, 0x64, 0x13, 0x2e, 0x08, 0x4c, 0x89, 0xff, 0xe8, 0xfa, 0x49, 0xfe,
+	      0xfb, 0x84, 0xc0, 0x0f, 0x84, 0x6a, 0x06, 0x00, 0x00, 0x83, 0xe3, 0x04}},
+	    {0x4e24aa5, 5, 0xe8, 0x210,
+	     {0xe8, 0x2e, 0x47, 0x78, 0xfc, 0x48, 0x89, 0xc7, 0xe8, 0x86, 0x37, 0x3d,
+	      0xff, 0x89, 0xc7, 0xe8, 0x0f, 0x50, 0x3c, 0xff, 0x48, 0x8d, 0x7d, 0xa8}},
+	    {0x4e2506d, 5, 0xe8, 0x210,
+	     {0xe8, 0x66, 0x41, 0x78, 0xfc, 0x48, 0x89, 0xc7, 0xe8, 0xbe, 0x31, 0x3d,
+	      0xff, 0x89, 0xc7, 0x89, 0xc3, 0xe8, 0x15, 0x22, 0x3a, 0xff, 0x89, 0xdf}},
+	};
+	// The two places that unlock the editor come last, when everything that protects it is there.
+	for (const auto& place: Places) {
+		const uint64_t compared = eboot_base + place.offset - PlaceInExpected;
+		if (!Common::VirtualMemory::IsReadable(compared, sizeof(place.expected)) ||
+		    std::memcmp(reinterpret_cast<const void*>(compared), place.expected, sizeof(place.expected)) != 0) {
+			::printf("NHL27EDITOR: not patched: the bytes at eboot+0x%x differ (other game version?)\n", place.offset);
+			return;
+		}
+	}
+	const uint64_t page = NhlPlaceCode(eboot_base, Code, Links, "NHL27EDITOR", "nhl_franchise_editor");
+	if (page == 0) {
+		return;
+	}
+	for (const auto& place: Places) {
+		const uint64_t address = eboot_base + place.offset;
+		const int32_t  value   = NhlDistance(address + 5, page + place.target);
+		uint8_t        code[8] = {place.opcode, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+		std::memcpy(code + 1, &value, sizeof(value));
+		if (!NhlWriteCode(address, code, place.size, "NHL27EDITOR")) {
+			return;
+		}
+	}
+	Common::NhlHeadList::Enable();
+	::printf("NHL27EDITOR: the player editor is unlocked in Franchise Mode\n");
 }
 
 // World of CHEL, line-up before a match (NHL 27 PPSA34063 v01.003.001): computer players stood in a T-pose.
@@ -2943,6 +3311,7 @@ void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patch
 	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchCardSeasonStats(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchGoalieAverages(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchFranchisePlayerEditor(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseLive::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	Libs::CrossCreaseSocial::Start(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
