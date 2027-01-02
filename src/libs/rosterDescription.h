@@ -240,19 +240,15 @@ private:
 		}
 		if (!length || length != frame.size() - pos) return;
 		auto rows = frame.substr(pos, length - 1);
-		std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
+		// With error texts it does not throw: Linux and macOS build without exceptions.
+		std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert(std::string {}, std::u16string {});
 		while (!rows.empty() && m_page.size() < 100) {
 			const auto row = rows.substr(0, rows.find('\n'));
 			const auto a = row.find('\t'), b = row.rfind('\t');
 			if (!a || a == b || row.size() > 4096) return;
 			const auto raw = row.substr(b + 1);
-			std::u16string text;
-			try {
-				text = convert.from_bytes(raw.data(), raw.data() + raw.size());
-			} catch (const std::range_error&) {
-				return;
-			}
-			if (text.size() > MaxLength || convert.converted() != raw.size()) return;
+			auto text = convert.from_bytes(raw.data(), raw.data() + raw.size());
+			if (text.empty() != raw.empty() || text.size() > MaxLength || convert.converted() != raw.size()) return;
 			m_page.push_back({std::string(row.substr(0, a)), std::string(row.substr(a + 1, b - a - 1)), std::move(text)});
 			if (row.size() == rows.size()) break;
 			rows.remove_prefix(row.size() + 1);
