@@ -7,6 +7,16 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🛠️ **Two more kinds of damaged graphics commands no longer end the game.** A command, or an entry in a table, for a
   register that does not exist is left out with a line in the log (NHL27SHDAMAGE). Until now the game closed (reports 480 and 497). Why they are damaged is
   still open. By BustaCarl - CrossCrease.
+- 🏒 **Franchise Mode: simulating days no longer ends the game when a coach has no statistics yet.** The game copied a row that
+  was not there (reports 491 and 492); it now gets an empty one. The fault is in the game itself. NHL 27 01.003.001 only.
+  `KYTY_NHL_COACH_STATS_GUARD=0` turns it off. By BustaCarl - CrossCrease.
+- 🛡️ **Three places where an empty entry ended the game are passed now:** a small logo without a picture (reports 444, 449 and
+  463), the list of pictures for a view (report 205 and twelve more) and the release of an object that is already gone (451 and 459). The
+  log says so (NHL27EMPTYENTRY). Why the entries are empty is still open, so a picture can be missing for a moment.
+  `KYTY_NHL_EMPTY_ENTRY_GUARD=0` turns it off. By BustaCarl - CrossCrease.
+- 📁 **The check of the game folder before the start finds more:** a missing `MemoryInit.ini`, and main files that are empty or
+  locked by another program. And when the game divides by zero (reports 464 and 476), the log and the crash report now name the
+  game files that failed. By BustaCarl - CrossCrease.
 
 ## v0.73.1
 

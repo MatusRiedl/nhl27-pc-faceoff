@@ -278,13 +278,15 @@ static void CheckGameFiles(const std::string& title_id) {
 		return;
 	}
 	const auto missing = Loader::MissingGameFiles([](std::string_view path) {
-		return Common::File::IsFileExisting(
-		    Libs::LibKernel::FileSystem::GetRealFilename("/app0/" + std::string(path)));
+		// An empty file, or one that another program keeps locked, ends the game in the same way as a missing one.
+		const auto   name = Libs::LibKernel::FileSystem::GetRealFilename("/app0/" + std::string(path));
+		Common::File file;
+		return Common::File::IsFileExisting(name) && file.Open(name, Common::File::Mode::Read) && file.Size() != 0;
 	});
 	if (missing.empty()) {
 		return;
 	}
-	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing:\n";
+	std::string text = "--- Error ---\nThe game folder is not complete. These files are missing, empty or locked by another program:\n";
 	if (title_id.empty()) {
 		text += "  sce_sys/param.json\n"; // alone it is no reason to stop
 	}

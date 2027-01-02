@@ -34,6 +34,7 @@
 #include "loader/gamePatch.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
+#include "loader/nhlEmptyEntryGuard.h"
 #include "loader/nhlStreamGuard.h"
 #include "loader/nullSlots.h"
 #include "loader/symbolDatabase.h"
@@ -755,6 +756,39 @@ void NhlPatchCardSeasonStats(uint64_t eboot_base) {
 	};
 	if (NhlInsertCode(eboot_base, Site, Expected, Code, Links, "NHL27CARD", "nhl_card_season_stats")) {
 		::printf("NHL27CARD: the player card before a franchise game shows one part of the season\n");
+	}
+}
+
+// Franchise Mode, statistics of a coach (default on, KYTY_NHL_COACH_STATS_GUARD=0 turns it off; NHL 27 PPSA34063
+// v01.003.001, other versions are left alone because the bytes are checked first): CoachingStaffStat::GetStat
+// (eboot+0x3862d60) asks for the rows of one coach and copies the first one without looking whether there is one.
+// For a coach without a row it copied what was left in that memory and the game ended (reports 491 and 492, while
+// days were simulated). This gives it an empty row then. A coach with rows gets the same one as before.
+void NhlPatchCoachStats(uint64_t eboot_base) {
+	const char* env = std::getenv("KYTY_NHL_COACH_STATS_GUARD");
+	if ((env != nullptr && env[0] == '0') || eboot_base == 0) {
+		return;
+	}
+	// At the site: [rbp-0x60] = first row, [rbp-0x58] = end of the rows, a row has 0x330 bytes. The code there gives the
+	// copy its source (rsi) and target (rdi); all registers that calls may change are free.
+	constexpr uint64_t       Site         = 0x3862dc1;
+	constexpr size_t         EmptyRow     = 0x100;
+	constexpr size_t         RowSize      = 0x330;
+	static constexpr uint8_t Expected[38] = { // Site is byte 16
+	    0x48, 0x89, 0xd6, 0x89, 0xca, 0x4c, 0x8d, 0x45, 0xa0, 0x89, 0xc1, 0xe8, 0xbf, 0xfd, 0xff, 0xff,
+	    0x48, 0x8b, 0x75, 0xa0, 0x48, 0x8d, 0x7b, 0x08, 0x48, 0x83, 0xc6, 0x08, 0xe8, 0xce, 0x4a, 0x02,
+	    0x00, 0x4c, 0x8b, 0x75, 0xa0, 0x4c};
+	static constexpr uint8_t Code[EmptyRow + RowSize] = { // the rest is zero: the empty row
+	    0x48, 0x8b, 0x75, 0xa0,                   //  0: mov rsi, [rbp - 0x60]
+	    0x48, 0x3b, 0x75, 0xa8,                   //  4: cmp rsi, [rbp - 0x58]
+	    0x75, 0x07,                               //  8: jne +0x11
+	    0x48, 0x8d, 0x35, 0xef, 0x00, 0x00, 0x00, //  a: lea rsi, the empty row
+	    0x48, 0x8d, 0x7b, 0x08,                   // 11: lea rdi, [rbx + 8]
+	    0xe9, 0x00, 0x00, 0x00, 0x00,             // 15: jmp back
+	};
+	static constexpr NhlCodeLink Links[] = {{0x16, 0x3862dc9}};
+	if (NhlInsertCode(eboot_base, Site, Expected, Code, Links, "NHL27COACH", "nhl_coach_stats")) {
+		::printf("NHL27COACH: a coach without statistics gets an empty row instead of ending the game\n");
 	}
 }
 
@@ -3310,6 +3344,7 @@ void RuntimeLinker::Execute(const std::vector<std::filesystem::path>& game_patch
 	NhlPatchJobSpin(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchBoardTeamNames(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchCardSeasonStats(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
+	NhlPatchCoachStats(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchGoalieAverages(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	NhlPatchFranchisePlayerEditor(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
 	StartNhlSettings(m_programs.empty() ? 0 : m_programs.front()->base_vaddr);
@@ -3801,6 +3836,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	}
 
 	(void)NhlStreamGuard::Install();
+	(void)NhlEmptyEntryGuard::Install();
 	if (!Common::HostException::InstallHandler(KytyExceptionHandler)) {
 		EXIT("Failed to install the required vectored exception handler\n");
 	}

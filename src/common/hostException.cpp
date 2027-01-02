@@ -129,6 +129,9 @@ static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 		info.access_violation_vaddr = exception_record->ExceptionInformation[1];
 	} else if (exception_record->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
 		info.type = ExceptionType::IllegalInstruction;
+	} else if (exception_record->ExceptionCode == EXCEPTION_INT_DIVIDE_BY_ZERO) {
+		// The handler does not solve it, but its error text names the game files that failed (reports 464, 476).
+		info.type = ExceptionType::DivideByZero;
 	} else {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
