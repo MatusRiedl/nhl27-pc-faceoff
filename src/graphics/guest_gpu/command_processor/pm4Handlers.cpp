@@ -1168,9 +1168,8 @@ KYTY_HW_SH_PARSER(HwShSkipMissingRegister) {
 	}
 	static std::atomic<uint32_t> count {0};
 	if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
-		std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) offset=%08x "
-		            "value=%08x left=%u\n",
-		            cmd_id, n, cmd_offset, buffer[0], dw);
+		std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) value=%08x left=%u\n",
+		            cmd_id, n, buffer[0], dw);
 		std::fflush(stdout);
 	}
 	return num_values;
@@ -2677,13 +2676,12 @@ KYTY_CP_OP_PARSER(CpOpSetShaderReg) {
 		return 2;
 	}
 
-	// A register number that does not exist: damaged like the commands whose number is 0 (report 480 had eight of those
-	// right before it).
-	if (cmd_offset >= Pm4::SH_NUM) {
-		return HwShSkipMissingRegister(cp, cmd_id, cmd_offset, buffer + 1, dw) + 1u;
-	}
+	// A register number that does not exist is damaged like one that is 0 (report 480 had eight of those right before
+	// it): the last table entry leaves the command out too. Written in the shape of EXIT_NOT_IMPLEMENTED, which was here
+	// before: anything else drops the profile of this function (see HwShSkipMissingRegister).
+	(void)(cmd_offset >= Pm4::SH_NUM && HwShNoSuchRegister(cmd_offset) != 0 && (EXIT_HALT(), 1) != 0);
 
-	auto pfunc = g_hw_sh_func[cmd_offset];
+	auto pfunc = g_hw_sh_func[std::min<uint32_t>(cmd_offset, Pm4::SH_NUM)];
 
 	if (pfunc == nullptr) {
 		auto num_values = KYTY_PM4_LEN(cmd_id) - 2u;
