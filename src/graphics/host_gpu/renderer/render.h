@@ -46,6 +46,7 @@ class RenderContext;
 class CommandScheduler;
 class NativeIndirectPrep;
 class DispatchArgsGuard;
+class HairGlassList;
 struct RenderExecutorTestAccess;
 
 // An image description derived from a T# and a shader's view of it (see ResolveTexture).
@@ -338,6 +339,8 @@ public:
 	// Execution thread: an operation other than a draw is about to execute (see
 	// RenderTargetMemo).
 	void InvalidateRenderTargetMemo() noexcept;
+	// GPU command thread: the guest submits a flip, the draws so far were one frame.
+	void OnGuestFlip() noexcept;
 	// Advances whenever an operation other than a draw executes (see
 	// InvalidateRenderTargetMemo()): within one value only draws executed, so no guest-visible
 	// effect let the guest write the memory they read.
@@ -505,6 +508,8 @@ private:
 	                                                        uint32_t render_target_slice_offset);
 	[[nodiscard]] bool        ResolveColorTargets(CommandBuffer& buffer,
 	                                              uint32_t render_target_slice_offset);
+	// KYTY_HAIR_GLASS: the shader data of a glass or hair pixel shader (hairGlassList.h).
+	void                      PrepareHairGlass(const CommandBuffer& buffer, const DrawRenderState& state);
 	void                      BindImage(ImageId id, bool storage);
 	void                      BindRenderTarget(ImageId id);
 	void                      ResetBindings();
@@ -518,6 +523,7 @@ private:
 	GraphicsBindings                     m_graphics_bindings;
 	std::shared_ptr<NativeIndirectPrep> m_native_indirect_prep;
 	std::shared_ptr<DispatchArgsGuard>   m_dispatch_guard;
+	std::shared_ptr<HairGlassList>       m_hair_glass;
 	std::shared_ptr<Nhl27Fsr3>           m_nhl27_fsr3;
 	PreparedBindings                     m_compute_bindings;
 	std::vector<ImageId>                  m_bound_images;
