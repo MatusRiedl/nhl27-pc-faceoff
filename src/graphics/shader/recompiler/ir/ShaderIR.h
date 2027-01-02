@@ -5,6 +5,7 @@
 #include "common/stringUtils.h"
 #include "graphics/guest_gpu/gpu_defs.h"
 #include "graphics/guest_gpu/gpu_format.h"
+#include "graphics/shader/recompiler/HairGlass.h"
 #include "graphics/shader/recompiler/frontend/cfg/ShaderCFG.h"
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 #include "graphics/shader/recompiler/ir/Block.h"
@@ -560,6 +561,9 @@ struct Bindings {
 	uint32_t dispatch_thread_dword = PushData::NoStart;
 	// Native vertex draw parameters (base vertex, base instance, draw id): 3 push-data dwords.
 	uint32_t native_draw_dword = PushData::NoStart;
+	// KYTY_HAIR_GLASS (HairGlass.h): HairGlassLayout::DataDwords dwords of a glass or hair pixel shader.
+	uint32_t      hair_glass_dword = PushData::NoStart;
+	HairGlassRole hair_glass_role  = HairGlassRole::None;
 	uint32_t memory_offset_dword = 0;
 
 	[[nodiscard]] uint32_t ShaderDataDwords() const {

@@ -208,6 +208,7 @@ void ValidateNativeProgram(const IR::Program& program, bool lds_storage) {
 	const auto& registers = program.info.user_data_registers;
 	const bool has_dispatch_threads = program.bindings.dispatch_thread_dword != IR::PushData::NoStart;
 	const bool has_native_draw = program.bindings.native_draw_dword != IR::PushData::NoStart;
+	const bool has_hair_glass = program.bindings.hair_glass_dword != IR::PushData::NoStart;
 	if ((program.bindings.UsesPushData() &&
 	     !IR::PushData::CanFit(program.bindings.push_data_start_dword, shader_data_dwords)) ||
 	    (has_dispatch_threads && (program.stage != ShaderType::Compute ||
@@ -215,8 +216,11 @@ void ValidateNativeProgram(const IR::Program& program, bool lds_storage) {
 	    has_native_draw != program.info.native_draw ||
 	    (has_native_draw && (program.stage != ShaderType::Vertex ||
 	                         program.bindings.native_draw_dword != registers.size())) ||
+	    (has_hair_glass && (program.stage != ShaderType::Pixel ||
+	                        program.bindings.hair_glass_dword != registers.size())) ||
 	    program.bindings.memory_offset_dword !=
-	        registers.size() + (has_dispatch_threads ? 3u : 0u) + (has_native_draw ? 3u : 0u) ||
+	        registers.size() + (has_dispatch_threads ? 3u : 0u) + (has_native_draw ? 3u : 0u) +
+	            (has_hair_glass ? HairGlassLayout::DataDwords : 0u) ||
 	    !std::is_sorted(registers.begin(), registers.end()) ||
 	    std::adjacent_find(registers.begin(), registers.end()) != registers.end()) {
 		Fail(program, "native shader-data layout is inconsistent");

@@ -60,6 +60,7 @@ uint64_t ReadReferenceClock() {
 
 uint64_t PrepareVideoOutFlip(CommandBuffer& buffer, int handle, int index, int flip_mode,
                              int64_t flip_arg) {
+	buffer.GetContext().GetRenderExecutor().OnGuestFlip();
 	FrameDump::OnGuestFlip(buffer);
 	for (;;) {
 		uint64_t   request_id = 0;
