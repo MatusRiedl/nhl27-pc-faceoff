@@ -17,12 +17,10 @@ With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
   confirmation screen shows a short preview. It needs the matching update of the online server. By BustaCarl - CrossCrease.
 - 🕒 **Friends panel (F3): every chat message shows when it was sent,** in your time zone. In the match and party chat the time
   shows after the next update of the online server. By BustaCarl - CrossCrease.
+- 💬 **A website code to comment on [community rosters](https://crosscrease.com/nhl27/rosters/):** F3 → Your CrossCrease ID →
+  **Make website code**, or **Website code** on the Multiplayer tab. It works once, for five minutes. By BustaCarl - CrossCrease.
 - 🧩 **Mods tab: Music Manager is now part of NHL 27 Manager,** by mayorgergich, so its own card is gone. NHL 27 Manager takes over
   your settings the first time you open its Music mode.
-## Unreleased
-
-- **F3 → Your CrossCrease ID → Make website code** gives you a one-time code to comment on
-  [NHL 27 community rosters](https://crosscrease.com/nhl27/rosters/). It expires after five minutes.
 
 ## v0.73.0
 
