@@ -10,6 +10,10 @@ With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
   shows one part of the season, as in the menu. In the goalie list, a goalie who played for two teams in one season now has the right save percentage and
   goals-against average. Both faults are in the game itself. Only the display changes, not your save. NHL 27 01.003.001 only,
   and not in a start with online play. `KYTY_NHL_CARD_SEASON_STATS=0` and `KYTY_NHL_GOALIE_AVERAGES=0` turn them off. By Bobic1983.
+- 🛠️ **Optional: the game's own player editor in Franchise Mode.** Most of it is grey there; `KYTY_NHL_FRANCHISE_PLAYER_EDITOR=1`
+  unlocks it: names, looks, attributes, contract and more, with all heads of the game. Off by default, franchise saves only, NHL 27
+  01.003.001 only, and not in a start with online play. **Edited players stay edited in your save, also when you turn it off
+  again.** Not tested yet: the start of a new season after an edit. By Bobic1983.
 - ⌨️ **A new on-screen keyboard** everywhere in the game: a larger text field that scrolls, a character count and Ctrl+V to paste.
   Other fields keep their own limits. By BustaCarl - CrossCrease.
 - 📝 **Roster Sharing (online): descriptions of up to 1,024 characters.** Dashes, quotes and other punctuation no longer clear the
