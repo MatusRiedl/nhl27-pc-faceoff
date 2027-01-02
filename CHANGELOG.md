@@ -13,7 +13,10 @@ With work by Bobic1983 and BustaCarl - CrossCrease.
 - 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged part is left
   out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is damaged on some PCs
   is still open. By BustaCarl - CrossCrease.
-- Your shaders are built again once. Press **Prepare shaders** before you play.
+- 🛡️ **The game no longer closes right after its first picture on PCs where Windows forces Control Flow Guard on**
+  (error 0xc0000409 in ntdll.dll). Nothing changes on other PCs. By BustaCarl - CrossCrease.
+- 🧱 **Rebuild shaders:** this version needs its shaders built again once. Faceoff asks you after the update, and one click does it:
+  it builds the shaders for this version, then deletes the old ones. The button on the Play page (before: "Prepare shaders") does the same.
 
 ## v0.73.1
 
@@ -38,7 +41,6 @@ With work by BustaCarl - CrossCrease, Bobic1983 and mayorgergich.
   the Multiplayer tab. It works once, for five minutes. By BustaCarl - CrossCrease.
 - 🧩 **Mods tab: Music Manager is now part of NHL 27 Manager,** by mayorgergich, so its own card is gone. NHL 27 Manager takes over
   your settings the first time you open its Music mode.
-
 ## v0.73.0
 
 With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.

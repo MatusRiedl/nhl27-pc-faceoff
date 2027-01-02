@@ -43,6 +43,14 @@ bool InstallHandler(Handler handler);
 // (Windows only; 0 elsewhere). For KYTY_PERF_STATS fault-cost accounting.
 uint64_t LastEntryTimeNs() noexcept;
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// The stack base a thread gets in its TEB while it runs on a game stack; the limit is 0, so that stack probes do nothing.
+// Normally 0. When Windows enforces Control Flow Guard for this process, it ends a thread that goes on after a handled
+// fault with a stack pointer outside limit..base (0xc0000409 in RtlRestoreContext). Then this is the highest user address:
+// fibers change stacks without a new entry here, so no single stack would do.
+extern const uintptr_t g_guest_stack_base;
+#endif
+
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 bool InitializeThreadSignalStack();
 #endif

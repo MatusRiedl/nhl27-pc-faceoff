@@ -34,7 +34,7 @@ DLSS, XeSS and FSR 2 upscaling · DLSS 5 and frame generation (experimental) · 
    you can write to (not `Program Files`), with at least 2 GB free.
 2. **Start `Faceoff.exe`.** Windows SmartScreen warns because the exe is not signed: choose **More info**, then **Run anyway**.
 3. **Browse** to your NHL 27 folder, the one that holds `eboot.bin`.
-4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter. **Prepare shaders** on the Play page builds most of them first.
+4. **Press Play NHL 27.** The first start takes longer while the shaders compile, and the first arena load can stutter. **Rebuild shaders** on the Play page builds most of them first.
    This happens once, and again after a graphics driver update.
 
 Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKSTART.md).
@@ -73,7 +73,7 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🔄 **It updates itself.** Faceoff looks for a new release, installs it and restarts. Your saves stay.
 - ✅ **It checks before you play:** game files, memory, graphics card and shader cache. **Use recommended settings** helps
   cards with 8 GB or less.
-- 🧱 **Prepare shaders:** one button builds the shaders before you play, for a smoother first game.
+- 🧱 **Rebuild shaders:** one button builds the shaders before you play, for a smoother first game.
 - ▶ **Start the game right away:** open Faceoff, and NHL 27 starts by itself (off by default).
 - 📁 **Game folder tools:** set up from a zip, 7z or rar of your own game folder, or shrink the game files to save disk space.
 - 🧾 **Make a report:** one click puts the logs into a zip for a bug report. Faceoff uploads nothing.
@@ -84,8 +84,8 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.73.2:** an option for the haze of the rink glass over hair behind it (off by default), and the game no longer ends when one draw
-> command arrives damaged. Press **Prepare shaders** once after this update. [All changes](CHANGELOG.md).
+> 🆕 **New in v0.73.2:** an option for the haze of the rink glass over hair behind it (off by default), two crash fixes, and a **Rebuild shaders**
+> button: Faceoff asks you to press it once after this update. [All changes](CHANGELOG.md).
 
 ## 💻 What you need
 
@@ -187,7 +187,7 @@ In v0.72.1: BustaCarl - CrossCrease (all fixes of the version).
 In v0.73.0: BustaCarl - CrossCrease (the friends panel, World of CHEL line-up, Discord and crash fixes), mayorgergich (several patch
 files, online play on Linux and macOS, Music Manager and NHL 27 Manager) and Bobic1983 (the hair fix).
 In v0.73.1: BustaCarl - CrossCrease (the keyboard, roster descriptions, chat times), Bobic1983 (the Franchise stats) and mayorgergich (NHL 27 Manager).
-In v0.73.2: Bobic1983 (the rink glass over hair) and BustaCarl - CrossCrease (the damaged draw command).
+In v0.73.2: Bobic1983 (the rink glass over hair) and BustaCarl - CrossCrease (two crash fixes).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>
