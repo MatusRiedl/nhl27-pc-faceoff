@@ -22,6 +22,9 @@ Newest first. Download: [the release page](../../releases/latest).
   shows which tries the driver refused (NHL27PIPEREFUSED). Other cards are not affected. By BustaCarl - CrossCrease.
 - 🛡️ **The game no longer closes right after its first picture on PCs where Windows forces Control Flow Guard on**
   (error 0xc0000409 in ntdll.dll). Nothing changes on other PCs. By BustaCarl - CrossCrease.
+- 🛠️ **The game no longer ends when one draw command arrives damaged** (a fatal error in `shader.cpp`). The damaged
+  part is left out of the picture for that frame, and the log says so in an `NHL27SHDAMAGE` line. Why the command is
+  damaged on some PCs is still open. By BustaCarl - CrossCrease.
 
 ## v0.73.1
 
