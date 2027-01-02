@@ -2,6 +2,12 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- 🛡️ **One more empty entry no longer ends the game:** a list of drawing passes (reports 454 and 499). The game leaves empty
+  entries out when it goes through this list the first time and forgets it the second time; now they are left out both times. The log
+  says so (NHL27EMPTYENTRY). `KYTY_NHL_EMPTY_ENTRY_GUARD=0` turns it off. By BustaCarl - CrossCrease.
+
 ## v0.73.3
 
 With work by BustaCarl - CrossCrease.
