@@ -118,6 +118,9 @@ version. Friends see where you are: Online Versus, World of CHEL, or an online m
   panel signs you in. Only your Discord user id and name are read.
 - **Your ID** (the person icon at the top of the panel) makes sign-in codes for your other PCs, connects Discord and adds
   a password. Until you do one of these or sign in on a second PC, your ID lives only on this PC.
+- **Make website code** under **Your ID** lets you comment on [community rosters](https://crosscrease.com/nhl27/rosters/).
+  Choose **Sign in to comment** on the website. Enter your WEB code within five minutes. It works once.
+  Keep the code private and use **Hide website code** before sharing your screen.
 - **Invite friends to your World of CHEL party.** In World of CHEL, a badge under the top menu says **F3 Invite friends to your
   party**, and each friend who can come has an **Invite** button. After Accept, your friend opens World of CHEL and is in your
   party, also in your Drop-In room.

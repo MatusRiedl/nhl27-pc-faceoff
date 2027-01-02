@@ -1,5 +1,17 @@
 # CrossCrease development log
 
+## 2027-01-02 — Website codes for roster comments
+
+The signed PC issues a five-minute website code directly from the shared F3 panel or the Python
+client. PC sign-in still uses its own ten-minute code. The Multiplayer tab itself is maintained
+outside this repository. Its button and display callbacks are described in the launcher guide.
+
+Checked the panel and social host with Faceoff's Windows Clang 19 build flags. Exercised the real
+panel in a standalone SDL test window with disposable local ID and NHL 27 services. A website code
+worked once, the PC code survived, and closing the panel discarded a delayed reply. Checked expiry,
+malformed replies and throttling. All eight Python client tests passed. No live account was used.
+The packaged game and the private Faceoff launcher UI still need testing.
+
 ## 2026-12-30 — NHL 27 Discord presence
 
 Base Faceoff v0.70.2 (b1aeca36). The Windows emulator starts a worker after

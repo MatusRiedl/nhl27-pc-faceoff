@@ -13,6 +13,7 @@ and the secret belong in this process only. Do not pass the secret to a web page
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -192,6 +193,29 @@ class Discord:
         return self.done
 
 
+class WebsiteCode:
+    """Short-lived display state for the Multiplayer card. Never store this in the ID file."""
+
+    def __init__(self, answer):
+        code, expires = answer.get("code"), answer.get("expires")
+        if (not isinstance(code, str) or not re.fullmatch(r"WEB-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}", code)
+                or type(expires) is not int or expires <= time.time()):
+            raise NetError("No valid website code received. Try again.")
+        self._code = code
+        self._until = time.monotonic() + min(300, expires - time.time())
+
+    def hide(self):
+        self._code = ""
+
+    def display(self):
+        """Call on each UI tick. Returns (code, seconds left), or ("", 0) when hidden or expired."""
+        left = self._until - time.monotonic()
+        if left <= 0 or not self._code:
+            self.hide()
+            return "", 0
+        return self._code, math.ceil(left)
+
+
 class Account:
     """The CrossCrease ID this PC is signed in to."""
 
@@ -231,6 +255,10 @@ class Account:
     def make_code(self):
         """A code for Sign in on another PC: works once, for 10 minutes."""
         return self.call("make_code")["code"]
+
+    def make_web_code(self):
+        """One-time crosscrease.com login. Run on a worker and keep the result on the current card only."""
+        return WebsiteCode(self.call("make_web_code"))
 
     def set_password(self, new, old=""):
         """old is "" for the first password. A change signs out every other PC and gives this one a new secret."""
