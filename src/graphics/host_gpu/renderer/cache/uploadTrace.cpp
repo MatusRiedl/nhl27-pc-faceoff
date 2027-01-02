@@ -58,8 +58,9 @@ void Print(double seconds) {
 	std::fflush(stdout);
 }
 
-// KYTY_UPLOAD_TRACE=3 also prints one line for each full-size picture loaded from game memory (at most 4000 lines):
-// a finished 3D picture loaded again after the game reused its memory shows as tiled noise.
+// KYTY_UPLOAD_TRACE=3 also prints a line when a full-size picture is loaded from game memory in a way not seen in the last
+// second (address, size, format, reason): a finished 3D picture loaded again after the game reused its memory shows as
+// tiled noise. The same pictures come every frame, so each repeat is only counted.
 bool EachLarge() {
 	static const bool each = [] {
 		const char* v = std::getenv("KYTY_UPLOAD_TRACE");
@@ -84,16 +85,28 @@ void Note(const Upload& upload) {
 	if (g_start == std::chrono::steady_clock::time_point {}) {
 		g_start = now;
 	}
-	static uint32_t lines = 0;
-	if (EachLarge() && upload.width >= 1280 && upload.height >= 700 && lines < 4000) {
-		lines++;
-		const auto wall = std::chrono::system_clock::now().time_since_epoch();
-		std::printf("NHL27UPLOADBIG ms=%lld addr=0x%llx %ux%u fmt=%u bind=%u buffer=%u cpu=%u by=%c size=%llu writer=%llu\n",
-		            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(wall).count()),
-		            static_cast<unsigned long long>(upload.address), upload.width, upload.height, upload.format,
-		            upload.binding, upload.buffer_modified ? 1u : 0u, upload.cpu_dirty ? 1u : 0u, upload.by,
-		            static_cast<unsigned long long>(upload.bytes), static_cast<unsigned long long>(upload.writer_size));
-		std::fflush(stdout);
+	struct Seen {
+		std::chrono::steady_clock::time_point last {};
+		uint32_t                              count = 0;
+	};
+	static std::unordered_map<uint64_t, Seen> seen;
+	if (EachLarge() && upload.width >= 1280 && upload.height >= 700) {
+		const auto kind = (upload.address >> 12u) ^ (static_cast<uint64_t>(upload.width) << 36u) ^
+		                  (static_cast<uint64_t>(upload.format) << 50u) ^ (static_cast<uint64_t>(upload.by) << 57u) ^
+		                  (upload.cpu_dirty ? uint64_t {1} << 35u : 0u) ^ (upload.buffer_modified ? uint64_t {1} << 34u : 0u);
+		auto&      entry  = seen[kind];
+		const bool repeat = entry.count != 0 && now - entry.last < std::chrono::seconds(1);
+		entry.last        = now;
+		entry.count++;
+		if (!repeat) {
+			const auto wall = std::chrono::system_clock::now().time_since_epoch();
+			std::printf("NHL27UPLOADBIG ms=%lld seen=%u addr=0x%llx %ux%u fmt=%u bind=%u buffer=%u cpu=%u by=%c size=%llu writer=%llu\n",
+			            static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(wall).count()), entry.count,
+			            static_cast<unsigned long long>(upload.address), upload.width, upload.height, upload.format,
+			            upload.binding, upload.buffer_modified ? 1u : 0u, upload.cpu_dirty ? 1u : 0u, upload.by,
+			            static_cast<unsigned long long>(upload.bytes), static_cast<unsigned long long>(upload.writer_size));
+			std::fflush(stdout);
+		}
 	}
 	// Two images can share an address with another size or format.
 	const auto key = upload.address ^ (static_cast<uint64_t>(upload.width) << 40u) ^
