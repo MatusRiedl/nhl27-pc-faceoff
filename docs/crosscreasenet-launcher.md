@@ -61,6 +61,7 @@ sign-up, and everything about the ID afterwards.
 | | **Continue with Discord** | `Discord()`, see below |
 | `load()` is an `Account` | "Signed in as *name*" | `account.name` |
 | | **Make a sign-in code** for another PC | `account.make_code()` |
+| | **Make website code** for crosscrease.com | `account.make_web_code()` |
 | | **Add / change password**, **Connect Discord** | `account.set_password(new, old)`, `Discord(account)` |
 | | **Sign out** | `account.sign_out()` |
 
@@ -73,6 +74,37 @@ try:
 except net.NetError as error:
     show(str(error))                  # already a text for the player, for example "That CrossCrease name is taken."
 ```
+
+### Website sign-in on the Multiplayer tab
+
+In the signed-in CrossCreaseNet card, put **Make website code** beside **Make a sign-in code**.
+Label the existing action **Sign in on another PC** if there is room. The two codes are independent.
+A player with only an NHL 27 online ID needs to join CrossCreaseNet first.
+
+Use the same worker as the other account actions. Disable the website button until it finishes.
+Call `grant = account.make_web_code()` once per click. Handle `NetError` on the card, including a
+rate limit. Never retry automatically. On the UI thread, discard the result if the player left the
+tab, signed out, or changed account while the request was running.
+
+```python
+# On completion and once a second while the code is visible
+code, seconds = grant.display()
+if code:
+    minutes, seconds = divmod(seconds, 60)
+    show_website_code(code, f"Expires in {minutes}:{seconds:02d}. Only enter this code on crosscrease.com.")
+else:
+    clear_website_code()  # clear the label, stop ticking and restore the button
+```
+
+The two display functions above are the launcher's UI hooks. Call `grant.hide()` and clear the label
+on **Hide website code**, tab exit, sign-out or account change. Never log the code, save it, put it
+in a URL or copy it automatically. Hiding only clears the display. The next website code replaces
+the previous one. A code works once within five minutes.
+
+To check the integration, open the [roster list](https://crosscrease.com/nhl27/rosters/), choose
+**Sign in to comment** and enter the WEB code. Verify that the PC sign-in code still works on a
+second test PC. In game, **F3 → person icon → Make website code** performs the same operation.
+No game server change or separate CrossCrease launcher is needed.
 
 Discord opens in the player's web browser:
 

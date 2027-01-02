@@ -56,6 +56,47 @@ class CrossCreaseNetTests(unittest.TestCase):
         self.assertNotEqual(json.loads(first["payload"])["rid"], json.loads(second["payload"])["rid"])
         self.assertNotIn(SECRET, json.dumps(first) + repr(account))
 
+    def test_website_code_is_distinct_and_expires(self):
+        account = net.Account(ID, "Puck", SECRET)
+        net._save(account)
+        code = "WEB-ABCD-2345"
+        post = self.answer({"code": code, "expires": 1300}, {"code": "JKLM-6789"})
+        with mock.patch.object(net.time, "time", return_value=1000), mock.patch.object(net.time, "monotonic") as clock:
+            clock.return_value = 10
+            grant = account.make_web_code()
+            self.assertNotIn(code, repr(grant))
+            self.assertEqual(grant.display(), (code, 300))
+            self.assertEqual(account.make_code(), "JKLM-6789")
+            clock.return_value = 309.5
+            self.assertEqual(grant.display(), (code, 1))
+            clock.return_value = 310
+            self.assertEqual(grant.display(), ("", 0))
+        requests = [json.loads(call.args[0]["payload"]) for call in post.call_args_list]
+        self.assertEqual([q["op"] for q in requests], ["make_web_code", "make_code"])
+        self.assertEqual(set(requests[0]), {"op", "rid"})
+        with open(self.file, encoding="utf-8") as file:
+            self.assertNotIn(code, file.read())
+
+    def test_website_code_can_be_hidden_and_ignores_invalid_replies(self):
+        with mock.patch.object(net.time, "time", return_value=1000):
+            code = "WEB-ABCD-2345"
+            grant = net.WebsiteCode({"code": code, "expires": 1330})
+            self.assertLessEqual(grant.display()[1], 300)
+            grant.hide()
+            self.assertEqual(grant.display(), ("", 0))
+            for bad in ({}, {"code": code, "expires": 999}, {"code": "ABCD-2345", "expires": 1300},
+                        {"code": code, "expires": "1300"}, {"code": "WEB-0000-AAAA", "expires": 1300}):
+                self.assertRaises(net.NetError, net.WebsiteCode, bad)
+
+    def test_website_throttling_keeps_this_pc_signed_in(self):
+        account = net.Account(ID, "Puck", SECRET)
+        net._save(account)
+        self.answer(net.NetError("Wait 15 minutes.", 429))
+        with self.assertRaises(net.NetError) as raised:
+            account.make_web_code()
+        self.assertEqual(raised.exception.status, 429)
+        self.assertEqual(net.load().id, ID)
+
     def test_only_signed_out_removes_the_file(self):
         account = net.Account(ID, "Puck", SECRET)
         net._save(account)

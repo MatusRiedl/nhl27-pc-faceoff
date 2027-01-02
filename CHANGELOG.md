@@ -2,6 +2,11 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
+## Unreleased
+
+- **F3 → Your CrossCrease ID → Make website code** gives you a one-time code to comment on
+  [NHL 27 community rosters](https://crosscrease.com/nhl27/rosters/). It expires after five minutes.
+
 ## v0.73.0
 
 With work by BustaCarl - CrossCrease, mayorgergich and Bobic1983.
