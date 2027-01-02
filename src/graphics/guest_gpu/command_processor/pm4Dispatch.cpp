@@ -6,7 +6,8 @@
 namespace Libs::Graphics {
 
 hw_ctx_indirect_func_t g_hw_ctx_indirect_func[Pm4::CX_NUM] = {};
-hw_sh_indirect_func_t  g_hw_sh_indirect_func[Pm4::SH_NUM]  = {};
+hw_sh_indirect_func_t  g_hw_sh_indirect_func[Pm4::SH_NUM + 1] = {};
+extern const uint32_t  g_hw_sh_last = Pm4::SH_NUM;
 hw_uc_indirect_func_t  g_hw_uc_indirect_func[Pm4::UC_NUM]  = {};
 
 namespace {

@@ -2295,8 +2295,17 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 			continue;
 		}
 
-		// A register number that does not exist is a damaged entry too (report 497), not only one without a handler.
-		auto pfunc = cmd_offset < Pm4::SH_NUM ? g_hw_sh_indirect_func[cmd_offset] : nullptr;
+		// A register number that does not exist is a damaged entry too (report 497), not only one without a handler: it
+		// gets the empty last entry of the table. The branch is never taken. It is the one from before the fix, because
+		// without it this function loses its speed profile.
+		const auto index = std::min<uint32_t>(cmd_offset, Pm4::SH_NUM);
+		if (index > g_hw_sh_last) {
+			EXIT("unsupported indirect SH register offset 0x%08" PRIx32 " (raw 0x%08" PRIx32
+			     "), value = 0x%08" PRIx32 "\n",
+			     cmd_offset, raw_cmd_offset, value);
+		}
+
+		auto pfunc = g_hw_sh_indirect_func[index];
 
 		if (pfunc == nullptr) {
 			const auto* table = indirect_buffer - static_cast<size_t>(i) * 2u;

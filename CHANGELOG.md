@@ -2,7 +2,9 @@
 
 Newest first. Download: [the release page](../../releases/latest).
 
-## Unreleased
+## v0.73.3
+
+With work by BustaCarl - CrossCrease.
 
 - 🛠️ **Two more kinds of damaged graphics commands no longer end the game.** A command, or an entry in a table, for a
   register that does not exist is left out with a line in the log (NHL27SHDAMAGE). Until now the game closed (reports 480 and 497). Why they are damaged is
@@ -20,6 +22,7 @@ Newest first. Download: [the release page](../../releases/latest).
 - 🎮 **Radeon RX 570, 580 and 590: two more tries when the driver refuses a shader** (report 246 and the same ones). The game gets
   the same shader with other instructions. **Not tested on such a card yet,** so it may still not start there; the log then
   shows which tries the driver refused (NHL27PIPEREFUSED). Other cards are not affected. By BustaCarl - CrossCrease.
+- 🧱 **This version needs its shaders built again once.** Faceoff asks you after the update: click **Rebuild now**.
 
 ## v0.73.2
 

@@ -84,8 +84,8 @@ Controls, troubleshooting and updates from old versions: [QUICKSTART.md](QUICKST
 - 🌐 **Online play (ALPHA)** through a community server, with live games on a moving rink. [How to play online](docs/online.md).
 - 👥 **Friends panel (F3, ALPHA)** in online games: friend requests, chat and challenges to Online Versus.
 
-> 🆕 **New in v0.73.2:** an option for the haze of the rink glass over hair behind it (off by default), two crash fixes, and a **Rebuild shaders**
-> button: Faceoff asks you to press it once after this update. [All changes](CHANGELOG.md).
+> 🆕 **New in v0.73.3:** crash fixes from your reports: Franchise Mode with a coach without statistics, damaged graphics commands and empty entries.
+> Faceoff asks you to rebuild the shaders once after this update. [All changes](CHANGELOG.md).
 
 ## 💻 What you need
 
@@ -188,6 +188,7 @@ In v0.73.0: BustaCarl - CrossCrease (the friends panel, World of CHEL line-up, D
 files, online play on Linux and macOS, Music Manager and NHL 27 Manager) and Bobic1983 (the hair fix).
 In v0.73.1: BustaCarl - CrossCrease (the keyboard, roster descriptions, chat times), Bobic1983 (the Franchise stats) and mayorgergich (NHL 27 Manager).
 In v0.73.2: Bobic1983 (the rink glass over hair) and BustaCarl - CrossCrease (two crash fixes).
+In v0.73.3: BustaCarl - CrossCrease (all fixes of the version).
 Ideas and code for speed also come from alielmorsy's and Erlou93's yotei ports and TheCruZ's KytyPS5 work. AnyPS5 (boykopovar) was used as a reference only; no code was copied from it.
 
 <details>

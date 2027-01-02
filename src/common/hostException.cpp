@@ -108,6 +108,25 @@ uint64_t LastEntryTimeNs() noexcept {
 	return g_last_entry_ns;
 }
 
+[[gnu::always_inline]] static inline void CopyRegisters(ExceptionInfo& info, const CONTEXT& context) noexcept {
+	info.rax = context.Rax;
+	info.rbx = context.Rbx;
+	info.rcx = context.Rcx;
+	info.rdx = context.Rdx;
+	info.rsi = context.Rsi;
+	info.rdi = context.Rdi;
+	info.rbp = context.Rbp;
+	info.rsp = context.Rsp;
+	info.r8  = context.R8;
+	info.r9  = context.R9;
+	info.r10 = context.R10;
+	info.r11 = context.R11;
+	info.r12 = context.R12;
+	info.r13 = context.R13;
+	info.r14 = context.R14;
+	info.r15 = context.R15;
+}
+
 static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 	g_last_entry_ns = static_cast<uint64_t>(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -140,35 +159,34 @@ static LONG WINAPI ExceptionFilter(PEXCEPTION_POINTERS exception) noexcept {
 		info.access_violation_vaddr = exception_record->ExceptionInformation[1];
 	} else if (exception_record->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
 		info.type = ExceptionType::IllegalInstruction;
-	} else if (exception_record->ExceptionCode == EXCEPTION_INT_DIVIDE_BY_ZERO) {
-		// The handler does not solve it, but its error text names the game files that failed (reports 464, 476).
-		info.type = ExceptionType::DivideByZero;
 	} else {
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
 
-	info.rax = exception->ContextRecord->Rax;
-	info.rbx = exception->ContextRecord->Rbx;
-	info.rcx = exception->ContextRecord->Rcx;
-	info.rdx = exception->ContextRecord->Rdx;
-	info.rsi = exception->ContextRecord->Rsi;
-	info.rdi = exception->ContextRecord->Rdi;
-	info.rbp = exception->ContextRecord->Rbp;
-	info.rsp = exception->ContextRecord->Rsp;
-	info.r8  = exception->ContextRecord->R8;
-	info.r9  = exception->ContextRecord->R9;
-	info.r10 = exception->ContextRecord->R10;
-	info.r11 = exception->ContextRecord->R11;
-	info.r12 = exception->ContextRecord->R12;
-	info.r13 = exception->ContextRecord->R13;
-	info.r14 = exception->ContextRecord->R14;
-	info.r15 = exception->ContextRecord->R15;
+	CopyRegisters(info, *exception->ContextRecord);
 
 	const auto handler = g_handler.load(std::memory_order_acquire);
 	if (handler != nullptr && handler(info)) {
 		return EXCEPTION_CONTINUE_EXECUTION;
 	}
 	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The game divided by zero. The handler does not solve it, but its error text names the game files that failed (reports
+// 464, 476). Its own filter: one more branch in ExceptionFilter makes the compiler drop the speed profile of it.
+static LONG WINAPI DivideByZeroFilter(PEXCEPTION_POINTERS exception) noexcept {
+	const auto* record = exception->ExceptionRecord;
+	if (record->ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO) {
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	ExceptionInfo info {};
+	info.type              = ExceptionType::DivideByZero;
+	info.exception_address = reinterpret_cast<uint64_t>(record->ExceptionAddress);
+	info.native_code       = record->ExceptionCode;
+	info.native_context    = exception->ContextRecord;
+	CopyRegisters(info, *exception->ContextRecord);
+	const auto handler = g_handler.load(std::memory_order_acquire);
+	return handler != nullptr && handler(info) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
 // The installed filter. ExceptionFilter runs for every memory fault of the game, and a call added inside
@@ -338,6 +356,7 @@ bool InstallHandler(Handler handler) {
 	g_handler.store(handler, std::memory_order_release);
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	(void)AddVectoredExceptionHandler(0, DivideByZeroFilter); // before the other one: the handler ends the process
 	if (AddVectoredExceptionHandler(0, ReportingExceptionFilter) == nullptr) {
 		g_handler.store(nullptr, std::memory_order_release);
 		g_install_state.store(0, std::memory_order_release);

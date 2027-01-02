@@ -186,6 +186,27 @@ int End(std::string_view how) {
 
 #endif
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// A division by zero reaches the handler once, with its own type and the registers; so does an illegal instruction.
+int g_divides = 0;
+int g_illegal = 0;
+
+bool NoteHandler(const Common::HostException::ExceptionInfo& info) {
+	using Type = Common::HostException::ExceptionType;
+	g_divides += info.type == Type::DivideByZero && info.rsp != 0 && info.native_context != nullptr ? 1 : 0;
+	g_illegal += info.type == Type::IllegalInstruction ? 1 : 0;
+	return true; // go on after RaiseException
+}
+
+void TestDivideByZero() {
+	Check(Common::HostException::InstallHandler(NoteHandler), "handler installed");
+	RaiseException(EXCEPTION_INT_DIVIDE_BY_ZERO, 0, 0, nullptr);
+	Check(g_divides == 1 && g_illegal == 0, "a division by zero reaches the handler once");
+	RaiseException(EXCEPTION_ILLEGAL_INSTRUCTION, 0, 0, nullptr);
+	Check(g_divides == 1 && g_illegal == 1, "an illegal instruction reaches the handler once");
+}
+#endif
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -201,6 +222,7 @@ int main(int argc, char* argv[]) {
 	TestText();
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	TestGrownStack();
+	TestDivideByZero();
 #endif
 	std::printf(g_failed == 0 ? "crash report tests passed\n" : "%d crash report tests failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;
