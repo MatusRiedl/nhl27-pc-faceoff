@@ -3771,6 +3771,23 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		ahead->reads.Fail();
 		return {};
 	}
+	// A damaged register (NHL27SHDAMAGE): without programs the draw is skipped (report 437).
+	if (const char* stage = DamagedUserSgprStage(vertex_regs, pixel_regs, tess_active, pixel_active)) [[unlikely]] {
+		if (ahead != nullptr) {
+			// The execution thread skips the draw and writes the line.
+			ahead->reads.Fail();
+			return {};
+		}
+		static std::atomic<uint32_t> count {0};
+		if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
+			std::printf("NHL27SHDAMAGE: draw skipped, its %s shader register asks for too many user registers (count %u) "
+			            "vertex=%u tessellation=%u pixel=%u shader=0x%016" PRIx64 "\n",
+			            stage, n, vertex_regs.gs_regs.rsrc2.user_sgpr, vertex_regs.hs_regs.rsrc2.user_sgpr,
+			            pixel_regs.ps_regs.rsrc2.user_sgpr, pixel_regs.ps_regs.data_addr);
+			std::fflush(stdout);
+		}
+		return {};
+	}
 	// Ahead of execution, the vertex fetch tables are read through the resolution's log.
 	const ShaderGuestReaderScope reader(ahead != nullptr ? ReadAheadShaderState : nullptr,
 	                                    ahead != nullptr ? &ahead->reads : nullptr);
